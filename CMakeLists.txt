@@ -31,6 +31,7 @@ add_definitions(-DCF_BUILDING_CF
 
 set(cf_c_sources
 	CFApplicationPreferences.c
+	XcodeLazySymbols.c
 	CFArray.c
 	CFAttributedString.c
 	CFBag.c
