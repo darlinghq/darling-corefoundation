@@ -653,6 +653,10 @@ CF_EXPORT void *_CFGetTSD(uint32_t slot) {
     __CFTSDTable *table = __CFTSDGetTable();
     if (!table) {
         // Someone is getting TSD during thread destruction. The table is gone, so we can't get any data anymore.
+        // Slot 1 is the default-allocator override read by every CF allocation (__CFGetDefaultAllocator).
+        // Other pthread key destructors (objc, libdispatch, Foundation) legitimately allocate CF objects after
+        // our table was released, and NULL here simply selects kCFAllocatorSystemDefault, so this is expected.
+        if (slot == __CFTSDKeyAllocator) return NULL;
         _CFLogSimple(kCFLogLevelWarning, "Warning: TSD slot %d retrieved but the thread data has already been torn down.", slot);
         return NULL;
     }
