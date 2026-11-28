@@ -1066,12 +1066,19 @@ static CFTypeRef CFURLCreatePropertyForKey(CFURLRef url, CFStringRef key, CFErro
             resourceReadError(error);
         }
     }
-    else if (CFEqual(key, kCFURLFileSizeKey))
+    else if (CFEqual(key, kCFURLFileSizeKey) || CFEqual(key, kCFURLTotalFileSizeKey) ||
+             CFEqual(key, kCFURLFileAllocatedSizeKey) || CFEqual(key, kCFURLTotalFileAllocatedSizeKey))
     {
+        // The file's size in bytes (or the space it takes on disk), as a CFNumber;
+        // not available for a directory.
         if (CFURLStat(url, &info))
         {
-            int64_t size = info.st_size;
-            value = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt64Type, &size);
+            if (!S_ISDIR(info.st_mode))
+            {
+                long long size = (CFEqual(key, kCFURLFileSizeKey) || CFEqual(key, kCFURLTotalFileSizeKey))
+                    ? (long long)info.st_size : (long long)info.st_blocks * 512;
+                value = CFNumberCreate(kCFAllocatorDefault, kCFNumberLongLongType, &size);
+            }
         }
         else
         {
