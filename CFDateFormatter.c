@@ -214,6 +214,49 @@ CFStringRef CFDateFormatterCreateDateFormatFromTemplate(CFAllocatorRef allocator
     return (CFStringRef)result;
 }
 
+// Private SPI (SwiftUI built from OpenSwiftUI imports it). GUESS: not documented and not observed. The signature is
+// the one OpenSwiftUI's own source declares for it (a template, a locale, and 0 for the last argument, which is the
+// UErrorCode out-parameter here); the meaning is the name's: the ICU skeleton of the date format template, as
+// udatpg_getSkeleton gives it (the public ICU documentation describes skeletons). The result is owned by the caller
+// (Create rule); NULL, with *outErrorCode set when it is given, for an empty template or a template ICU rejects.
+// Test: tests/DateFormatSkeletonUnits.m
+CF_EXPORT CFStringRef _CFDateFormatterCreateSkeletonFromTemplate(CFStringRef tmplate, CFLocaleRef locale, UErrorCode *outErrorCode) {
+    if (outErrorCode) *outErrorCode = U_ZERO_ERROR;
+    CFIndex tmpltLen = tmplate ? CFStringGetLength(tmplate) : 0;
+    if (tmpltLen == 0 || tmpltLen > INT32_MAX / 2) {
+        if (outErrorCode) *outErrorCode = U_ILLEGAL_ARGUMENT_ERROR;
+        return NULL;
+    }
+
+    __block CFStringRef result = NULL;
+    __block UErrorCode failure = U_ZERO_ERROR;
+    Boolean success = useTemplatePatternGenerator(locale, ^(UDateTimePatternGenerator *ptg) {
+        UChar *pattern = malloc(tmpltLen * sizeof(UChar));
+        CFStringGetCharacters(tmplate, CFRangeMake(0, tmpltLen), (UniChar *)pattern);
+        int32_t capacity = (int32_t)tmpltLen + 8;
+        UChar *skeleton = malloc(capacity * sizeof(UChar));
+        UErrorCode status = U_ZERO_ERROR;
+        int32_t skeletonLen = __cficu_udatpg_getSkeleton(ptg, pattern, (int32_t)tmpltLen, skeleton, capacity, &status);
+        if (status == U_BUFFER_OVERFLOW_ERROR) {
+            free(skeleton);
+            capacity = skeletonLen + 1;
+            skeleton = malloc(capacity * sizeof(UChar));
+            status = U_ZERO_ERROR;
+            skeletonLen = __cficu_udatpg_getSkeleton(ptg, pattern, (int32_t)tmpltLen, skeleton, capacity, &status);
+        }
+        if (U_SUCCESS(status)) {
+            result = CFStringCreateWithCharacters(kCFAllocatorSystemDefault, (const UniChar *)skeleton, skeletonLen);
+        } else {
+            failure = status;
+        }
+        free(skeleton);
+        free(pattern);
+    });
+    if (!success) failure = U_ILLEGAL_ARGUMENT_ERROR;
+    if (result == NULL && outErrorCode) *outErrorCode = failure;
+    return result;
+}
+
 struct __CFDateFormatter {
     CFRuntimeBase _base;
     UDateFormat *_df;

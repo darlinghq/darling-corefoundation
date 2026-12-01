@@ -362,6 +362,48 @@ static CFCalendarUnit __CFCalendarGetCalendarUnitFromChar(char ch) {
     return (UCalendarDateFields)-1;
 }
 
+// The calendar unit a date format pattern letter stands for, 0 for a letter that is not a calendar field (am/pm and
+// the like). The letters are those of the CLDR/ICU date format patterns, which the public ICU documentation lists.
+static CFCalendarUnit __CFCalendarUnitFromPatternLetter(UniChar letter) {
+    switch (letter) {
+    case 'G': return kCFCalendarUnitEra;
+    case 'y': case 'u': case 'U': case 'r': return kCFCalendarUnitYear;
+    case 'Y': return kCFCalendarUnitYearForWeekOfYear;
+    case 'Q': case 'q': return kCFCalendarUnitQuarter;
+    case 'M': case 'L': return kCFCalendarUnitMonth;
+    case 'w': return kCFCalendarUnitWeekOfYear;
+    case 'W': return kCFCalendarUnitWeekOfMonth;
+    case 'd': case 'D': return kCFCalendarUnitDay;
+    case 'F': return kCFCalendarUnitWeekdayOrdinal;
+    case 'E': case 'e': case 'c': return kCFCalendarUnitWeekday;
+    case 'h': case 'H': case 'K': case 'k': case 'j': case 'J': return kCFCalendarUnitHour;
+    case 'm': return kCFCalendarUnitMinute;
+    case 's': return kCFCalendarUnitSecond;
+    case 'S': return __kCFCalendarUnitNanosecond;
+    }
+    return 0;
+}
+
+// Private SPI (SwiftUI built from OpenSwiftUI imports it). GUESS: not documented and not observed. The signature is
+// the one OpenSwiftUI's own source declares (a pattern in, calendar unit flags out) and the meaning is the name's: the
+// union of the units of the fields the date format pattern contains. Quoted text in the pattern is literal and has no
+// fields, and a letter that is not a calendar field adds nothing.
+// Test: tests/DateFormatSkeletonUnits.m
+CF_EXPORT CFCalendarUnit _CFCalendarGetUnitsFromDateFormat(CFStringRef format) {
+    if (format == NULL) return 0;
+    CFCalendarUnit units = 0;
+    Boolean quoted = false;
+    for (CFIndex idx = 0, cnt = CFStringGetLength(format); idx < cnt; idx++) {
+        UniChar c = CFStringGetCharacterAtIndex(format, idx);
+        if (c == '\'') {
+            quoted = !quoted; // a doubled quote toggles twice, which leaves the literal apostrophe where it is
+            continue;
+        }
+        if (!quoted) units |= __CFCalendarUnitFromPatternLetter(c);
+    }
+    return units;
+}
+
 CFRange CFCalendarGetMinimumRangeOfUnit(CFCalendarRef calendar, CFCalendarUnit unit) {
     CF_OBJC_FUNCDISPATCHV(CFCalendarGetTypeID(), CFRange, calendar, _minimumRangeOfUnit:unit);
     CFRange range = {kCFNotFound, kCFNotFound};
