@@ -82,6 +82,8 @@ static Boolean useTemplatePatternGenerator(CFLocaleRef locale, void(^work)(UDate
     if (NULL == localeName) {
         if (CFStringGetCString(ln, buffer, BUFFER_SIZE, kCFStringEncodingASCII)) localeName = buffer;
     }
+    // A locale identifier that is not ASCII or does not fit the buffer cannot name an ICU locale.
+    if (NULL == localeName) return false;
     
     static void (^flushCache)() = ^{
         __cficu_udatpg_close(ptg);
@@ -212,6 +214,60 @@ CFStringRef CFDateFormatterCreateDateFormatFromTemplate(CFAllocatorRef allocator
     }
     
     return (CFStringRef)result;
+}
+
+// Private SPI (SwiftUI built from OpenSwiftUI imports it): the ICU skeleton of a date format template, as
+// udatpg_getSkeleton gives it (the public ICU documentation describes skeletons), in the given locale (NULL: the
+// default). The result is owned by the caller (Create rule). For an empty or NULL template, or one ICU rejects, the
+// result is NULL and *outErrorCode (when given) is set to the ICU error. Observed on macOS 26.7.3 (black box): an empty
+// template gives NULL and U_ILLEGAL_ARGUMENT_ERROR, a template of only literal text gives an empty string, and
+// *outErrorCode is left alone on success, as in the ICU convention (callers initialise it).
+// Test: tests/DateFormatSkeletonUnits.m
+CF_EXPORT CFStringRef _CFDateFormatterCreateSkeletonFromTemplate(CFStringRef tmplate, CFLocaleRef locale, UErrorCode *outErrorCode) {
+    CFIndex tmpltLen = tmplate ? CFStringGetLength(tmplate) : 0;
+    if (tmpltLen == 0 || tmpltLen > INT32_MAX / 2) {
+        if (outErrorCode) *outErrorCode = U_ILLEGAL_ARGUMENT_ERROR;
+        return NULL;
+    }
+
+    __block CFStringRef result = NULL;
+    __block UErrorCode failure = U_ZERO_ERROR;
+    Boolean success = useTemplatePatternGenerator(locale, ^(UDateTimePatternGenerator *ptg) {
+        UChar *pattern = malloc(tmpltLen * sizeof(UChar));
+        int32_t capacity = (int32_t)tmpltLen + 8;
+        UChar *skeleton = malloc(capacity * sizeof(UChar));
+        if (pattern == NULL || skeleton == NULL) {
+            failure = U_MEMORY_ALLOCATION_ERROR;
+            free(skeleton);
+            free(pattern);
+            return;
+        }
+        CFStringGetCharacters(tmplate, CFRangeMake(0, tmpltLen), (UniChar *)pattern);
+        UErrorCode status = U_ZERO_ERROR;
+        int32_t skeletonLen = __cficu_udatpg_getSkeleton(ptg, pattern, (int32_t)tmpltLen, skeleton, capacity, &status);
+        if (status == U_BUFFER_OVERFLOW_ERROR) {
+            free(skeleton);
+            capacity = skeletonLen + 1;
+            skeleton = malloc(capacity * sizeof(UChar));
+            if (skeleton == NULL) {
+                failure = U_MEMORY_ALLOCATION_ERROR;
+                free(pattern);
+                return;
+            }
+            status = U_ZERO_ERROR;
+            skeletonLen = __cficu_udatpg_getSkeleton(ptg, pattern, (int32_t)tmpltLen, skeleton, capacity, &status);
+        }
+        if (U_SUCCESS(status)) {
+            result = CFStringCreateWithCharacters(kCFAllocatorSystemDefault, (const UniChar *)skeleton, skeletonLen);
+        } else {
+            failure = status;
+        }
+        free(skeleton);
+        free(pattern);
+    });
+    if (!success) failure = U_ILLEGAL_ARGUMENT_ERROR;
+    if (result == NULL && outErrorCode) *outErrorCode = failure;
+    return result;
 }
 
 struct __CFDateFormatter {

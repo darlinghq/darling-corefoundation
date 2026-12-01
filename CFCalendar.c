@@ -362,6 +362,50 @@ static CFCalendarUnit __CFCalendarGetCalendarUnitFromChar(char ch) {
     return (UCalendarDateFields)-1;
 }
 
+// Missing from this CF's CFCalendar.h; same value as NSCalendarUnitTimeZone.
+#define __kCFCalendarUnitTimeZone ((CFCalendarUnit)(1UL << 21))
+
+// The calendar unit a date format pattern letter stands for, 0 for a letter that is not counted (am/pm, the fractional
+// second, the localized hour letters 'j' and 'J', the local weekday letters 'e' and 'c', and the like). The letters are
+// those of the CLDR/ICU date format patterns.
+// QUIRK: the letters 'Q' and 'q' (quarter) give the month unit, not the quarter unit; the time zone letters
+// 'z', 'Z', 'O', 'v', 'V', 'x' and 'X' give the time zone unit; 'S' gives nothing; 'e' and 'c' give nothing.
+// Evidence: black-box observation of the private function on macOS 26.7.3 (tier 2), all letters tried one at a time.
+// Test: tests/DateFormatSkeletonUnits.m
+static CFCalendarUnit __CFCalendarUnitFromPatternLetter(UniChar letter) {
+    switch (letter) {
+    case 'G': return kCFCalendarUnitEra;
+    case 'y': case 'u': case 'U': case 'r': return kCFCalendarUnitYear;
+    case 'Y': return kCFCalendarUnitYearForWeekOfYear;
+    case 'Q': case 'q': case 'M': case 'L': return kCFCalendarUnitMonth;
+    case 'w': return kCFCalendarUnitWeekOfYear;
+    case 'W': return kCFCalendarUnitWeekOfMonth;
+    case 'd': case 'D': return kCFCalendarUnitDay;
+    case 'F': return kCFCalendarUnitWeekdayOrdinal;
+    case 'E': return kCFCalendarUnitWeekday;
+    case 'h': case 'H': case 'K': case 'k': return kCFCalendarUnitHour;
+    case 'm': return kCFCalendarUnitMinute;
+    case 's': return kCFCalendarUnitSecond;
+    case 'z': case 'Z': case 'O': case 'v': case 'V': case 'x': case 'X': return __kCFCalendarUnitTimeZone;
+    }
+    return 0;
+}
+
+// Private SPI (SwiftUI built from OpenSwiftUI imports it): the union of the calendar units of the fields a date
+// format pattern contains, 0 for NULL. The signature is the one OpenSwiftUI's own source declares; the result was
+// observed on macOS 26.7.3 for every pattern letter.
+// QUIRK: quoted text is not treated as literal: the letters between apostrophes count like any other (the pattern
+// "'day of year' h" gives year, day and hour). Evidence: black-box observation on macOS 26.7.3 (tier 2).
+// Test: tests/DateFormatSkeletonUnits.m
+CF_EXPORT CFCalendarUnit _CFCalendarGetUnitsFromDateFormat(CFStringRef format) {
+    if (format == NULL) return 0;
+    CFCalendarUnit units = 0;
+    for (CFIndex idx = 0, cnt = CFStringGetLength(format); idx < cnt; idx++) {
+        units |= __CFCalendarUnitFromPatternLetter(CFStringGetCharacterAtIndex(format, idx));
+    }
+    return units;
+}
+
 CFRange CFCalendarGetMinimumRangeOfUnit(CFCalendarRef calendar, CFCalendarUnit unit) {
     CF_OBJC_FUNCDISPATCHV(CFCalendarGetTypeID(), CFRange, calendar, _minimumRangeOfUnit:unit);
     CFRange range = {kCFNotFound, kCFNotFound};
