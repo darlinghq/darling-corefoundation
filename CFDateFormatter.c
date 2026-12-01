@@ -232,15 +232,26 @@ CF_EXPORT CFStringRef _CFDateFormatterCreateSkeletonFromTemplate(CFStringRef tmp
     __block UErrorCode failure = U_ZERO_ERROR;
     Boolean success = useTemplatePatternGenerator(locale, ^(UDateTimePatternGenerator *ptg) {
         UChar *pattern = malloc(tmpltLen * sizeof(UChar));
-        CFStringGetCharacters(tmplate, CFRangeMake(0, tmpltLen), (UniChar *)pattern);
         int32_t capacity = (int32_t)tmpltLen + 8;
         UChar *skeleton = malloc(capacity * sizeof(UChar));
+        if (pattern == NULL || skeleton == NULL) {
+            failure = U_MEMORY_ALLOCATION_ERROR;
+            free(skeleton);
+            free(pattern);
+            return;
+        }
+        CFStringGetCharacters(tmplate, CFRangeMake(0, tmpltLen), (UniChar *)pattern);
         UErrorCode status = U_ZERO_ERROR;
         int32_t skeletonLen = __cficu_udatpg_getSkeleton(ptg, pattern, (int32_t)tmpltLen, skeleton, capacity, &status);
         if (status == U_BUFFER_OVERFLOW_ERROR) {
             free(skeleton);
             capacity = skeletonLen + 1;
             skeleton = malloc(capacity * sizeof(UChar));
+            if (skeleton == NULL) {
+                failure = U_MEMORY_ALLOCATION_ERROR;
+                free(pattern);
+                return;
+            }
             status = U_ZERO_ERROR;
             skeletonLen = __cficu_udatpg_getSkeleton(ptg, pattern, (int32_t)tmpltLen, skeleton, capacity, &status);
         }
