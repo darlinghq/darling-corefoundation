@@ -82,6 +82,8 @@ static Boolean useTemplatePatternGenerator(CFLocaleRef locale, void(^work)(UDate
     if (NULL == localeName) {
         if (CFStringGetCString(ln, buffer, BUFFER_SIZE, kCFStringEncodingASCII)) localeName = buffer;
     }
+    // A locale identifier that is not ASCII or does not fit the buffer cannot name an ICU locale.
+    if (NULL == localeName) return false;
     
     static void (^flushCache)() = ^{
         __cficu_udatpg_close(ptg);
@@ -214,14 +216,14 @@ CFStringRef CFDateFormatterCreateDateFormatFromTemplate(CFAllocatorRef allocator
     return (CFStringRef)result;
 }
 
-// Private SPI (SwiftUI built from OpenSwiftUI imports it). GUESS: not documented and not observed. The signature is
-// the one OpenSwiftUI's own source declares for it (a template, a locale, and 0 for the last argument, which is the
-// UErrorCode out-parameter here); the meaning is the name's: the ICU skeleton of the date format template, as
-// udatpg_getSkeleton gives it (the public ICU documentation describes skeletons). The result is owned by the caller
-// (Create rule); NULL, with *outErrorCode set when it is given, for an empty template or a template ICU rejects.
+// Private SPI (SwiftUI built from OpenSwiftUI imports it): the ICU skeleton of a date format template, as
+// udatpg_getSkeleton gives it (the public ICU documentation describes skeletons), in the given locale (NULL: the
+// default). The result is owned by the caller (Create rule). For an empty or NULL template, or one ICU rejects, the
+// result is NULL and *outErrorCode (when given) is set to the ICU error. Observed on macOS 26.7.3 (black box): an empty
+// template gives NULL and U_ILLEGAL_ARGUMENT_ERROR, a template of only literal text gives an empty string, and
+// *outErrorCode is left alone on success, as in the ICU convention (callers initialise it).
 // Test: tests/DateFormatSkeletonUnits.m
 CF_EXPORT CFStringRef _CFDateFormatterCreateSkeletonFromTemplate(CFStringRef tmplate, CFLocaleRef locale, UErrorCode *outErrorCode) {
-    if (outErrorCode) *outErrorCode = U_ZERO_ERROR;
     CFIndex tmpltLen = tmplate ? CFStringGetLength(tmplate) : 0;
     if (tmpltLen == 0 || tmpltLen > INT32_MAX / 2) {
         if (outErrorCode) *outErrorCode = U_ILLEGAL_ARGUMENT_ERROR;
