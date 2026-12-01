@@ -50,6 +50,14 @@ int main(void)
         // Quoted text is literal: d, y and a are not fields here, and a doubled quote is an apostrophe, not a quote.
         check_units(units, @"'day of year' h", hour);
         check_units(units, @"h 'o''clock'", hour);
+        check_units(units, @"uuuu", year);
+        check_units(units, @"LLLL", month);
+        check_units(units, @"q", kCFCalendarUnitQuarter);
+        check_units(units, @"eee D", weekday | day);
+        check_units(units, @"k:K", hour);
+        check_units(units, @"j", hour);
+        check_units(units, @"F", kCFCalendarUnitWeekdayOrdinal);
+        check_units(units, @"W", kCFCalendarUnitWeekOfMonth);
         check_units(units, @"a", 0);
         check_units(units, @"", 0);
         check_result("units of NULL is 0", units(NULL) == 0);
@@ -79,6 +87,9 @@ int main(void)
         status = 0;
         check_result("an empty template gives NULL", skeleton((CFStringRef)@"", en, &status) == NULL);
         check_result("an empty template reports an error", status != 0);
+        sk = skeleton((CFStringRef)@"'abc'", en, &status);
+        check_result("a template of literal text gives an empty skeleton", sk != NULL && CFStringGetLength(sk) == 0);
+        if (sk != NULL) CFRelease(sk);
         status = 0;
         check_result("a NULL template gives NULL", skeleton(NULL, en, &status) == NULL && status != 0);
         sk = skeleton((CFStringRef)@"jm", NULL, NULL);
