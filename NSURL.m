@@ -161,6 +161,12 @@ NSString *const NSURLDirectoryEntryCountKey = @"NSURLDirectoryEntryCountKey";
 NSString *const NSURLFileIdentifierKey = @"NSURLFileIdentifierKey";
 NSString *const NSURLFileContentIdentifierKey = @"NSURLFileContentIdentifierKey";
 NSString *const NSURLFileProtectionKey = @"NSURLFileProtectionKey";
+// The values reported for NSURLFileProtectionKey. Darling has no data protection classes, so nothing reports them, but they are
+// public constants that callers compare against.
+NSString *const NSURLFileProtectionNone = @"NSURLFileProtectionNone";
+NSString *const NSURLFileProtectionComplete = @"NSURLFileProtectionComplete";
+NSString *const NSURLFileProtectionCompleteUnlessOpen = @"NSURLFileProtectionCompleteUnlessOpen";
+NSString *const NSURLFileProtectionCompleteUntilFirstUserAuthentication = @"NSURLFileProtectionCompleteUntilFirstUserAuthentication";
 NSString *const NSURLThumbnailDictionaryKey = @"NSURLThumbnailDictionaryKey";
 NSString *const NSURLThumbnailKey = @"NSURLThumbnailKey";
 NSString *const NSURLVolumeTypeNameKey = @"NSURLVolumeTypeNameKey";
