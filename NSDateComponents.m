@@ -31,7 +31,12 @@ typedef struct {
     NSCalendar *calendar;
     NSTimeZone *timeZone;
     BOOL leapMonth;
+    NSInteger dayOfYear;
+    BOOL repeatedDay;
 } NSDateComponentParts;
+
+// NSCalendarUnitDayOfYear (macOS 15); the SDK this CoreFoundation is built against does not define it
+enum { DayOfYearUnit = (1 << 16) };
 
 @implementation NSDateComponents
 
@@ -60,6 +65,8 @@ typedef struct {
     copy.calendar = self.calendar;
     copy.timeZone = self.timeZone;
     [copy setLeapMonth:[self isLeapMonth]];
+    [copy setDayOfYear:[self dayOfYear]];
+    [copy setRepeatedDay:[self isRepeatedDay]];
     return copy;
 }
 
@@ -84,6 +91,7 @@ typedef struct {
         parts->weekday = NSDateComponentUndefined;
         parts->quarter = NSDateComponentUndefined;
         parts->weekdayOrdinal = NSDateComponentUndefined;
+        parts->dayOfYear = NSDateComponentUndefined;
     }
 
     return self;
@@ -305,6 +313,7 @@ typedef struct {
         case NSCalendarUnitWeekOfYear: return [self weekOfYear];
         case NSCalendarUnitYearForWeekOfYear: return [self yearForWeekOfYear];
         case NSCalendarUnitNanosecond: return [self nanosecond];
+        case DayOfYearUnit: return [self dayOfYear];
         default: return NSDateComponentUndefined;
     }
 }
@@ -327,6 +336,7 @@ typedef struct {
         case NSCalendarUnitWeekOfYear: [self setWeekOfYear:value]; break;
         case NSCalendarUnitYearForWeekOfYear: [self setYearForWeekOfYear:value]; break;
         case NSCalendarUnitNanosecond: [self setNanosecond:value]; break;
+        case DayOfYearUnit: [self setDayOfYear:value]; break;
         default: break;
     }
 }
@@ -365,6 +375,31 @@ typedef struct {
     }
 }
 
+- (NSInteger)dayOfYear
+{
+    NSDateComponentParts *parts = (NSDateComponentParts *)object_getIndexedIvars(self);
+    return parts->dayOfYear;
+}
+
+- (void)setDayOfYear:(NSInteger)dayOfYear
+{
+    NSDateComponentParts *parts = (NSDateComponentParts *)object_getIndexedIvars(self);
+    parts->unitFlags |= DayOfYearUnit;
+    parts->dayOfYear = dayOfYear;
+}
+
+- (BOOL)isRepeatedDay
+{
+    NSDateComponentParts *parts = (NSDateComponentParts *)object_getIndexedIvars(self);
+    return parts->repeatedDay;
+}
+
+- (void)setRepeatedDay:(BOOL)repeatedDay
+{
+    NSDateComponentParts *parts = (NSDateComponentParts *)object_getIndexedIvars(self);
+    parts->repeatedDay = repeatedDay;
+}
+
 - (BOOL)isLeapMonth
 {
     NSDateComponentParts *parts = (NSDateComponentParts *)object_getIndexedIvars(self);
@@ -383,8 +418,7 @@ typedef struct {
 }
 
 // Only the components that are set are archived, as NSDateComponentUndefined
-// marks the others; the repeated-day flag is always archived as NO because
-// this class does not track it.
+// marks the others. The day of year is not archived: its archive key is not known.
 - (void)encodeWithCoder:(NSCoder *)coder
 {
     if (![coder allowsKeyedCoding])
@@ -409,7 +443,7 @@ typedef struct {
         }
     }
     [coder encodeBool:[self isLeapMonth] forKey:@"NS.leapMonth"];
-    [coder encodeBool:NO forKey:@"NS.repeatedDay"];
+    [coder encodeBool:[self isRepeatedDay] forKey:@"NS.repeatedDay"];
     [coder encodeObject:[self calendar] forKey:@"NS.calendar"];
     [coder encodeObject:[self timeZone] forKey:@"NS.timezone"];
 }
@@ -443,6 +477,7 @@ typedef struct {
         }
     }
     [self setLeapMonth:[coder decodeBoolForKey:@"NS.leapMonth"]];
+    [self setRepeatedDay:[coder decodeBoolForKey:@"NS.repeatedDay"]];
     NSCalendar *calendar = [coder decodeObjectOfClass:[NSCalendar class] forKey:@"NS.calendar"];
     NSTimeZone *timeZone = [coder decodeObjectOfClass:[NSTimeZone class] forKey:@"NS.timezone"];
     // An archive can store a property-list value (string, number, data) under these keys, and such
@@ -456,6 +491,73 @@ typedef struct {
     [self setCalendar:calendar];
     [self setTimeZone:timeZone];
     return self;
+}
+
+// Whether the set components name a real date in the calendar: converting them to a date and back must give the same values
+// (31 April or 30 February come back as the following month). The time zone of the receiver is used when it is set. A nil calendar
+// gives NO. The day of year is not compared, as the calendar cannot report it. The nanosecond is checked on its own (0 up to 10^9)
+// and left out of the round trip, since an NSDate keeps only a double and could not return it exactly or could carry it into the
+// second field.
+// QUIRK: an object with no component set gives YES, because nothing it holds contradicts the calendar. The public documentation
+// does not say. Evidence tier: inference. Test: tests/nsdatecomponents-validity.m (empty components).
+- (BOOL)isValidDateInCalendar:(NSCalendar *)calendar
+{
+    if (calendar == nil)
+    {
+        return NO;
+    }
+    NSInteger nanosecond = [self nanosecond];
+    if (nanosecond != NSDateComponentUndefined && (nanosecond < 0 || nanosecond >= 1000000000))
+    {
+        return NO;
+    }
+    NSCalendar *work = calendar;
+    if ([self timeZone] != nil)
+    {
+        work = [[calendar copy] autorelease];
+        [work setTimeZone:[self timeZone]];
+    }
+    NSDateComponents *input = [[self copy] autorelease];
+    [input setCalendar:nil];
+    [input setTimeZone:nil];
+    [input setNanosecond:NSDateComponentUndefined];
+    NSCalendarUnit units[] = {
+        NSCalendarUnitEra, NSCalendarUnitYear, NSCalendarUnitMonth, NSCalendarUnitDay, NSCalendarUnitHour, NSCalendarUnitMinute,
+        NSCalendarUnitSecond, NSCalendarUnitWeekday, NSCalendarUnitWeekdayOrdinal, NSCalendarUnitQuarter,
+        NSCalendarUnitWeekOfMonth, NSCalendarUnitWeekOfYear, NSCalendarUnitYearForWeekOfYear,
+    };
+    NSCalendarUnit set = 0;
+    for (size_t i = 0; i < sizeof(units) / sizeof(units[0]); i++)
+    {
+        if ([self valueForComponent:units[i]] != NSDateComponentUndefined)
+        {
+            set |= units[i];
+        }
+    }
+    if (set == 0)
+    {
+        return YES;
+    }
+    NSDate *date = [work dateFromComponents:input];
+    if (date == nil)
+    {
+        return NO;
+    }
+    NSDateComponents *back = [work components:set fromDate:date];
+    for (size_t i = 0; i < sizeof(units) / sizeof(units[0]); i++)
+    {
+        if ((set & units[i]) && [back valueForComponent:units[i]] != [self valueForComponent:units[i]])
+        {
+            return NO;
+        }
+    }
+    return YES;
+}
+
+- (BOOL)isValidDate
+{
+    NSCalendar *calendar = [self calendar];
+    return calendar != nil && [self isValidDateInCalendar:calendar];
 }
 
 -(NSDate *)date
