@@ -1503,6 +1503,13 @@ CFRunLoopRef CFRunLoopGetCurrent(void) {
     return _CFRunLoopGet0(pthread_self());
 }
 
+// Private: whether rl is the run loop of the calling thread. Unlike CFRunLoopGetCurrent() it does not create a run loop for a
+// thread that has none (then the answer is false).
+Boolean _CFRunLoopIsCurrent(CFRunLoopRef rl) {
+    if (rl == NULL) return false;
+    return rl == _CFRunLoopGet0b(pthread_self());
+}
+
 CFStringRef CFRunLoopCopyCurrentMode(CFRunLoopRef rl) {
     CHECK_FOR_FORK();
     CFStringRef result = NULL;
@@ -3234,7 +3241,7 @@ void CFRunLoopAddTimer(CFRunLoopRef rl, CFRunLoopTimerRef rlt, CFStringRef modeN
             if (!_CFExecutableLinkedOnOrAfter(CFSystemVersionLion)) {
                 // Normally we don't do this on behalf of clients, but for
                 // backwards compatibility due to the change in timer handling...
-                if (rl != CFRunLoopGetCurrent()) CFRunLoopWakeUp(rl);
+                if (!_CFRunLoopIsCurrent(rl)) CFRunLoopWakeUp(rl);
             }
 	}
         if (NULL != rlm) {
@@ -3893,7 +3900,7 @@ void CFRunLoopTimerSetNextFireDate(CFRunLoopTimerRef rlt, CFAbsoluteTime fireDat
         // (which may be costly) for the caller, just in case.
         // (And useful for binary compatibility with older
         // code used to the older timer implementation.)
-        if (rl != CFRunLoopGetCurrent()) CFRunLoopWakeUp(rl);
+        if (!_CFRunLoopIsCurrent(rl)) CFRunLoopWakeUp(rl);
         CFRelease(rl);
      } else {
         __CFRunLoopTimerFireTSRLock();
