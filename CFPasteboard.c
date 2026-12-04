@@ -1,3 +1,4 @@
+#if !defined(__ppc__) /* the pasteboard (10.13 and later) is built on libdispatch and blocks */
 /*
 This file is part of Darling.
 
@@ -24,6 +25,7 @@ along with Darling.  If not, see <http://www.gnu.org/licenses/>.
 // to resolve a promise when another process reads it.
 
 #include "CFPasteboardProtocol.h"
+#include "CFOnce.h"
 #include <CoreFoundation/CFRuntime.h>
 #include <CoreFoundation/CFDictionary.h>
 #include <CoreFoundation/CFString.h>
@@ -61,7 +63,7 @@ static CFPasteboardHostBridgeCallbacks gBridge;
 // ---- backends ----
 
 
-static dispatch_once_t gOnce;
+static __CFOnceToken gOnce;
 static CFPBStore *gLocalStore;
 static int gLocalClientToken;
 static xpc_connection_t gConnection;
@@ -307,7 +309,7 @@ static void registerClass(void *unused) {
 }
 
 CFTypeID CFPasteboardGetTypeID(void) {
-	static dispatch_once_t once;
+	static __CFOnceToken once;
 	dispatch_once_f(&once, NULL, registerClass);
 	return gTypeID;
 }
@@ -719,3 +721,4 @@ void __CFPasteboardAdoptServiceEndpoint(xpc_endpoint_t endpoint) {
 	if (gEndpoint == NULL && gRemoteState == 0) gEndpoint = xpc_retain(endpoint);
 	pthread_mutex_unlock(&gLock);
 }
+#endif /* !defined(__ppc__) */

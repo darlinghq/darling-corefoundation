@@ -294,7 +294,9 @@ extern uint64_t __CFTimeIntervalToTSR(CFTimeInterval ti);
 extern CFTimeInterval __CFTSRToTimeInterval(uint64_t tsr);
 // use this instead of attempting to subtract mach_absolute_time() directly, because that can underflow and give an unexpected answer
 CF_PRIVATE CFTimeInterval __CFTimeIntervalUntilTSR(uint64_t tsr);
+#if !DARLING_NO_LIBDISPATCH
 CF_PRIVATE dispatch_time_t __CFTSRToDispatchTime(uint64_t tsr);
+#endif /* !DARLING_NO_LIBDISPATCH */
 CF_PRIVATE uint64_t __CFTSRToNanoseconds(uint64_t tsr);
 
 extern CFStringRef __CFCopyFormattingDescription(CFTypeRef cf, CFDictionaryRef formatOptions);
@@ -564,7 +566,15 @@ CF_EXPORT CFIndex _CFLengthAfterDeletingPathExtension(UniChar *unichars, CFIndex
 
 // This function automatically skips '.' and '..', and '._' files
 CF_PRIVATE void _CFIterateDirectory(CFStringRef directoryPath, Boolean (^fileHandler)(CFStringRef fileName, uint8_t fileType));
-#endif
+#endif /* __BLOCKS__ */
+
+#if !__BLOCKS__
+// Without Blocks the directory is read entry by entry: Next returns the name (to be released) and the type of the next entry, skipping . and ..
+typedef struct { void *dirp; } _CFDirectoryIterator;
+CF_PRIVATE Boolean _CFDirectoryIteratorOpen(CFStringRef directoryPath, _CFDirectoryIterator *iterator);
+CF_PRIVATE Boolean _CFDirectoryIteratorNext(_CFDirectoryIterator *iterator, CFStringRef *fileName, uint8_t *fileType);
+CF_PRIVATE void _CFDirectoryIteratorClose(_CFDirectoryIterator *iterator);
+#endif /* !__BLOCKS__ */
 
 #define __CFMaxRuntimeTypes	65535
 #define __CFRuntimeClassTableSize 1024
@@ -801,46 +811,64 @@ CF_INLINE const char *CFPathRelativeToAppleFrameworksRoot(const char *path, Bool
     return path;
 }
 
+#if !DARLING_NO_LIBDISPATCH
 #include <dispatch/dispatch.h>
+#endif
+#if !DARLING_NO_LIBDISPATCH
 #include <dispatch/private.h>
+#endif
+
+#include "CFOnce.h"
 
 #if (DEPLOYMENT_TARGET_MACOSX || DEPLOYMENT_TARGET_EMBEDDED)
 
 // Returns a generic dispatch queue for when you want to just throw some work
 // into the concurrent pile to execute, and don't care about specifics except
 // to match the QOS of the main thread.
+#if !DARLING_NO_LIBDISPATCH
 CF_INLINE dispatch_queue_t __CFDispatchQueueGetGenericMatchingMain(void) {
     return dispatch_get_global_queue(qos_class_main(), DISPATCH_QUEUE_OVERCOMMIT);
 }
+#endif /* !DARLING_NO_LIBDISPATCH */
 
 // Returns a generic dispatch queue for when you want to just throw some work
 // into the concurrent pile to execute, and don't care about specifics except
 // to match the QOS of the current thread.
+#if !DARLING_NO_LIBDISPATCH
 CF_INLINE dispatch_queue_t __CFDispatchQueueGetGenericMatchingCurrent(void) {
     return dispatch_get_global_queue(qos_class_self(), 0); // DISPATCH_QUEUE_OVERCOMMIT left out intentionally at this point
 }
+#endif /* !DARLING_NO_LIBDISPATCH */
 
 // Returns a generic dispatch queue for when you want to just throw some work
 // into the concurrent pile to execute, and don't care about specifics except
 // that it should be in background QOS.
+#if !DARLING_NO_LIBDISPATCH
 CF_INLINE dispatch_queue_t __CFDispatchQueueGetGenericBackground(void) {
     // Don't ACTUALLY use BACKGROUND, because of unknowable and unfavorable interactions like (<rdar://problem/16319229>)
     return dispatch_get_global_queue(QOS_CLASS_UTILITY, DISPATCH_QUEUE_OVERCOMMIT);
 }
+#endif /* !DARLING_NO_LIBDISPATCH */
 
 #else
 
+#if !DARLING_NO_LIBDISPATCH
 CF_INLINE dispatch_queue_t __CFDispatchQueueGetGenericMatchingMain(void) {
     return dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, DISPATCH_QUEUE_OVERCOMMIT);
 }
+#endif /* !DARLING_NO_LIBDISPATCH */
 
+#if !DARLING_NO_LIBDISPATCH
 CF_INLINE dispatch_queue_t __CFDispatchQueueGetGenericMatchingCurrent(void) {
     return dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0); // DISPATCH_QUEUE_OVERCOMMIT left out intentionally at this point
 }
+#endif /* !DARLING_NO_LIBDISPATCH */
 
+#if !DARLING_NO_LIBDISPATCH
 CF_INLINE dispatch_queue_t __CFDispatchQueueGetGenericBackground(void) {
     return dispatch_get_global_queue(QOS_CLASS_UTILITY, DISPATCH_QUEUE_OVERCOMMIT);
 }
+#endif /* !DARLING_NO_LIBDISPATCH */
 
 #endif
 

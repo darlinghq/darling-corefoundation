@@ -27,6 +27,7 @@
 */
 
 #include "CFBundle_Internal.h"
+#include "CFOnce.h"
 
 #include <CoreFoundation/CFPreferences.h>
 
@@ -62,19 +63,19 @@ static Boolean _CFBundleGetInfoDictionaryBoolean(CFStringRef key) {
 
 CF_PRIVATE Boolean CFBundleAllowMixedLocalizations(void) {
     static Boolean allowMixed = false;
-    static dispatch_once_t once = 0;
-    dispatch_once(&once, ^{
+    static __CFOnceToken once = 0;
+    CF_ONCE_BEGIN(once)
         allowMixed = _CFBundleGetInfoDictionaryBoolean(_kCFBundleAllowMixedLocalizationsKey);
-    });
+    CF_ONCE_END(once);
     return allowMixed;
 }
 
 static Boolean CFBundleFollowParentLocalization(void) {
     static Boolean followParent = false;
-    static dispatch_once_t once = 0;
-    dispatch_once(&once, ^{
+    static __CFOnceToken once = 0;
+    CF_ONCE_BEGIN(once)
         followParent = _CFBundleGetInfoDictionaryBoolean(CFSTR("CFBundleFollowParentLocalization"));
-    });
+    CF_ONCE_END(once);
     return followParent;
 
 }
@@ -390,6 +391,7 @@ static CFArrayRef _CFBundleCopyLProjDirectoriesForURL(CFAllocatorRef allocator, 
     CFStringRef lproj = _CFBundleLprojExtensionWithDot;
     CFIndex lprojLen = CFStringGetLength(lproj);
     
+#if __BLOCKS__
     _CFIterateDirectory(directoryPath, ^Boolean(CFStringRef fileName, uint8_t fileType) {
         // See if the fileName ends in .lproj
         // The comparison starts at the end of the fileName, backed up by the length of .lproj
@@ -403,6 +405,34 @@ static CFArrayRef _CFBundleCopyLProjDirectoriesForURL(CFAllocatorRef allocator, 
         }
         return true;
     });
+#else
+    {
+        _CFDirectoryIterator iterator__;
+        if (_CFDirectoryIteratorOpen(directoryPath, &iterator__)) {
+            CFStringRef fileName;
+            uint8_t fileType;
+            while (_CFDirectoryIteratorNext(&iterator__, &fileName, &fileType)) {
+                Boolean keepGoing__ = true;
+                do {
+        // See if the fileName ends in .lproj
+        // The comparison starts at the end of the fileName, backed up by the length of .lproj
+        CFIndex fileNameLen = CFStringGetLength(fileName);
+        if (fileNameLen > lprojLen && CFStringCompareWithOptions(fileName, lproj, CFRangeMake(fileNameLen - lprojLen, lprojLen), 0) == kCFCompareEqualTo) {
+            // Chop off the .lproj part before creating a string
+            CFStringRef lprojDirectoryName = CFStringCreateWithSubstring(kCFAllocatorSystemDefault, fileName, CFRangeMake(0, fileNameLen - lprojLen));
+            if (!result) result = CFArrayCreateMutable(allocator, 0, &kCFTypeArrayCallBacks);
+            CFArrayAppendValue(result, lprojDirectoryName);
+            CFRelease(lprojDirectoryName);
+        }
+        break;
+                    } while (0);
+                CFRelease(fileName);
+                if (!keepGoing__) break;
+            }
+            _CFDirectoryIteratorClose(&iterator__);
+        }
+    }
+#endif /* __BLOCKS__ */
     
     CFRelease(directoryPath);
     return (CFArrayRef)result;
@@ -539,8 +569,8 @@ extern void *__CFAppleLanguages;
 
 CF_PRIVATE CFArrayRef _CFBundleCopyUserLanguages() {
     static CFArrayRef _CFBundleUserLanguages = NULL;
-    static dispatch_once_t once = 0;
-    dispatch_once(&once, ^{
+    static __CFOnceToken once = 0;
+    CF_ONCE_BEGIN(once)
         CFArrayRef preferencesArray = NULL;
         if (__CFAppleLanguages) {
             CFDataRef data;
@@ -565,7 +595,7 @@ CF_PRIVATE CFArrayRef _CFBundleCopyUserLanguages() {
             _CFBundleUserLanguages = NULL;
         }
         if (preferencesArray) CFRelease(preferencesArray);
-    });
+    CF_ONCE_END(once);
     
     if (_CFBundleUserLanguages) {
         CFRetain(_CFBundleUserLanguages);
@@ -979,7 +1009,7 @@ CF_PRIVATE CFArrayRef _CFBundleCopyLanguageSearchListInDirectory(CFURLRef url, u
 }
 
 
-#if TARGET_OS_MAC
+#if TARGET_OS_MAC && !DARLING_NO_LIBDISPATCH
 #include <xpc/xpc.h>
 
 // Records the languages a process launched over XPC should use for its bundles: the bootstrap

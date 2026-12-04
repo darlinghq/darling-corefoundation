@@ -63,11 +63,14 @@ CF_EXPORT const CFStringRef kCFDateFormatterCalendarIdentifierKey;
 
 #define BUFFER_SIZE 768
 
+#if !defined(__ppc__) /* post-10.5, see below */
 static CFStringRef __CFDateFormatterCreateForcedTemplate(CFLocaleRef locale, CFStringRef inString, Boolean stripAMPM);
+#endif
 
 // If you pass in a string in tmplate, you get back NULL (failure) or a CFStringRef.
 // If you pass in an array in tmplate, you get back NULL (global failure) or a CFArrayRef with CFStringRefs or kCFNulls (per-template failure) at each corresponding index.
 
+#if !defined(__ppc__) /* post-10.5 date format templates, which are built on Blocks and a pattern generator */
 CFArrayRef CFDateFormatterCreateDateFormatsFromTemplates(CFAllocatorRef allocator, CFArrayRef tmplates, CFOptionFlags options, CFLocaleRef locale) {
     return (CFArrayRef)CFDateFormatterCreateDateFormatFromTemplate(allocator, (CFStringRef)tmplates, options, locale);
 }
@@ -269,6 +272,8 @@ CF_EXPORT CFStringRef _CFDateFormatterCreateSkeletonFromTemplate(CFStringRef tmp
     if (result == NULL && outErrorCode) *outErrorCode = failure;
     return result;
 }
+
+#endif /* !__ppc__ */
 
 struct __CFDateFormatter {
     CFRuntimeBase _base;
@@ -834,8 +839,8 @@ static const CFRuntimeClass __CFDateFormatterClass = {
 };
 
 CFTypeID CFDateFormatterGetTypeID(void) {
-    static dispatch_once_t initOnce;
-    dispatch_once(&initOnce, ^{ __kCFDateFormatterTypeID = _CFRuntimeRegisterClass(&__CFDateFormatterClass); });
+    static __CFOnceToken initOnce;
+    CF_ONCE_BEGIN(initOnce) __kCFDateFormatterTypeID = _CFRuntimeRegisterClass(&__CFDateFormatterClass); CF_ONCE_END(initOnce);
     return __kCFDateFormatterTypeID;
 }
 
@@ -1196,6 +1201,7 @@ static void __CFDateFormatterStoreSymbolPrefs(const void *key, const void *value
     }
 }
 
+#if !defined(__ppc__) /* post-10.5 date format templates, which are built on Blocks and a pattern generator */
 static CFStringRef __CFDateFormatterCreateForcedTemplate(CFLocaleRef locale, CFStringRef inString, Boolean stripAMPM) {
     if (!inString) return NULL;
     Boolean doForce24 = false, doForce12 = false;
@@ -1237,6 +1243,9 @@ static CFStringRef __CFDateFormatterCreateForcedTemplate(CFLocaleRef locale, CFS
     return outString;
 }
 
+#endif /* !__ppc__ */
+
+#if !defined(__ppc__) /* post-10.5 date format templates, which are built on Blocks and a pattern generator */
 static CFStringRef __CFDateFormatterCreateForcedString(CFDateFormatterRef formatter, CFStringRef inString) {
     if (!inString) return NULL;
     
@@ -1251,10 +1260,10 @@ static CFStringRef __CFDateFormatterCreateForcedString(CFDateFormatterRef format
     if (options == UDATPG_MATCH_NO_OPTIONS) return (CFStringRef)CFRetain(inString);
     
     static CFCharacterSetRef hourCharacters;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
+    static __CFOnceToken onceToken;
+    CF_ONCE_BEGIN(onceToken)
         hourCharacters = CFCharacterSetCreateWithCharactersInString(kCFAllocatorSystemDefault, CFSTR("hHkK"));
-    });
+    CF_ONCE_END(onceToken);
     
     CFRange hourRange = CFRangeMake(kCFNotFound, 0);
     if (!CFStringFindCharacterFromSet(inString, hourCharacters, CFRangeMake(0, CFStringGetLength(inString)), 0, &hourRange) || hourRange.location == kCFNotFound) {
@@ -1288,6 +1297,12 @@ static CFStringRef __CFDateFormatterCreateForcedString(CFDateFormatterRef format
     });
     return success && result && newPatternLen > 0 ? result : CFRetain(inString);
 }
+#else
+// Mac OS X 10.5 does not impose the 12 or 24 hour clock of the locale on a format: it is used as given
+static CFStringRef __CFDateFormatterCreateForcedString(CFDateFormatterRef formatter, CFStringRef inString) {
+    return inString ? (CFStringRef)CFRetain(inString) : NULL;
+}
+#endif /* !__ppc__ */
 
 CFLocaleRef CFDateFormatterGetLocale(CFDateFormatterRef formatter) {
     __CFGenericValidateType(formatter, CFDateFormatterGetTypeID());

@@ -36,7 +36,9 @@
 #include <stdio.h>
 #include <limits.h>
 #include <pthread.h>
+#if !DARLING_NO_LIBDISPATCH
 #include <dispatch/dispatch.h>
+#endif
 
 
 #if DEPLOYMENT_TARGET_WINDOWS
@@ -46,7 +48,9 @@
 
 #if DEPLOYMENT_TARGET_MACOSX || DEPLOYMENT_TARGET_EMBEDDED || DEPLOYMENT_TARGET_EMBEDDED_MINI
 #include <sys/param.h>
+#if !DARLING_NO_LIBDISPATCH
 #include <dispatch/private.h>
+#endif
 #include <CoreFoundation/CFUserNotification.h>
 #include <mach/mach.h>
 #include <mach/clock_types.h>
@@ -54,7 +58,17 @@
 #include <unistd.h>
 #include <dlfcn.h>
 #include <pthread/private.h>
+#if !DARLING_NO_LIBDISPATCH
 #include <os/voucher_private.h>
+#else
+// Mac OS X 10.5 has no vouchers: the run loop does nothing with them
+typedef void *voucher_t;
+static inline voucher_t voucher_copy(void) { return NULL; }
+static inline void __CFRunLoopReleaseVoucher(void *voucher) { }
+#define os_release __CFRunLoopReleaseVoucher
+#define voucher_mach_msg_revert(state) ((void)(state))
+#define voucher_mach_msg_adopt(msg) VOUCHER_MACH_MSG_STATE_UNCHANGED
+#endif
 extern mach_port_t _dispatch_get_main_queue_port_4CF(void);
 #elif DEPLOYMENT_TARGET_WINDOWS
 #include <process.h>
@@ -79,7 +93,7 @@ CF_EXPORT pthread_t _CF_pthread_main_thread_np(void);
 #include <Block.h>
 #include <Block_private.h>
 
-#if DEPLOYMENT_TARGET_MACOSX
+#if DEPLOYMENT_TARGET_MACOSX && !DARLING_NO_LIBDISPATCH
 #define USE_DISPATCH_SOURCE_FOR_TIMERS 1
 #define USE_MK_TIMER_TOO 1
 #else
@@ -623,7 +637,11 @@ static void __CFRunLoopModeDeallocate(CFTypeRef cf) {
 struct _block_item {
     struct _block_item *_next;
     CFTypeRef _mode;	// CFString or CFSet
+#if __BLOCKS__
     void (^_block)(void);
+#else
+    void *_block; // (never set: no blocks are performed)
+#endif
 };
 
 typedef struct _per_run_data {
@@ -1207,10 +1225,7 @@ static void __CFRunLoopDeallocateObservers(const void *value, void *context) {
     if (list != buffer) CFAllocatorDeallocate(kCFAllocatorSystemDefault, list);
 }
 
-static void __CFRunLoopDeallocateTimers(const void *value, void *context) {
-    CFRunLoopModeRef rlm = (CFRunLoopModeRef)value;
-    if (NULL == rlm->_timers) return;
-    void (^deallocateTimers)(CFMutableArrayRef timers) = ^(CFMutableArrayRef timers) {
+static void __CFRunLoopDeallocateTimerArray(CFMutableArrayRef timers) {
         CFIndex idx, cnt;
         const void **list, *buffer[256];
         cnt = CFArrayGetCount(timers);
@@ -1232,9 +1247,13 @@ static void __CFRunLoopDeallocateTimers(const void *value, void *context) {
             CFRelease(list[idx]);
         }
         if (list != buffer) CFAllocatorDeallocate(kCFAllocatorSystemDefault, list);
-    };
+}
+
+static void __CFRunLoopDeallocateTimers(const void *value, void *context) {
+    CFRunLoopModeRef rlm = (CFRunLoopModeRef)value;
+    if (NULL == rlm->_timers) return;
     
-    if (rlm->_timers && CFArrayGetCount(rlm->_timers)) deallocateTimers(rlm->_timers);
+    if (rlm->_timers && CFArrayGetCount(rlm->_timers)) __CFRunLoopDeallocateTimerArray(rlm->_timers);
 }
 
 CF_EXPORT CFRunLoopRef _CFRunLoopGet0b(pthread_t t);
@@ -1265,7 +1284,9 @@ static void __CFRunLoopDeallocate(CFTypeRef cf) {
 	struct _block_item *curr = item;
 	item = item->_next;
 	CFRelease(curr->_mode);
+#if __BLOCKS__
 	Block_release(curr->_block);
+#endif
 	free(curr);
     }
     if (NULL != rl->_commonModeItems) {
@@ -1312,8 +1333,8 @@ static const CFRuntimeClass __CFRunLoopClass = {
 CF_PRIVATE void __CFFinalizeRunLoop(uintptr_t data);
 
 CFTypeID CFRunLoopGetTypeID(void) {
-    static dispatch_once_t initOnce;
-    dispatch_once(&initOnce, ^{ __kCFRunLoopTypeID = _CFRuntimeRegisterClass(&__CFRunLoopClass); __kCFRunLoopModeTypeID = _CFRuntimeRegisterClass(&__CFRunLoopModeClass); });
+    static __CFOnceToken initOnce;
+    CF_ONCE_BEGIN(initOnce) __kCFRunLoopTypeID = _CFRuntimeRegisterClass(&__CFRunLoopClass); __kCFRunLoopModeTypeID = _CFRuntimeRegisterClass(&__CFRunLoopModeClass); CF_ONCE_END(initOnce);
     return __kCFRunLoopTypeID;
 }
 
@@ -1602,11 +1623,13 @@ void CFRunLoopAddCommonMode(CFRunLoopRef rl, CFStringRef modeName) {
 }
 
 
+#if !DARLING_NO_LIBDISPATCH
 static void __CFRUNLOOP_IS_SERVICING_THE_MAIN_DISPATCH_QUEUE__() __attribute__((noinline));
 static void __CFRUNLOOP_IS_SERVICING_THE_MAIN_DISPATCH_QUEUE__(void *msg) {
     _dispatch_main_queue_callback_4CF(msg);
     asm __volatile__(""); // thwart tail-call optimization
 }
+#endif /* !DARLING_NO_LIBDISPATCH */
 
 static void __CFRUNLOOP_IS_CALLING_OUT_TO_AN_OBSERVER_CALLBACK_FUNCTION__() __attribute__((noinline));
 static void __CFRUNLOOP_IS_CALLING_OUT_TO_AN_OBSERVER_CALLBACK_FUNCTION__(CFRunLoopObserverCallBack func, CFRunLoopObserverRef observer, CFRunLoopActivity activity, void *info) {
@@ -1624,6 +1647,7 @@ static void __CFRUNLOOP_IS_CALLING_OUT_TO_A_TIMER_CALLBACK_FUNCTION__(CFRunLoopT
     asm __volatile__(""); // thwart tail-call optimization
 }
 
+#if __BLOCKS__
 static void __CFRUNLOOP_IS_CALLING_OUT_TO_A_BLOCK__() __attribute__((noinline));
 static void __CFRUNLOOP_IS_CALLING_OUT_TO_A_BLOCK__(void (^block)(void)) {
     if (block) {
@@ -1679,6 +1703,11 @@ static Boolean __CFRunLoopDoBlocks(CFRunLoopRef rl, CFRunLoopModeRef rlm) { // C
     }
     return did;
 }
+#else
+static Boolean __CFRunLoopDoBlocks(CFRunLoopRef rl, CFRunLoopModeRef rlm) { // no Blocks, no blocks to perform
+    return false;
+}
+#endif /* __BLOCKS__ */
 
 /* rl is locked, rlm is locked on entrance and exit */
 static void __CFRunLoopDoObservers() __attribute__((noinline));
@@ -2323,6 +2352,7 @@ static Boolean __CFRunLoopWaitForMultipleObjects(__CFPortSet portSet, HANDLE *on
 
 #endif
 
+#if !DARLING_NO_LIBDISPATCH
 struct __timeout_context {
     dispatch_source_t ds;
     CFRunLoopRef rl;
@@ -2344,6 +2374,14 @@ static void __CFRunLoopTimeout(void *arg) {
     // The interval is DISPATCH_TIME_FOREVER, so this won't fire again
 }
 
+#else
+// Without libdispatch the timeout of a run is a Mach timer port in the wait set (as before Mac OS X 10.6)
+struct __timeout_context {
+    mach_port_name_t timeoutPort;
+    uint64_t termTSR;
+};
+#endif /* !DARLING_NO_LIBDISPATCH */
+
 /* rl, rlm are locked on entrance and exit */
 static int32_t __CFRunLoopRun(CFRunLoopRef rl, CFRunLoopModeRef rlm, CFTimeInterval seconds, Boolean stopAfterHandle, CFRunLoopModeRef previousMode) {
     uint64_t startTSR = mach_absolute_time();
@@ -2358,7 +2396,9 @@ static int32_t __CFRunLoopRun(CFRunLoopRef rl, CFRunLoopModeRef rlm, CFTimeInter
     
     mach_port_name_t dispatchPort = MACH_PORT_NULL;
     Boolean libdispatchQSafe = pthread_main_np() && ((HANDLE_DISPATCH_ON_BASE_INVOCATION_ONLY && NULL == previousMode) || (!HANDLE_DISPATCH_ON_BASE_INVOCATION_ONLY && 0 == _CFGetTSD(__CFTSDKeyIsInGCDMainQ)));
+#if !DARLING_NO_LIBDISPATCH
     if (libdispatchQSafe && (CFRunLoopGetMain() == rl) && CFSetContainsValue(rl->_commonModes, rlm->_name)) dispatchPort = _dispatch_get_main_queue_port_4CF();
+#endif /* !DARLING_NO_LIBDISPATCH */
     
 #if USE_DISPATCH_SOURCE_FOR_TIMERS
     mach_port_name_t modeQueuePort = MACH_PORT_NULL;
@@ -2370,6 +2410,7 @@ static int32_t __CFRunLoopRun(CFRunLoopRef rl, CFRunLoopModeRef rlm, CFTimeInter
     }
 #endif
     
+#if !DARLING_NO_LIBDISPATCH
     dispatch_source_t timeout_timer = NULL;
     struct __timeout_context *timeout_context = (struct __timeout_context *)malloc(sizeof(*timeout_context));
     if (seconds <= 0.0) { // instant timeout
@@ -2388,6 +2429,18 @@ static int32_t __CFRunLoopRun(CFRunLoopRef rl, CFRunLoopModeRef rlm, CFTimeInter
         uint64_t ns_at = (uint64_t)((__CFTSRToTimeInterval(startTSR) + seconds) * 1000000000ULL);
         dispatch_source_set_timer(timeout_timer, dispatch_time(1, ns_at), DISPATCH_TIME_FOREVER, 1000ULL);
         dispatch_resume(timeout_timer);
+#else
+    mach_port_name_t timeoutPort = MACH_PORT_NULL;
+    struct __timeout_context *timeout_context = (struct __timeout_context *)malloc(sizeof(*timeout_context));
+    timeout_context->timeoutPort = MACH_PORT_NULL;
+    if (seconds <= 0.0) { // instant timeout
+        seconds = 0.0;
+        timeout_context->termTSR = 0ULL;
+    } else if (seconds <= TIMER_INTERVAL_LIMIT) {
+        timeout_context->termTSR = startTSR + __CFTimeIntervalToTSR(seconds);
+        timeoutPort = timeout_context->timeoutPort = mk_timer_create();
+        mk_timer_arm(timeoutPort, __CFUInt64ToAbsoluteTime(timeout_context->termTSR));
+#endif /* !DARLING_NO_LIBDISPATCH */
     } else { // infinite timeout
         seconds = 9999999999.0;
         timeout_context->termTSR = UINT64_MAX;
@@ -2453,6 +2506,9 @@ static int32_t __CFRunLoopRun(CFRunLoopRef rl, CFRunLoopModeRef rlm, CFTimeInter
         // want these ports to get serviced.
 
         __CFPortSetInsert(dispatchPort, waitSet);
+#if DARLING_NO_LIBDISPATCH
+        if (MACH_PORT_NULL != timeoutPort) __CFPortSetInsert(timeoutPort, waitSet);
+#endif
         
 	__CFRunLoopModeUnlock(rlm);
 	__CFRunLoopUnlock(rl);
@@ -2513,6 +2569,9 @@ static int32_t __CFRunLoopRun(CFRunLoopRef rl, CFRunLoopModeRef rlm, CFTimeInter
         // in there if this function returns.
 
         __CFPortSetRemove(dispatchPort, waitSet);
+#if DARLING_NO_LIBDISPATCH
+        if (MACH_PORT_NULL != timeoutPort) __CFPortSetRemove(timeoutPort, waitSet);
+#endif
         
         __CFRunLoopSetIgnoreWakeUps(rl);
 
@@ -2591,6 +2650,13 @@ static int32_t __CFRunLoopRun(CFRunLoopRef rl, CFRunLoopModeRef rlm, CFTimeInter
             }
         }
 #endif
+#if DARLING_NO_LIBDISPATCH
+        else if (MACH_PORT_NULL != timeoutPort && livePort == timeoutPort) {
+            CFRUNLOOP_WAKEUP_FOR_TIMEOUT();
+            timeout_context->termTSR = 0ULL;
+        }
+#endif
+#if !DARLING_NO_LIBDISPATCH
         else if (livePort == dispatchPort) {
             CFRUNLOOP_WAKEUP_FOR_DISPATCH();
             __CFRunLoopModeUnlock(rlm);
@@ -2605,7 +2671,9 @@ static int32_t __CFRunLoopRun(CFRunLoopRef rl, CFRunLoopModeRef rlm, CFTimeInter
             __CFRunLoopModeLock(rlm);
             sourceHandledThisLoop = true;
             didDispatchPortLastTime = true;
-        } else {
+        }
+#endif /* !DARLING_NO_LIBDISPATCH */
+        else {
             CFRUNLOOP_WAKEUP_FOR_SOURCE();
             
             // If we received a voucher from this mach_msg, then put a copy of the new voucher into TSD. CFMachPortBoost will look in the TSD for the voucher. By using the value in the TSD we tie the CFMachPortBoost to this received mach_msg explicitly without a chance for anything in between the two pieces of code to set the voucher again.
@@ -2658,12 +2726,17 @@ static int32_t __CFRunLoopRun(CFRunLoopRef rl, CFRunLoopModeRef rlm, CFTimeInter
 
     } while (0 == retVal);
 
+#if !DARLING_NO_LIBDISPATCH
     if (timeout_timer) {
         dispatch_source_cancel(timeout_timer);
         dispatch_release(timeout_timer);
     } else {
         free(timeout_context);
     }
+#else
+    if (MACH_PORT_NULL != timeoutPort) mk_timer_destroy(timeoutPort);
+    free(timeout_context);
+#endif /* !DARLING_NO_LIBDISPATCH */
 
     return retVal;
 }
@@ -2795,6 +2868,7 @@ CF_EXPORT Boolean _CFRunLoopModeContainsMode(CFRunLoopRef rl, CFStringRef modeNa
     return false;
 }
 
+#if __BLOCKS__
 void CFRunLoopPerformBlock(CFRunLoopRef rl, CFTypeRef mode, void (^block)(void)) {
     CHECK_FOR_FORK();
     if (CFStringGetTypeID() == CFGetTypeID(mode)) {
@@ -2852,6 +2926,7 @@ void CFRunLoopPerformBlock(CFRunLoopRef rl, CFTypeRef mode, void (^block)(void))
     rl->_blocks_tail = new_item;
     __CFRunLoopUnlock(rl);
 }
+#endif /* __BLOCKS__ */
 
 #ifdef DARLING
 /* A NULL run loop source reaches the run loop when the caller's source could not be created, typically because
@@ -3367,8 +3442,8 @@ static const CFRuntimeClass __CFRunLoopSourceClass = {
 };
 
 CFTypeID CFRunLoopSourceGetTypeID(void) {
-    static dispatch_once_t initOnce;
-    dispatch_once(&initOnce, ^{ __kCFRunLoopSourceTypeID = _CFRuntimeRegisterClass(&__CFRunLoopSourceClass); });
+    static __CFOnceToken initOnce;
+    CF_ONCE_BEGIN(initOnce) __kCFRunLoopSourceTypeID = _CFRuntimeRegisterClass(&__CFRunLoopSourceClass); CF_ONCE_END(initOnce);
     return __kCFRunLoopSourceTypeID;
 }
 
@@ -3559,8 +3634,8 @@ static const CFRuntimeClass __CFRunLoopObserverClass = {
 };
 
 CFTypeID CFRunLoopObserverGetTypeID(void) {
-    static dispatch_once_t initOnce;
-    dispatch_once(&initOnce, ^{ __kCFRunLoopObserverTypeID = _CFRuntimeRegisterClass(&__CFRunLoopObserverClass); });
+    static __CFOnceToken initOnce;
+    CF_ONCE_BEGIN(initOnce) __kCFRunLoopObserverTypeID = _CFRuntimeRegisterClass(&__CFRunLoopObserverClass); CF_ONCE_END(initOnce);
     return __kCFRunLoopObserverTypeID;
 }
 
@@ -3604,12 +3679,15 @@ CFRunLoopObserverRef CFRunLoopObserverCreate(CFAllocatorRef allocator, CFOptionF
     return memory;
 }
 
+#if __BLOCKS__
 static void _runLoopObserverWithBlockContext(CFRunLoopObserverRef observer, CFRunLoopActivity activity, void *opaqueBlock) {
     typedef void (^observer_block_t) (CFRunLoopObserverRef observer, CFRunLoopActivity activity);
     observer_block_t block = (observer_block_t)opaqueBlock;
     block(observer, activity);
 }
+#endif /* __BLOCKS__ */
 
+#if __BLOCKS__
 CFRunLoopObserverRef CFRunLoopObserverCreateWithHandler(CFAllocatorRef allocator, CFOptionFlags activities, Boolean repeats, CFIndex order,
                                                       void (^block) (CFRunLoopObserverRef observer, CFRunLoopActivity activity)) {
     CFRunLoopObserverContext blockContext;
@@ -3620,6 +3698,7 @@ CFRunLoopObserverRef CFRunLoopObserverCreateWithHandler(CFAllocatorRef allocator
     blockContext.copyDescription = NULL;
     return CFRunLoopObserverCreate(allocator, activities, repeats, order, _runLoopObserverWithBlockContext, &blockContext);
 }
+#endif /* __BLOCKS__ */
 
 CFOptionFlags CFRunLoopObserverGetActivities(CFRunLoopObserverRef rlo) {
     CHECK_FOR_FORK();
@@ -3756,8 +3835,8 @@ static const CFRuntimeClass __CFRunLoopTimerClass = {
 };
 
 CFTypeID CFRunLoopTimerGetTypeID(void) {
-    static dispatch_once_t initOnce;
-    dispatch_once(&initOnce, ^{ __kCFRunLoopTimerTypeID = _CFRuntimeRegisterClass(&__CFRunLoopTimerClass); });
+    static __CFOnceToken initOnce;
+    CF_ONCE_BEGIN(initOnce) __kCFRunLoopTimerTypeID = _CFRuntimeRegisterClass(&__CFRunLoopTimerClass); CF_ONCE_END(initOnce);
     return __kCFRunLoopTimerTypeID;
 }
 
@@ -3814,12 +3893,15 @@ CFRunLoopTimerRef CFRunLoopTimerCreate(CFAllocatorRef allocator, CFAbsoluteTime 
     return memory;
 }
 
+#if __BLOCKS__
 static void _runLoopTimerWithBlockContext(CFRunLoopTimerRef timer, void *opaqueBlock) {
     typedef void (^timer_block_t) (CFRunLoopTimerRef timer);
     timer_block_t block = (timer_block_t)opaqueBlock;
     block(timer);
 }
+#endif /* __BLOCKS__ */
 
+#if __BLOCKS__
 CFRunLoopTimerRef CFRunLoopTimerCreateWithHandler(CFAllocatorRef allocator, CFAbsoluteTime fireDate, CFTimeInterval interval, CFOptionFlags flags, CFIndex order,
 						void (^block) (CFRunLoopTimerRef timer)) {
     
@@ -3831,6 +3913,7 @@ CFRunLoopTimerRef CFRunLoopTimerCreateWithHandler(CFAllocatorRef allocator, CFAb
     blockContext.copyDescription = NULL;
     return CFRunLoopTimerCreate(allocator, fireDate, interval, flags, order, _runLoopTimerWithBlockContext, &blockContext);
 }
+#endif /* __BLOCKS__ */
 
 CFAbsoluteTime CFRunLoopTimerGetNextFireDate(CFRunLoopTimerRef rlt) {
     CHECK_FOR_FORK();

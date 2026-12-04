@@ -27,7 +27,9 @@ along with Darling.  If not, see <http://www.gnu.org/licenses/>.
 
 #include "CFPasteboardStore.h"
 #include <xpc/xpc.h>
+#if !DARLING_NO_LIBDISPATCH
 #include <dispatch/dispatch.h>
+#endif
 
 CF_EXTERN_C_BEGIN
 
@@ -85,20 +87,30 @@ enum {
 typedef struct {
 	// Asks the owner of a generation to supply a promised flavor. Calls done(status) once, from any thread. NULL when
 	// every client is the process itself.
+#if __BLOCKS__
 	void (^askOwner)(CFPBClient owner, CFStringRef name, CFPasteboardItemID item, CFStringRef flavor, void (^done)(CFPasteboardStatus status));
+#endif /* __BLOCKS__ */
 	// Tells a client its generation of a board ended. May be NULL.
+#if __BLOCKS__
 	void (^ownerLost)(CFPBClient previousOwner, CFStringRef name);
+#endif /* __BLOCKS__ */
 	// A client wants to hear about changes of a board (a host bridge).
+#if __BLOCKS__
 	void (^subscribe)(CFPBClient client, CFStringRef name);
+#endif /* __BLOCKS__ */
 	// A board changed by origin (a new generation, an added item or flavor); host: the change imports the host clipboard.
 	// Tells the subscribers other than origin.
+#if __BLOCKS__
 	void (^changed)(CFPBClient origin, CFStringRef name, uint64_t count, bool host);
+#endif /* __BLOCKS__ */
 } CFPBServiceHooks;
 
 // Answers one request on behalf of client. complete is called exactly once, possibly after the function returned, with
 // a reply the caller may send. All fields of the request are validated here.
+#if __BLOCKS__
 CF_PRIVATE void _CFPBServiceHandle(CFPBStore *store, CFPBClient client, xpc_object_t request, const CFPBServiceHooks *hooks,
 	void (^complete)(xpc_object_t reply));
+#endif /* __BLOCKS__ */
 
 CF_EXTERN_C_END
 

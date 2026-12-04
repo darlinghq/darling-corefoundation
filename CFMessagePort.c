@@ -37,11 +37,22 @@
 #include <mach/message.h>
 #include <mach/mach_error.h>
 #include <bootstrap_priv.h>
+#if DARLING_NO_LIBDISPATCH
+// launchd's bootstrap client is not part of the ppc slice: no service can be registered or looked up there
+#define bootstrap_check_in(bp, name, port) (BOOTSTRAP_UNKNOWN_SERVICE)
+#define bootstrap_register2(bp, name, port, flags) (BOOTSTRAP_UNKNOWN_SERVICE)
+#define bootstrap_look_up2(bp, name, port, pid, flags) (BOOTSTRAP_UNKNOWN_SERVICE)
+#define bootstrap_strerror(code) ("service not available")
+#endif
 #include <math.h>
 #include <mach/mach_time.h>
 #include <dlfcn.h>
+#if !DARLING_NO_LIBDISPATCH
 #include <dispatch/dispatch.h>
+#endif
+#if !DARLING_NO_LIBDISPATCH
 #include <dispatch/private.h>
+#endif
 
 extern pid_t getpid(void);
 
@@ -64,6 +75,12 @@ static CFLock_t __CFAllMessagePortsLock = CFLockInit;
 static CFMutableDictionaryRef __CFAllLocalMessagePorts = NULL;
 static CFMutableDictionaryRef __CFAllRemoteMessagePorts = NULL;
 
+#if !DARLING_NO_LIBDISPATCH
+#define __CFMessagePortHasDispatchSource(ms) (NULL != (ms)->_dispatchSource)
+#else
+#define __CFMessagePortHasDispatchSource(ms) false
+#endif
+
 struct __CFMessagePort {
     CFRuntimeBase _base;
     CFLock_t _lock;
@@ -74,8 +91,10 @@ struct __CFMessagePort {
     int32_t _perPID;			/* zero if not per-pid, else pid */
     CFMachPortRef _replyPort;		/* only used by remote port; immutable once created; invalidated */
     CFRunLoopSourceRef _source;		/* only used by local port; immutable once created; invalidated */
+#if !DARLING_NO_LIBDISPATCH
     dispatch_source_t _dispatchSource;  /* only used by local port; invalidated */
     dispatch_queue_t _dispatchQ;	/* only used by local port */
+#endif /* !DARLING_NO_LIBDISPATCH */
     CFMessagePortInvalidationCallBack _icallout;
     CFMessagePortCallBack _callout;	/* only used by local port; immutable */
     CFMessagePortCallBackEx _calloutEx;	/* only used by local port; immutable */
@@ -295,8 +314,8 @@ static const CFRuntimeClass __CFMessagePortClass = {
 };
 
 CFTypeID CFMessagePortGetTypeID(void) {
-    static dispatch_once_t initOnce;
-    dispatch_once(&initOnce, ^{ __kCFMessagePortTypeID = _CFRuntimeRegisterClass(&__CFMessagePortClass); });
+    static __CFOnceToken initOnce;
+    CF_ONCE_BEGIN(initOnce) __kCFMessagePortTypeID = _CFRuntimeRegisterClass(&__CFMessagePortClass); CF_ONCE_END(initOnce);
     return __kCFMessagePortTypeID;
 }
 
@@ -383,8 +402,10 @@ static CFMessagePortRef __CFMessagePortCreateLocal(CFAllocatorRef allocator, CFS
     memory->_perPID = perPID ? getpid() : 0;	// actual value not terribly useful for local ports
     memory->_replyPort = NULL;
     memory->_source = NULL;
+#if !DARLING_NO_LIBDISPATCH
     memory->_dispatchSource = NULL;
     memory->_dispatchQ = NULL;
+#endif /* !DARLING_NO_LIBDISPATCH */
     memory->_icallout = NULL;
     memory->_callout = callout;
     memory->_calloutEx = calloutEx;
@@ -542,8 +563,10 @@ static CFMessagePortRef __CFMessagePortCreateRemote(CFAllocatorRef allocator, CF
     memory->_perPID = perPID ? pid : 0;
     memory->_replyPort = NULL;
     memory->_source = NULL;
+#if !DARLING_NO_LIBDISPATCH
     memory->_dispatchSource = NULL;
     memory->_dispatchQ = NULL;
+#endif /* !DARLING_NO_LIBDISPATCH */
     memory->_icallout = NULL;
     memory->_callout = NULL;
     memory->_calloutEx = NULL;
@@ -723,11 +746,13 @@ void CFMessagePortInvalidate(CFMessagePortRef ms) {
     }
     __CFMessagePortLock(ms);
     if (__CFMessagePortIsValid(ms)) {
+#if !DARLING_NO_LIBDISPATCH
         if (ms->_dispatchSource) {
             dispatch_source_cancel(ms->_dispatchSource);
             ms->_dispatchSource = NULL;
 	    ms->_dispatchQ = NULL;
         }
+#endif /* !DARLING_NO_LIBDISPATCH */
 
 	CFMessagePortInvalidationCallBack callout = ms->_icallout;
 	CFRunLoopSourceRef source = ms->_source;
@@ -1134,7 +1159,7 @@ CFRunLoopSourceRef CFMessagePortCreateRunLoopSource(CFAllocatorRef allocator, CF
         CFRelease(ms->_source);
         ms->_source = NULL;
     }
-    if (NULL == ms->_source && NULL == ms->_dispatchSource && __CFMessagePortIsValid(ms)) {
+    if (NULL == ms->_source && !__CFMessagePortHasDispatchSource(ms) && __CFMessagePortIsValid(ms)) {
 	CFRunLoopSourceContext1 context;
 	context.version = 1;
 	context.info = (void *)ms;
@@ -1154,6 +1179,7 @@ CFRunLoopSourceRef CFMessagePortCreateRunLoopSource(CFAllocatorRef allocator, CF
     return result;
 }
 
+#if !DARLING_NO_LIBDISPATCH
 void CFMessagePortSetDispatchQueue(CFMessagePortRef ms, dispatch_queue_t queue) {
     __CFGenericValidateType(ms, CFMessagePortGetTypeID());
     __CFMessagePortLock(ms);
@@ -1183,11 +1209,11 @@ void CFMessagePortSetDispatchQueue(CFMessagePortRef ms, dispatch_queue_t queue) 
         mach_port_t port = __CFMessagePortGetPort(ms);
         if (MACH_PORT_NULL != port) {
             static dispatch_queue_t mportQueue = NULL;
-            static dispatch_once_t once;
-            dispatch_once(&once, ^{
+            static __CFOnceToken once;
+            CF_ONCE_BEGIN(once)
                 dispatch_queue_attr_t dqattr = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, qos_class_main(), 0);
                 mportQueue = dispatch_queue_create("com.apple.CFMessagePort", dqattr);
-            });
+            CF_ONCE_END(once);
             dispatch_source_t theSource = dispatch_source_create(DISPATCH_SOURCE_TYPE_MACH_RECV, port, 0, mportQueue);
             dispatch_source_set_cancel_handler(theSource, ^{
                 dispatch_release(queue);
@@ -1236,4 +1262,5 @@ void CFMessagePortSetDispatchQueue(CFMessagePortRef ms, dispatch_queue_t queue) 
     }
     __CFMessagePortUnlock(ms);
 }
+#endif /* !DARLING_NO_LIBDISPATCH */
 

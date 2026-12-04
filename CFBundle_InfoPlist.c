@@ -483,6 +483,7 @@ CF_PRIVATE CFDictionaryRef _CFBundleCopyInfoDictionaryInDirectoryWithVersion(CFA
         
         // Look inside this directory for the platform-specific and global Info.plist
         // For compatability reasons, we support case-insensitive versions of Info.plist. That means that we must do a search of all the file names in the directory so we can compare. Otherwise, perhaps a couple of stats would be more efficient than the readdir.
+#if __BLOCKS__
         _CFIterateDirectory(directoryPath, ^Boolean(CFStringRef fileName, uint8_t fileType) {
             // Only do the platform check on platforms where the string is different than the normal one
             if (_CFBundlePlatformInfoPlistName != _CFBundleInfoPlistName) {
@@ -508,6 +509,46 @@ CF_PRIVATE CFDictionaryRef _CFBundleCopyInfoDictionaryInDirectoryWithVersion(CFA
             
             return true;
         });
+#else
+        {
+            _CFDirectoryIterator iterator__;
+            if (_CFDirectoryIteratorOpen(directoryPath, &iterator__)) {
+                CFStringRef fileName;
+                uint8_t fileType;
+                while (_CFDirectoryIteratorNext(&iterator__, &fileName, &fileType)) {
+                    Boolean keepGoing__ = true;
+                    do {
+            // Only do the platform check on platforms where the string is different than the normal one
+            if (_CFBundlePlatformInfoPlistName != _CFBundleInfoPlistName) {
+                if (!platformInfoPlistURL && CFStringGetLength(fileName) == platformInfoPlistLength && CFStringCompareWithOptions(fileName, _CFBundlePlatformInfoPlistName, CFRangeMake(0, platformInfoPlistLength), kCFCompareCaseInsensitive | kCFCompareAnchored) == kCFCompareEqualTo) {
+                    // Make a URL out of this file
+                    platformInfoPlistURL = CFURLCreateCopyAppendingPathComponent(
+                        kCFAllocatorSystemDefault, directoryURL, fileName, false);
+                }
+            }
+            
+            if (!infoPlistURL && CFStringGetLength(fileName) == infoPlistLength && CFStringCompareWithOptions(fileName, _CFBundleInfoPlistName, CFRangeMake(0, infoPlistLength), kCFCompareCaseInsensitive | kCFCompareAnchored) == kCFCompareEqualTo) {
+                // Make a URL out of this file
+                infoPlistURL = CFURLCreateCopyAppendingPathComponent(
+                    kCFAllocatorSystemDefault, directoryURL, fileName, false);
+            }
+            
+            // If by some chance we have both URLs, just bail early (or just the infoPlistURL on platforms that have no platform-specific name)
+            if (_CFBundlePlatformInfoPlistName != _CFBundleInfoPlistName) {
+                if (infoPlistURL && platformInfoPlistURL) { keepGoing__ = false; break; }
+            } else {
+                if (infoPlistURL) { keepGoing__ = false; break; }
+            }
+            
+            break;
+                            } while (0);
+                    CFRelease(fileName);
+                    if (!keepGoing__) break;
+                }
+                _CFDirectoryIteratorClose(&iterator__);
+            }
+        }
+#endif /* __BLOCKS__ */
         
         CFRelease(directoryPath);
         CFRelease(directoryURL);

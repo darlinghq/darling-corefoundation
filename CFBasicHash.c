@@ -27,12 +27,15 @@
 */
 
 #import "CFBasicHash.h"
+#include "CFOnce.h"
 #import <CoreFoundation/CFRuntime.h>
 #import <CoreFoundation/CFSet.h>
 #import <Block.h>
 #import <math.h>
 #if DEPLOYMENT_TARGET_MACOSX || DEPLOYMENT_TARGET_EMBEDDED
+#if !DARLING_NO_LIBDISPATCH
 #import <dispatch/dispatch.h>
+#endif
 #endif
 
 #if DEPLOYMENT_TARGET_MACOSX || DEPLOYMENT_TARGET_EMBEDDED
@@ -346,8 +349,8 @@ static void *CFBasicHashCallBackPtrs[(1UL << 10)];
 static int32_t CFBasicHashCallBackPtrsCount = 0;
 
 static int32_t CFBasicHashGetPtrIndex(void *ptr) {
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
+    static __CFOnceToken once;
+    CF_ONCE_BEGIN(once)
         CFBasicHashCallBackPtrs[0] = NULL;
         CFBasicHashCallBackPtrs[1] = (void *)CFCopyDescription;
         CFBasicHashCallBackPtrs[2] = (void *)__CFTypeCollectionRelease;
@@ -357,7 +360,7 @@ static int32_t CFBasicHashGetPtrIndex(void *ptr) {
         CFBasicHashCallBackPtrs[6] = (void *)__CFStringCollectionCopy;
         CFBasicHashCallBackPtrs[7] = NULL;
         CFBasicHashCallBackPtrsCount = 8;
-    });
+    CF_ONCE_END(once);
 
     // The uniquing here is done locklessly for best performance, and in
     // a way that will keep multiple threads from stomping each other's
@@ -961,10 +964,21 @@ CF_PRIVATE CFIndex CFBasicHashGetCountOfValue(CFConstBasicHashRef ht, uintptr_t 
         return __CFBasicHashFindBucket(ht, stack_value).count;
     }
     __block CFIndex total = 0L;
+#if __BLOCKS__
     CFBasicHashApply(ht, ^(CFBasicHashBucket bkt) {
             if ((stack_value == bkt.weak_value) || __CFBasicHashTestEqualValue(ht, bkt.weak_value, stack_value)) total += bkt.count;
             return (Boolean)true;
         });
+#else
+    {
+        for (CFIndex idx__ = 0, num__ = CFBasicHashGetNumBuckets(ht); idx__ < num__; idx__++) {
+            CFBasicHashBucket bkt = CFBasicHashGetBucket(ht, idx__);
+            if (0 < bkt.count) {
+            if ((stack_value == bkt.weak_value) || __CFBasicHashTestEqualValue(ht, bkt.weak_value, stack_value)) total += bkt.count;
+            }
+        }
+    }
+#endif /* __BLOCKS__ */
     return total;
 }
 
@@ -973,6 +987,7 @@ CF_PRIVATE Boolean CFBasicHashesAreEqual(CFConstBasicHashRef ht1, CFConstBasicHa
     if (cnt1 != CFBasicHashGetCount(ht2)) return false;
     if (0 == cnt1) return true;
     __block Boolean equal = true;
+#if __BLOCKS__
     CFBasicHashApply(ht1, ^(CFBasicHashBucket bkt1) {
             CFBasicHashBucket bkt2 = __CFBasicHashFindBucket(ht2, bkt1.weak_key);
             if (bkt1.count != bkt2.count) {
@@ -985,9 +1000,28 @@ CF_PRIVATE Boolean CFBasicHashesAreEqual(CFConstBasicHashRef ht1, CFConstBasicHa
             }
             return (Boolean)true;
         });
+#else
+    {
+        for (CFIndex idx__ = 0, num__ = CFBasicHashGetNumBuckets(ht1); idx__ < num__; idx__++) {
+            CFBasicHashBucket bkt1 = CFBasicHashGetBucket(ht1, idx__);
+            if (0 < bkt1.count) {
+            CFBasicHashBucket bkt2 = __CFBasicHashFindBucket(ht2, bkt1.weak_key);
+            if (bkt1.count != bkt2.count) {
+                equal = false;
+                break;
+            }
+            if ((ht1->bits.keys_offset) && (bkt1.weak_value != bkt2.weak_value) && !__CFBasicHashTestEqualValue(ht1, bkt1.weak_value, bkt2.weak_value)) {
+                equal = false;
+                break;
+            }
+            }
+        }
+    }
+#endif /* __BLOCKS__ */
     return equal;
 }
 
+#if __BLOCKS__
 CF_PRIVATE void CFBasicHashApply(CFConstBasicHashRef ht, Boolean (^block)(CFBasicHashBucket)) {
     CFIndex used = (CFIndex)ht->bits.used_buckets, cnt = (CFIndex)__CFBasicHashTableSizes[ht->bits.num_buckets_idx];
     for (CFIndex idx = 0; 0 < used && idx < cnt; idx++) {
@@ -1015,6 +1049,7 @@ CF_PRIVATE void CFBasicHashApplyIndexed(CFConstBasicHashRef ht, CFRange range, B
         }
     }
 }
+#endif /* __BLOCKS__ */
 
 CF_PRIVATE void CFBasicHashGetElements(CFConstBasicHashRef ht, CFIndex bufferslen, uintptr_t *weak_values, uintptr_t *weak_keys) {
     CFIndex used = (CFIndex)ht->bits.used_buckets, cnt = (CFIndex)__CFBasicHashTableSizes[ht->bits.num_buckets_idx];
@@ -1493,6 +1528,7 @@ CF_PRIVATE CFStringRef CFBasicHashCopyDescription(CFConstBasicHashRef ht, Boolea
         CFStringAppendFormat(result, NULL, CFSTR("%@values ptr = %p, keys ptr = %p, counts ptr = %p, hashes ptr = %p,\n"), prefix, __CFBasicHashGetValues(ht), ((ht->bits.keys_offset) ? __CFBasicHashGetKeys(ht) : NULL), ((ht->bits.counts_offset) ? __CFBasicHashGetCounts(ht) : NULL), (__CFBasicHashHasHashCache(ht) ? __CFBasicHashGetHashes(ht) : NULL));
     }
     CFStringAppendFormat(result, NULL, CFSTR("%@entries =>\n"), prefix);
+#if __BLOCKS__
     CFBasicHashApply(ht, ^(CFBasicHashBucket bkt) {
             CFStringRef vDesc = NULL, kDesc = NULL;
             if (!describeElements) {
@@ -1519,6 +1555,38 @@ CF_PRIVATE CFStringRef CFBasicHashCopyDescription(CFConstBasicHashRef ht, Boolea
             if (vDesc) CFRelease(vDesc);
             return (Boolean)true;
         });
+#else
+    {
+        for (CFIndex idx__ = 0, num__ = CFBasicHashGetNumBuckets(ht); idx__ < num__; idx__++) {
+            CFBasicHashBucket bkt = CFBasicHashGetBucket(ht, idx__);
+            if (0 < bkt.count) {
+            CFStringRef vDesc = NULL, kDesc = NULL;
+            if (!describeElements) {
+                vDesc = CFStringCreateWithFormat(kCFAllocatorSystemDefault, NULL, CFSTR("<%p>"), (void *)bkt.weak_value);
+                if (ht->bits.keys_offset) {
+                    kDesc = CFStringCreateWithFormat(kCFAllocatorSystemDefault, NULL, CFSTR("<%p>"), (void *)bkt.weak_key);
+                }
+            } else {
+                vDesc = __CFBasicHashDescValue(ht, bkt.weak_value);
+                if (ht->bits.keys_offset) {
+                    kDesc = __CFBasicHashDescKey(ht, bkt.weak_key);
+                }
+            }
+            if (ht->bits.keys_offset && ht->bits.counts_offset) {
+                CFStringAppendFormat(result, NULL, CFSTR("%@%ld : %@ = %@ (%ld)\n"), entryPrefix, bkt.idx, kDesc, vDesc, bkt.count);
+            } else if (ht->bits.keys_offset) {
+                CFStringAppendFormat(result, NULL, CFSTR("%@%ld : %@ = %@\n"), entryPrefix, bkt.idx, kDesc, vDesc);
+            } else if (ht->bits.counts_offset) {
+                CFStringAppendFormat(result, NULL, CFSTR("%@%ld : %@ (%ld)\n"), entryPrefix, bkt.idx, vDesc, bkt.count);
+            } else {
+                CFStringAppendFormat(result, NULL, CFSTR("%@%ld : %@\n"), entryPrefix, bkt.idx, vDesc);
+            }
+            if (kDesc) CFRelease(kDesc);
+            if (vDesc) CFRelease(vDesc);
+            }
+        }
+    }
+#endif /* __BLOCKS__ */
     CFStringAppendFormat(result, NULL, CFSTR("%@}\n"), prefix);
     return result;
 }
@@ -1575,8 +1643,8 @@ static const CFRuntimeClass __CFBasicHashClass = {
 };
 
 CF_PRIVATE CFTypeID CFBasicHashGetTypeID(void) {
-    static dispatch_once_t initOnce;
-    dispatch_once(&initOnce, ^{ __kCFBasicHashTypeID = _CFRuntimeRegisterClass(&__CFBasicHashClass); });
+    static __CFOnceToken initOnce;
+    CF_ONCE_BEGIN(initOnce) __kCFBasicHashTypeID = _CFRuntimeRegisterClass(&__CFBasicHashClass); CF_ONCE_END(initOnce);
     return __kCFBasicHashTypeID;
 }
 

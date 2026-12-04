@@ -50,7 +50,9 @@ struct _CFStream {
 
     CFLock_t streamLock;
     CFArrayRef previousRunloopsAndModes;
+#if !DARLING_NO_LIBDISPATCH
     dispatch_queue_t queue;
+#endif /* !DARLING_NO_LIBDISPATCH */
 };
 
 
@@ -324,10 +326,12 @@ static void __CFStreamDeallocate(CFTypeRef cf) {
         CFRelease(stream->previousRunloopsAndModes);
         stream->previousRunloopsAndModes = NULL;
     }
+#if !DARLING_NO_LIBDISPATCH
     if (stream->queue) {
         dispatch_release(stream->queue);
         stream->queue = NULL;
     }
+#endif /* !DARLING_NO_LIBDISPATCH */
 }
 
 static const CFRuntimeClass __CFReadStreamClass = {
@@ -363,8 +367,8 @@ CONST_STRING_DECL(kCFStreamPropertyAppendToFile, "kCFStreamPropertyAppendToFile"
 CONST_STRING_DECL(kCFStreamPropertySourceApplication, "kCFStreamPropertySourceApplication")
 
 CF_PRIVATE void __CFStreamInitialize(void) {
-    static dispatch_once_t initOnce;
-    dispatch_once(&initOnce, ^{ __kCFReadStreamTypeID = _CFRuntimeRegisterClass(&__CFReadStreamClass); __kCFWriteStreamTypeID = _CFRuntimeRegisterClass(&__CFWriteStreamClass); });
+    static __CFOnceToken initOnce;
+    CF_ONCE_BEGIN(initOnce) __kCFReadStreamTypeID = _CFRuntimeRegisterClass(&__CFReadStreamClass); __kCFWriteStreamTypeID = _CFRuntimeRegisterClass(&__CFWriteStreamClass); CF_ONCE_END(initOnce);
 }
 
 
@@ -389,7 +393,9 @@ static struct _CFStream *_CFStreamCreate(CFAllocatorRef allocator, Boolean isRea
 		
         newStream->streamLock = CFLockInit;
         newStream->previousRunloopsAndModes = NULL;
+#if !DARLING_NO_LIBDISPATCH
         newStream->queue = NULL;
+#endif /* !DARLING_NO_LIBDISPATCH */
     }
     return newStream;
 }
@@ -623,6 +629,7 @@ static void _signalEventSync(struct _CFStream* stream, CFOptionFlags whatToSigna
     __CFBitClear(stream->flags, CALLING_CLIENT);
 }
 
+#if !DARLING_NO_LIBDISPATCH
 static void _signalEventQueue(dispatch_queue_t q, struct _CFStream* stream, CFOptionFlags whatToSignal)
 {
     CFRetain(stream);
@@ -631,6 +638,7 @@ static void _signalEventQueue(dispatch_queue_t q, struct _CFStream* stream, CFOp
         CFRelease(stream);
     });
 }
+#endif /* !DARLING_NO_LIBDISPATCH */
 
 static void _cfstream_solo_signalEventSync(void* info)
 {
@@ -646,18 +654,24 @@ static void _cfstream_solo_signalEventSync(void* info)
         _CFStreamLock(stream);
 	CFOptionFlags whatToSignal = stream->client->whatToSignal;
 	stream->client->whatToSignal = 0;
+#if !DARLING_NO_LIBDISPATCH
         dispatch_queue_t queue = stream->queue;
         if (queue) dispatch_retain(queue);
+#endif /* !DARLING_NO_LIBDISPATCH */
         CFRetain(stream);
         _CFStreamUnlock(stream);
         
 	/* Since the array version holds a retain, we do it here as well, as opposed to taking a second retain in the client callback */
+#if !DARLING_NO_LIBDISPATCH
         if (queue == 0)
             _signalEventSync(stream, whatToSignal);
         else {
             _signalEventQueue(queue, stream, whatToSignal);
             dispatch_release(queue);
         }
+#else
+        _signalEventSync(stream, whatToSignal);
+#endif /* !DARLING_NO_LIBDISPATCH */
 	CFRelease(stream);
     }
 }
@@ -675,7 +689,9 @@ static void _cfstream_shared_signalEventSync(void* info)
 	CFMutableArrayRef list = (CFMutableArrayRef) info;
 	CFIndex c, i;
 	CFOptionFlags whatToSignal = 0;
+#if !DARLING_NO_LIBDISPATCH
         dispatch_queue_t queue = 0;
+#endif /* !DARLING_NO_LIBDISPATCH */
 	struct _CFStream* stream = NULL;
 
 	__CFLock(&sSourceLock);
@@ -691,8 +707,10 @@ static void _cfstream_shared_signalEventSync(void* info)
 		CFRetain(stream);
 		whatToSignal = stream->client->whatToSignal;
 		s->client->whatToSignal = 0;
+#if !DARLING_NO_LIBDISPATCH
                 queue = stream->queue;
                 if (queue) dispatch_retain(queue);
+#endif /* !DARLING_NO_LIBDISPATCH */
 		break;
 	    }
 	}
@@ -714,12 +732,16 @@ static void _cfstream_shared_signalEventSync(void* info)
 
 	/* We're sitting here now, possibly with a stream that needs to be processed by the common routine */
 	if (stream) {
+#if !DARLING_NO_LIBDISPATCH
             if (queue == 0)
                 _signalEventSync(stream, whatToSignal);
             else {
                 _signalEventQueue(queue, stream, whatToSignal);
                 dispatch_release(queue);
             }
+#else
+            _signalEventSync(stream, whatToSignal);
+#endif /* !DARLING_NO_LIBDISPATCH */
 
 	    /* Lose our extra retain */
 	    CFRelease(stream);
@@ -1678,6 +1700,15 @@ static void _perform(void* info)
 {
 }
 
+#if DARLING_NO_LIBDISPATCH
+// Without libdispatch the start of the run loop thread is waited for with a condition variable
+typedef struct {
+    pthread_mutex_t lock;
+    pthread_cond_t condition;
+    Boolean started;
+} _CFStreamStartup;
+#endif
+
 static void* _legacyStreamRunLoop_workThread(void* arg)
 {
     pthread_setname_np("com.apple.CFStream.LegacyThread");
@@ -1708,7 +1739,17 @@ static void* _legacyStreamRunLoop_workThread(void* arg)
     CFRunLoopAddSource(sLegacyRL, rls, kCFRunLoopDefaultMode);
     CFRelease(rls);
 
+#if !DARLING_NO_LIBDISPATCH
     dispatch_semaphore_signal(*(dispatch_semaphore_t*) arg);
+#else
+    {
+        _CFStreamStartup *startup = (_CFStreamStartup *)arg;
+        pthread_mutex_lock(&startup->lock);
+        startup->started = true;
+        pthread_cond_signal(&startup->condition);
+        pthread_mutex_unlock(&startup->lock);
+    }
+#endif /* !DARLING_NO_LIBDISPATCH */
     arg = NULL;
 
     while (true) {
@@ -1735,31 +1776,45 @@ static void* _legacyStreamRunLoop_workThread(void* arg)
 
     return NULL;
 }
+
 static CFRunLoopRef _legacyStreamRunLoop()
 {
-    static dispatch_once_t sOnce = 0;
+    static __CFOnceToken sOnce = 0;
 
-    dispatch_once(&sOnce, ^{
+    CF_ONCE_BEGIN(sOnce)
 
         if (sLegacyRL == NULL) {
+#if !DARLING_NO_LIBDISPATCH
             dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+#else
+            _CFStreamStartup sem = { PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, false };
+#endif
 
             pthread_attr_t attr;
             pthread_attr_init(&attr);
             pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+#if !DARLING_NO_LIBDISPATCH
             pthread_attr_set_qos_class_np(&attr, qos_class_main(), 0);
+#endif
             pthread_t workThread;
             (void) pthread_create(&workThread, &attr, _legacyStreamRunLoop_workThread, &sem);
             pthread_attr_destroy(&attr);
 
+#if !DARLING_NO_LIBDISPATCH
             dispatch_semaphore_wait(sem, DISPATCH_TIME_FOREVER);
             dispatch_release(sem);
+#else
+            pthread_mutex_lock(&sem.lock);
+            while (!sem.started) pthread_cond_wait(&sem.condition, &sem.lock);
+            pthread_mutex_unlock(&sem.lock);
+#endif
         }
-    });
+    CF_ONCE_END(sOnce);
     
     return sLegacyRL;
 }
 
+#if !DARLING_NO_LIBDISPATCH
 static dispatch_queue_t _CFStreamCopyDispatchQueue(struct _CFStream* stream)
 {
     dispatch_queue_t result = NULL;
@@ -1833,6 +1888,7 @@ dispatch_queue_t CFWriteStreamCopyDispatchQueue(CFWriteStreamRef stream)
 {
     return _CFStreamCopyDispatchQueue((struct _CFStream*) stream);
 }
+#endif /* !DARLING_NO_LIBDISPATCH */
 
 
 static void waitForOpen(struct _CFStream *stream) {

@@ -39,6 +39,13 @@
 #include <mach/mach.h>
 #include <mach/error.h>
 #include <bootstrap_priv.h>
+#if DARLING_NO_LIBDISPATCH
+// launchd's bootstrap client is not part of the ppc slice: no service can be registered or looked up there
+#define bootstrap_check_in(bp, name, port) (BOOTSTRAP_UNKNOWN_SERVICE)
+#define bootstrap_register2(bp, name, port, flags) (BOOTSTRAP_UNKNOWN_SERVICE)
+#define bootstrap_look_up2(bp, name, port, pid, flags) (BOOTSTRAP_UNKNOWN_SERVICE)
+#define bootstrap_strerror(code) ("service not available")
+#endif
 #include <limits.h>
 #include <errno.h>
 #include <pthread.h>
@@ -129,8 +136,8 @@ static const CFRuntimeClass __CFUserNotificationClass = {
 };
 
 CFTypeID CFUserNotificationGetTypeID(void) {
-    static dispatch_once_t initOnce;
-    dispatch_once(&initOnce, ^{ __kCFUserNotificationTypeID = _CFRuntimeRegisterClass(&__CFUserNotificationClass); });
+    static __CFOnceToken initOnce;
+    CF_ONCE_BEGIN(initOnce) __kCFUserNotificationTypeID = _CFRuntimeRegisterClass(&__CFUserNotificationClass); CF_ONCE_END(initOnce);
     return __kCFUserNotificationTypeID;
 }
 

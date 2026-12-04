@@ -1015,8 +1015,12 @@ void __CFInitialize(void) {
 	    __NSRetainCounters[idx].lock = CFLockInit;
 	}
 
+#if defined(__ppc__) // GCC does not take the second, conflicting, declaration of the symbol
+        __CFConstantStringClassReferencePtr = (void *)__CFConstantStringClassReference;
+#else
         extern char __CFConstantStringClassReference;
         __CFConstantStringClassReferencePtr = &__CFConstantStringClassReference;
+#endif
 
         /*** _CFRuntimeCreateInstance() can finally be called generally after this line. ***/
         __CFRuntimeClassTableCount = 7;

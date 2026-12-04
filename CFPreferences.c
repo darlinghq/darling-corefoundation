@@ -241,7 +241,12 @@ static CFURLRef  _preferencesDirectoryForUserHost(CFStringRef  userName, CFStrin
 static Boolean __CFPreferencesWritesXML = false;
 
 // While set, the process keeps preference changes in memory only (see _CFPrefsSetReadOnly).
+#if defined(__clang__)
 static _Atomic(Boolean) __CFPreferencesReadOnly = false;
+#else
+// (GCC does not have _Atomic in Objective-C: a volatile byte is read and written in one access)
+static volatile Boolean __CFPreferencesReadOnly = false;
+#endif
 
 // QUIRK: while read-only, setting or removing a value still changes what this process reads back
 // and synchronizing still reports success, but nothing is written to disk, then or after
@@ -724,8 +729,8 @@ CFArrayRef  _CFPreferencesCreateDomainList(CFStringRef  userName, CFStringRef  h
 //
 
 CFPreferencesDomainRef _CFPreferencesDomainCreate(CFTypeRef  context, const _CFPreferencesDomainCallBacks *callBacks) {
-    static dispatch_once_t initOnce;
-    dispatch_once(&initOnce, ^{ __kCFPreferencesDomainTypeID = _CFRuntimeRegisterClass(&__CFPreferencesDomainClass); });
+    static __CFOnceToken initOnce;
+    CF_ONCE_BEGIN(initOnce) __kCFPreferencesDomainTypeID = _CFRuntimeRegisterClass(&__CFPreferencesDomainClass); CF_ONCE_END(initOnce);
     CFAllocatorRef alloc = __CFPreferencesAllocator();
     CFPreferencesDomainRef newDomain;
     CFAssert(callBacks != NULL && callBacks->createDomain != NULL && callBacks->freeDomain != NULL && callBacks->fetchValue != NULL && callBacks->writeValue != NULL, __kCFLogAssertion, "Cannot create a domain with NULL callbacks");

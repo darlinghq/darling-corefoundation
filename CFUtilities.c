@@ -43,7 +43,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #if DEPLOYMENT_TARGET_MACOSX || DEPLOYMENT_TARGET_EMBEDDED || DEPLOYMENT_TARGET_WINDOWS
+#if !DARLING_NO_LIBDISPATCH
 #include <asl.h>
+#else
+// the syslog levels CFLog checks its argument against
+#define ASL_LEVEL_EMERG 0
+#define ASL_LEVEL_DEBUG 7
+#endif
 #else
 #define ASL_LEVEL_EMERG 0
 #define ASL_LEVEL_DEBUG 7
@@ -59,8 +65,10 @@
 #include <mach-o/dyld.h>
 #include <crt_externs.h>
 #include <dlfcn.h>
+#if !DARLING_NO_LIBDISPATCH
 #include <vproc.h>
 #include <vproc_priv.h>
+#endif
 #include <sys/sysctl.h>
 #include <sys/stat.h>
 #include <mach/mach.h>
@@ -589,7 +597,7 @@ static void __CFLogCString(int32_t lev, const char *message, size_t length, char
 	asprintf(&time, "%04d-%02d-%02d %02d:%02d:%02d.%03d", year, month, day, hour, minute, second, ms);
 
     }
-#if DEPLOYMENT_TARGET_MACOSX || DEPLOYMENT_TARGET_EMBEDDED || DEPLOYMENT_TARGET_WINDOWS
+#if (DEPLOYMENT_TARGET_MACOSX || DEPLOYMENT_TARGET_EMBEDDED || DEPLOYMENT_TARGET_WINDOWS) && !DARLING_NO_LIBDISPATCH
     uid_t euid;
     __CFGetUGIDs(&euid, NULL);
     asprintf(&uid, "%d", euid);
@@ -607,7 +615,12 @@ static void __CFLogCString(int32_t lev, const char *message, size_t length, char
 #endif
 #endif // DEPLOYMENT_TARGET
 
+#if DARLING_NO_LIBDISPATCH
+    // the ppc slice has no ASL, so what would go there is only written to stderr
+    if (true) {
+#else
     if (also_do_stderr()) {
+#endif
 #if DEPLOYMENT_TARGET_MACOSX || DEPLOYMENT_TARGET_EMBEDDED || DEPLOYMENT_TARGET_EMBEDDED_MINI
 	struct iovec v[3];
 	v[0].iov_base = banner;
@@ -779,7 +792,12 @@ kern_return_t _CFDiscorporateMemoryMaterialize(CFDiscorporateMemory *hm) {
 
 #if DEPLOYMENT_TARGET_MACOSX
 
+// vproc is launchd's client library, which the ppc slice does not have: the notify based variant is used there
+#if DARLING_NO_LIBDISPATCH
+#define SUDDEN_TERMINATION_ENABLE_VPROC 0
+#else
 #define SUDDEN_TERMINATION_ENABLE_VPROC 1
+#endif
 
 #if SUDDEN_TERMINATION_ENABLE_VPROC
 
@@ -837,15 +855,22 @@ size_t _CFSuddenTerminationDisablingCount(void) {
 
 #else
 
+#if !DARLING_NO_LIBDISPATCH
 #warning Building with vproc sudden termination API disabled.
+#endif
 
-static OSSpinLockUnlock __CFProcessKillingLock = OS_SPINLOCK_INIT;
+static OSSpinLock __CFProcessKillingLock = OS_SPINLOCK_INIT;
 static size_t __CFProcessKillingDisablingCount = 1;
 static Boolean __CFProcessExitNextTimeKillingIsEnabled = false;
 static int32_t __CFProcessExitStatus = 0;
 static int __CFProcessIsKillableNotifyToken;
 static Boolean __CFProcessIsKillableNotifyTokenIsFigured = false;
 
+#if DARLING_NO_LIBDISPATCH
+// The ppc slice has neither vproc nor the notification service that publishes the state: it is not published
+CF_PRIVATE void _CFSetSuddenTerminationEnabled(Boolean isEnabled) {
+}
+#else
 CF_PRIVATE void _CFSetSuddenTerminationEnabled(Boolean isEnabled) {
     if (!__CFProcessIsKillableNotifyTokenIsFigured) {
         char *notificationName = NULL;
@@ -862,6 +887,7 @@ CF_PRIVATE void _CFSetSuddenTerminationEnabled(Boolean isEnabled) {
         CFLog(kCFLogLevelError, CFSTR("%s: notify_set_state() returned %i"), __PRETTY_FUNCTION__, notifyResult);
     }
 }
+#endif
 
 void _CFSuddenTerminationDisable(void) {
     OSSpinLockLock(&__CFProcessKillingLock);

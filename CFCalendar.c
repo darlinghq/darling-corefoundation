@@ -85,8 +85,8 @@ static const CFRuntimeClass __CFCalendarClass = {
 };
 
 CFTypeID CFCalendarGetTypeID(void) {
-    static dispatch_once_t initOnce;
-    dispatch_once(&initOnce, ^{ __kCFCalendarTypeID = _CFRuntimeRegisterClass(&__CFCalendarClass); });
+    static __CFOnceToken initOnce;
+    CF_ONCE_BEGIN(initOnce) __kCFCalendarTypeID = _CFRuntimeRegisterClass(&__CFCalendarClass); CF_ONCE_END(initOnce);
     return __kCFCalendarTypeID;
 }
 

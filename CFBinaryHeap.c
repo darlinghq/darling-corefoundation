@@ -204,8 +204,8 @@ static const CFRuntimeClass __CFBinaryHeapClass = {
 };
 
 CFTypeID CFBinaryHeapGetTypeID(void) {
-    static dispatch_once_t initOnce;
-    dispatch_once(&initOnce, ^{ __kCFBinaryHeapTypeID = _CFRuntimeRegisterClass(&__CFBinaryHeapClass); });
+    static __CFOnceToken initOnce;
+    CF_ONCE_BEGIN(initOnce) __kCFBinaryHeapTypeID = _CFRuntimeRegisterClass(&__CFBinaryHeapClass); CF_ONCE_END(initOnce);
     return __kCFBinaryHeapTypeID;
 }
 

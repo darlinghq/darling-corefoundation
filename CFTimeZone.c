@@ -480,8 +480,8 @@ static const CFRuntimeClass __CFTimeZoneClass = {
 };
 
 CFTypeID CFTimeZoneGetTypeID(void) {
-    static dispatch_once_t initOnce;
-    dispatch_once(&initOnce, ^{ __kCFTimeZoneTypeID = _CFRuntimeRegisterClass(&__CFTimeZoneClass); });
+    static __CFOnceToken initOnce;
+    CF_ONCE_BEGIN(initOnce) __kCFTimeZoneTypeID = _CFRuntimeRegisterClass(&__CFTimeZoneClass); CF_ONCE_END(initOnce);
     return __kCFTimeZoneTypeID;
 }
 

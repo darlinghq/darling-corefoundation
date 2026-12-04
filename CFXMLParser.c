@@ -90,8 +90,8 @@ static const CFRuntimeClass __CFXMLParserClass = {
 };
 
 CFTypeID CFXMLParserGetTypeID(void) {
-    static dispatch_once_t initOnce;
-    dispatch_once(&initOnce, ^{ __kCFXMLParserTypeID = _CFRuntimeRegisterClass(&__CFXMLParserClass); });
+    static __CFOnceToken initOnce;
+    CF_ONCE_BEGIN(initOnce) __kCFXMLParserTypeID = _CFRuntimeRegisterClass(&__CFXMLParserClass); CF_ONCE_END(initOnce);
     return __kCFXMLParserTypeID;
 }
 

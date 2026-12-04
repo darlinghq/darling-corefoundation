@@ -161,8 +161,8 @@ static const CFRuntimeClass __CFErrorClass = {
 };
 
 CFTypeID CFErrorGetTypeID(void) {
-    static dispatch_once_t initOnce;
-    dispatch_once(&initOnce, ^{ __kCFErrorTypeID = _CFRuntimeRegisterClass(&__CFErrorClass); });
+    static __CFOnceToken initOnce;
+    CF_ONCE_BEGIN(initOnce) __kCFErrorTypeID = _CFRuntimeRegisterClass(&__CFErrorClass); CF_ONCE_END(initOnce);
     return __kCFErrorTypeID;
 }
 

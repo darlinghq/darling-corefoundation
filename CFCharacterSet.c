@@ -1287,14 +1287,14 @@ static const CFRuntimeClass __CFCharacterSetClass = {
 static bool __CFCheckForExapendedSet = false;
 
 CF_PRIVATE void __CFCharacterSetInitialize(void) {
-    static dispatch_once_t initOnce;
-    dispatch_once(&initOnce, ^{
+    static __CFOnceToken initOnce;
+    CF_ONCE_BEGIN(initOnce)
         __kCFCharacterSetTypeID = _CFRuntimeRegisterClass(&__CFCharacterSetClass); // initOnce covered
         const char *checkForExpandedSet = __CFgetenv("__CF_DEBUG_EXPANDED_SET");
         if (checkForExpandedSet && (*checkForExpandedSet == 'Y')) __CFCheckForExapendedSet = true;
         __CFBuiltinSets = (CFCharacterSetRef *)CFAllocatorAllocate((CFAllocatorRef)CFRetain(__CFGetDefaultAllocator()), sizeof(CFCharacterSetRef) * __kCFLastBuiltinSetID, 0);
         memset(__CFBuiltinSets, 0, sizeof(CFCharacterSetRef) * __kCFLastBuiltinSetID);
-    });
+    CF_ONCE_END(initOnce);
 }
 
 /* Public functions

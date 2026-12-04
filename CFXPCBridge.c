@@ -1,3 +1,4 @@
+#if !defined(__ppc__) /* XPC objects: not in Mac OS X 10.5, and built on libdispatch and blocks */
 /*
 This file is part of Darling.
 
@@ -297,3 +298,4 @@ CFTypeRef _CFXPCCreateCFObjectFromXPCMessage(xpc_object_t obj) {
 // TODO: _CFXPCCreateCFObjectFromXPCMessage
 // This function takes the "ECF19A18-7AA6-4141-B4DC-A2E5123B2B5C" data value
 // from the dictionary and parses it as a binary plist.
+#endif /* !defined(__ppc__) */

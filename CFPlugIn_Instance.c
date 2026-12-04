@@ -80,8 +80,8 @@ static const CFRuntimeClass __CFPlugInInstanceClass = {
 };
 
 CFTypeID CFPlugInInstanceGetTypeID(void) {
-    static dispatch_once_t initOnce;
-    dispatch_once(&initOnce, ^{ __kCFPlugInInstanceTypeID = _CFRuntimeRegisterClass(&__CFPlugInInstanceClass); });
+    static __CFOnceToken initOnce;
+    CF_ONCE_BEGIN(initOnce) __kCFPlugInInstanceTypeID = _CFRuntimeRegisterClass(&__CFPlugInInstanceClass); CF_ONCE_END(initOnce);
     return __kCFPlugInInstanceTypeID;
 }
 

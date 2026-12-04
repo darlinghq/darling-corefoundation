@@ -1,3 +1,4 @@
+#if !defined(__ppc__) /* the pasteboard (10.13 and later) is built on libdispatch and blocks */
 /*
 This file is part of Darling.
 
@@ -472,3 +473,4 @@ xpc_endpoint_t __CFPasteboardStartInProcessService(void) {
 	serviceStart(listener);
 	return xpc_endpoint_create(listener);
 }
+#endif /* !defined(__ppc__) */

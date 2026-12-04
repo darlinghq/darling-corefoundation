@@ -17,6 +17,8 @@ You should have received a copy of the GNU General Public License
 along with Darling.  If not, see <http://www.gnu.org/licenses/>.
 */
 
+#if !defined(__ppc__) /* distributed notifications are post-10.5 and are built on XPC and libdispatch */
+
 // The distributed notification center: notifications posted to CFNotificationCenterGetDistributedCenter() reach the
 // matching observers of every process of the container, through the distributed notification daemon (see
 // CFDistributedNotification_Private.h). If the daemon cannot be reached, the center delivers within the process only.
@@ -25,6 +27,7 @@ along with Darling.  If not, see <http://www.gnu.org/licenses/>.
 // added the observer, a posting process receives its own notifications, and the userInfo must be a property list.
 
 #include "CFDistributedNotificationInternal.h"
+#include "CFOnce.h"
 #include <CoreFoundation/CFArray.h>
 #include <CoreFoundation/CFData.h>
 #include <CoreFoundation/CFDictionary.h>
@@ -33,7 +36,9 @@ along with Darling.  If not, see <http://www.gnu.org/licenses/>.
 #include <CoreFoundation/CFRunLoop.h>
 #include <CoreFoundation/CFString.h>
 #include <CoreFoundation/CFPriv.h>
+#if !DARLING_NO_LIBDISPATCH
 #include <dispatch/dispatch.h>
+#endif
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
@@ -55,7 +60,7 @@ static Boolean gSuspended;
 static int gState;                       // 0 not tried, 1 daemon reachable, 2 not reachable
 static xpc_connection_t gConnection;
 static dispatch_queue_t gQueue;
-static dispatch_once_t gOnce;
+static __CFOnceToken gOnce;
 
 static CFNotificationCenterRef centerRef(void) { return CFNotificationCenterGetDistributedCenter(); }
 
@@ -317,3 +322,23 @@ void _CFDistributedPost(CFStringRef name, CFStringRef object, CFDictionaryRef us
 	}
 	if (data != NULL) CFRelease(data);
 }
+#else
+// Without XPC (the ppc slice) there is no distributed delivery: observers are not registered and posts reach nobody.
+#include "CFDistributedNotificationInternal.h"
+
+void _CFDistributedAddObserver(const void *observer, CFNotificationCallback callBack, CFStringRef name, CFStringRef object, CFNotificationSuspensionBehavior behavior) {
+}
+
+void _CFDistributedRemoveObserver(const void *observer, CFStringRef name, CFStringRef object) {
+}
+
+void _CFDistributedSetSuspended(Boolean suspended) {
+}
+
+Boolean _CFDistributedIsSuspended(void) {
+    return false;
+}
+
+void _CFDistributedPost(CFStringRef name, CFStringRef object, CFDictionaryRef userInfo, Boolean immediate) {
+}
+#endif /* !__ppc__ */

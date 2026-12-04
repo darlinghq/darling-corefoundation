@@ -34,7 +34,9 @@
 #include <CoreFoundation/CFNumber.h>
 #include "CFInternal.h"
 #include <math.h>
+#if !DARLING_NO_LIBDISPATCH
 #include <dispatch/dispatch.h>
+#endif
 
 #if DEPLOYMENT_TARGET_MACOSX || DEPLOYMENT_TARGET_EMBEDDED || DEPLOYMENT_TARGET_EMBEDDED_MINI || DEPLOYMENT_TARGET_LINUX
 #include <sys/time.h>
@@ -81,6 +83,7 @@ CF_PRIVATE uint64_t __CFTSRToNanoseconds(uint64_t tsr) {
     return ns;
 }
 
+#if !DARLING_NO_LIBDISPATCH
 CF_PRIVATE dispatch_time_t __CFTSRToDispatchTime(uint64_t tsr) {
     uint64_t tsrInNanoseconds = __CFTSRToNanoseconds(tsr);
     
@@ -90,6 +93,7 @@ CF_PRIVATE dispatch_time_t __CFTSRToDispatchTime(uint64_t tsr) {
     // 2nd argument of dispatch_time is a value in nanoseconds, but tsr does not equal nanoseconds on all platforms.
     return dispatch_time(1, (int64_t)tsrInNanoseconds);
 }
+#endif /* !DARLING_NO_LIBDISPATCH */
 
 CFAbsoluteTime CFAbsoluteTimeGetCurrent(void) {
     CFAbsoluteTime ret;
@@ -137,8 +141,8 @@ static const CFRuntimeClass __CFDateClass = {
 };
 
 CFTypeID CFDateGetTypeID(void) {
-    static dispatch_once_t initOnce;
-    dispatch_once(&initOnce, ^{
+    static __CFOnceToken initOnce;
+    CF_ONCE_BEGIN(initOnce)
         __kCFDateTypeID = _CFRuntimeRegisterClass(&__CFDateClass); 
 
         // HACK: this effectively reserves the type ID for the date class.
@@ -171,7 +175,7 @@ CFTypeID CFDateGetTypeID(void) {
 #else
 #error Unable to initialize date
 #endif
-    });
+    CF_ONCE_END(initOnce);
     return __kCFDateTypeID;
 }
 

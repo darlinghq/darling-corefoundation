@@ -29,17 +29,17 @@
 #include <CoreFoundation/CFUUID.h>
 #include "CFInternal.h"
 
-#if DEPLOYMENT_TARGET_MACOSX || DEPLOYMENT_TARGET_EMBEDDED || DEPLOYMENT_TARGET_WINDOWS
+#if (DEPLOYMENT_TARGET_MACOSX || DEPLOYMENT_TARGET_EMBEDDED || DEPLOYMENT_TARGET_WINDOWS) && !DARLING_NO_LIBDISPATCH
 #include <dispatch/dispatch.h>
 
 static CFMutableDictionaryRef _uniquedUUIDs = NULL;
 CF_INLINE void LOCKED(dispatch_block_t work) {
-    static dispatch_once_t guard;
+    static __CFOnceToken guard;
     static dispatch_queue_t CFUUIDGlobalDataLock;
-    dispatch_once(&guard, ^{
+    CF_ONCE_BEGIN(guard)
         dispatch_queue_attr_t dqattr = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, qos_class_main(), 0);
         CFUUIDGlobalDataLock = dispatch_queue_create("com.apple.CFUUID", dqattr);
-    });
+    CF_ONCE_END(guard);
     dispatch_sync(CFUUIDGlobalDataLock, work);
 }
 
@@ -49,11 +49,17 @@ CF_INLINE void LOCKED(dispatch_block_t work) {
 static CFMutableDictionaryRef _uniquedUUIDs = NULL;
 static CFLock_t _uniquedUUIDsLock = CFLockInit;
 
+#if __BLOCKS__
 CF_INLINE void LOCKED(void (^work)(void)) {
     __CFLock(&_uniquedUUIDsLock);
     work();
     __CFUnlock(&_uniquedUUIDsLock);
 }
+#else
+// Without Blocks the locked regions take the lock directly
+CF_INLINE void LOCK_UUIDS(void) { __CFLock(&_uniquedUUIDsLock); }
+CF_INLINE void UNLOCK_UUIDS(void) { __CFUnlock(&_uniquedUUIDsLock); }
+#endif
 
 #endif
 
@@ -205,9 +211,15 @@ static void __CFUUIDDeallocate(CFTypeRef cf) {
     if (kCFUseCollectableAllocator) return;
     
     __CFUUID_t *uuid = (__CFUUID_t *)cf;
+#if __BLOCKS__
     LOCKED(^{
     __CFUUIDRemoveUniqueUUIDHasLock(uuid);
     });
+#else
+    LOCK_UUIDS();
+    __CFUUIDRemoveUniqueUUIDHasLock(uuid);
+    UNLOCK_UUIDS();
+#endif
 }
 
 static CFStringRef __CFUUIDCopyDescription(CFTypeRef cf) {
@@ -236,12 +248,13 @@ static const CFRuntimeClass __CFUUIDClass = {
 };
 
 CFTypeID CFUUIDGetTypeID(void) {
-    static dispatch_once_t initOnce;
-    dispatch_once(&initOnce, ^{ __kCFUUIDTypeID = _CFRuntimeRegisterClass(&__CFUUIDClass); });
+    static __CFOnceToken initOnce;
+    CF_ONCE_BEGIN(initOnce) __kCFUUIDTypeID = _CFRuntimeRegisterClass(&__CFUUIDClass); CF_ONCE_END(initOnce);
     return __kCFUUIDTypeID;
 }
 
 static CFUUIDRef __CFUUIDCreateWithBytesPrimitive(CFAllocatorRef allocator, CFUUIDBytes bytes, Boolean isConst) {
+#if __BLOCKS__
     __block __CFUUID_t *uuid = NULL;
     LOCKED(^{
         uuid = (__CFUUID_t *)__CFUUIDGetUniquedUUIDHasLock(&bytes);
@@ -259,6 +272,24 @@ static CFUUIDRef __CFUUIDCreateWithBytesPrimitive(CFAllocatorRef allocator, CFUU
         }
     });
 
+#else
+    __CFUUID_t *uuid = NULL;
+    LOCK_UUIDS();
+    uuid = (__CFUUID_t *)__CFUUIDGetUniquedUUIDHasLock(&bytes);
+    if (!uuid) {
+        size_t size;
+        size = sizeof(__CFUUID_t) - sizeof(CFRuntimeBase);
+        uuid = (__CFUUID_t *)_CFRuntimeCreateInstance(kCFUseCollectableAllocator ? kCFAllocatorSystemDefault : allocator, CFUUIDGetTypeID(), size, NULL);
+        if (uuid) {
+            uuid->_bytes = bytes;
+            __CFUUIDAddUniqueUUIDHasLock(uuid);
+        }
+    } else if (!isConst) {
+        CFRetain(uuid);
+    }
+    UNLOCK_UUIDS();
+
+#endif
     return (CFUUIDRef)uuid;
 }
 
@@ -270,6 +301,7 @@ static CFUUIDRef __CFUUIDCreateWithBytesPrimitive(CFAllocatorRef allocator, CFUU
 
 CFUUIDRef CFUUIDCreate(CFAllocatorRef alloc) {
     /* Create a new bytes struct and then call the primitive. */
+#if __BLOCKS__
     __block CFUUIDBytes bytes;
     __block uint32_t retval = 0;
     
@@ -295,6 +327,33 @@ CFUUIDRef CFUUIDCreate(CFAllocatorRef alloc) {
         retval = 1;
 #endif
     });
+#else
+    CFUUIDBytes bytes;
+    uint32_t retval = 0;
+    
+    LOCK_UUIDS();
+#if DEPLOYMENT_TARGET_WINDOWS
+        UUID u;
+        long rStatus = UuidCreate(&u);
+        if (RPC_S_OK != rStatus && RPC_S_UUID_LOCAL_ONLY != rStatus) retval = 1;
+        memmove(&bytes, &u, sizeof(bytes));
+#elif DEPLOYMENT_TARGET_MACOSX || DEPLOYMENT_TARGET_EMBEDDED
+        static Boolean useV1UUIDs = false, checked = false;
+        uuid_t uuid;
+        if (!checked) {
+            const char *value = __CFgetenv("CFUUIDVersionNumber");
+            if (value) {
+                if (1 == strtoul_l(value, NULL, 0, NULL)) useV1UUIDs = true;
+            }
+            checked = true;
+        }
+        if (useV1UUIDs) uuid_generate_time(uuid); else uuid_generate_random(uuid);
+        memcpy((void *)&bytes, uuid, sizeof(uuid));
+#else
+        retval = 1;
+#endif
+    UNLOCK_UUIDS();
+#endif
 
     return (retval == 0) ? __CFUUIDCreateWithBytesPrimitive(alloc, bytes, false) : NULL;
 }

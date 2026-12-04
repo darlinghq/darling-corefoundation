@@ -306,8 +306,8 @@ static CFBundleRef _CFBundlePrimitiveGetBundleWithIdentifierAlreadyLocked(CFStri
  */
 static inline id _getBundlesByURL() {
     static id _bundles = nil;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
+    static __CFOnceToken onceToken;
+    CF_ONCE_BEGIN(onceToken)
         if (CF_USING_COLLECTABLE_MEMORY) {
             _bundles = [[__CFMapTable alloc] initWithKeyOptions:CFPointerFunctionsStrongMemory valueOptions:CFPointerFunctionsZeroingWeakMemory capacity:0];
         } else {
@@ -316,7 +316,7 @@ static inline id _getBundlesByURL() {
             nonRetainingDictionaryValueCallbacks.release = NULL;
             _bundles = (id)CFDictionaryCreateMutable(kCFAllocatorSystemDefault, 0, &kCFTypeDictionaryKeyCallBacks, &nonRetainingDictionaryValueCallbacks);
         }
-    });
+    CF_ONCE_END(onceToken);
     return _bundles;
 }
 
@@ -1015,8 +1015,8 @@ static const CFRuntimeClass __CFBundleClass = {
 CF_PRIVATE void _CFBundleResourcesInitialize();
 
 CFTypeID CFBundleGetTypeID(void) {
-    static dispatch_once_t initOnce;
-    dispatch_once(&initOnce, ^{ __kCFBundleTypeID = _CFRuntimeRegisterClass(&__CFBundleClass); _CFBundleResourcesInitialize(); });
+    static __CFOnceToken initOnce;
+    CF_ONCE_BEGIN(initOnce) __kCFBundleTypeID = _CFRuntimeRegisterClass(&__CFBundleClass); _CFBundleResourcesInitialize(); CF_ONCE_END(initOnce);
     return __kCFBundleTypeID;
 }
 
@@ -1412,7 +1412,7 @@ UInt32 CFBundleGetVersionNumber(CFBundleRef bundle) {
 }
 
 CFStringRef CFBundleGetDevelopmentRegion(CFBundleRef bundle) {
-    dispatch_once(&bundle->_developmentRegionCalculated, ^{
+    CF_ONCE_BEGIN(bundle->_developmentRegionCalculated)
         CFStringRef devRegion = NULL;
         CFDictionaryRef infoDict = CFBundleGetInfoDictionary(bundle);
         if (infoDict) {
@@ -1423,7 +1423,7 @@ CFStringRef CFBundleGetDevelopmentRegion(CFBundleRef bundle) {
         }
         
         if (devRegion) bundle->_developmentRegion = (CFStringRef)CFRetain(devRegion);
-    });
+    CF_ONCE_END(bundle->_developmentRegionCalculated);
     return bundle->_developmentRegion;
 }
 

@@ -6,8 +6,11 @@
 //
 
 #include "CFString.h"
+#include "CFOnce.h"
 #include <unicode/utrans.h>
+#if !DARLING_NO_LIBDISPATCH
 #include <dispatch/dispatch.h>
+#endif
 #include <stdio.h>
 
 #define BUFFER_SIZE 256
@@ -169,10 +172,10 @@ static inline UTransliterator *utrans_find(CFStringRef transform, UTransDirectio
                           CFEqual(transform, kCFStringTransformToXMLHex) ||
                           CFEqual(transform, kCFStringTransformToUnicodeName) ||
                           CFEqual(transform, kCFStringTransformStripDiacritics))) {
-        static dispatch_once_t once = 0L;
-        dispatch_once(&once, ^{
+        static __CFOnceToken once = 0L;
+        CF_ONCE_BEGIN(once)
             fprintf(stderr, "Unable to find transliterators in icu data: likely this is from not including the Transliterators section in building your icu.dat file");
-        });
+        CF_ONCE_END(once);
     }
 
     return trans;

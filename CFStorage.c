@@ -51,7 +51,9 @@
 #include <CoreFoundation/CFStorage.h>
 #include "CFInternal.h"
 #if DEPLOYMENT_TARGET_MACOSX || DEPLOYMENT_TARGET_EMBEDDED || DEPLOYMENT_TARGET_WINDOWS
+#if !DARLING_NO_LIBDISPATCH
 #include <dispatch/dispatch.h>
+#endif
 #endif
 
 #if DEPLOYMENT_TARGET_WINDOWS
@@ -981,6 +983,7 @@ static CFStringRef __CFStorageCopyDescription(CFTypeRef cf) {
     return result;
 }
 
+#if __BLOCKS__
 /* Returns true if enumeration should stop, false if it should continue. */
 static bool __CFStorageEnumerateNodesInByteRangeWithBlock(CFStorageRef storage, CFStorageNode *node, CFIndex globalOffsetOfNode, CFRange range, CFIndex concurrencyToken, CFStorageApplierBlock applier) {
     bool stop = false;
@@ -1039,6 +1042,34 @@ static bool __CFStorageEnumerateNodesInByteRangeWithBlock(CFStorageRef storage, 
     }
     return stop;
 }
+#else
+/* Without Blocks: calls the applier for each value of the storage within the byte range (never in parallel). */
+static void __CFStorageApplyFunctionInByteRange(CFStorageRef storage, CFStorageNode *node, CFIndex globalOffsetOfNode, CFRange range, CFStorageApplierFunction applier, void *context) {
+    if (node->isLeaf) {
+	CFIndex start = range.location;
+	CFIndex length = __CFMin(range.length, node->numBytes - start);
+	if (! node->info.leaf.memory) {
+	    __CFStorageAllocLeafNodeMemory(CFGetAllocator(storage), storage, node, node->numBytes, false);
+	}
+	const char *storagePtr = node->info.leaf.memory + start;
+	CFRange subrange = __CFStorageConvertBytesToValueRange(storage, globalOffsetOfNode + start, length);
+	while (subrange.length--) {
+	    applier(storagePtr, context);
+	    storagePtr += storage->valueSize;
+	}
+    } else {
+	CFStorageNode *children[3] = {node->info.notLeaf.child[0], node->info.notLeaf.child[1], node->info.notLeaf.child[2]};
+	const CFIndex lengths[3] = {children[0]->numBytes, children[1] ? children[1]->numBytes : 0, children[2] ? children[2]->numBytes : 0};
+	const CFIndex offsets[3] = {0, lengths[0], lengths[0] + lengths[1]};
+	for (CFIndex ind = 0; ind < 3; ind++) {
+	    CFRange overlap = intersectionRange(CFRangeMake(offsets[ind], lengths[ind]), range);
+	    if (children[ind] && overlap.length > 0) {
+		__CFStorageApplyFunctionInByteRange(storage, children[ind], globalOffsetOfNode + offsets[ind], CFRangeMake(overlap.location - offsets[ind], overlap.length), applier, context);
+	    }
+	}
+    }
+}
+#endif /* __BLOCKS__ */
 
 static CFStorageNode *_CFStorageFindNodeContainingByteRange(ConstCFStorageRef storage, const CFStorageNode *node, CFRange nodeRange, CFIndex globalOffsetOfNode, CFRange *outGlobalByteRangeOfResult) {
     if (! node->isLeaf) {
@@ -1201,8 +1232,8 @@ CFStorageRef CFStorageCreateWithSubrange(CFStorageRef mutStorage, CFRange range)
 }
 
 CFTypeID CFStorageGetTypeID(void) {
-    static dispatch_once_t initOnce;
-    dispatch_once(&initOnce, ^{ __kCFStorageTypeID = _CFRuntimeRegisterClass(&__CFStorageClass); });
+    static __CFOnceToken initOnce;
+    CF_ONCE_BEGIN(initOnce) __kCFStorageTypeID = _CFRuntimeRegisterClass(&__CFStorageClass); CF_ONCE_END(initOnce);
     return __kCFStorageTypeID;
 }
 
@@ -1349,6 +1380,7 @@ unsigned long _CFStorageFastEnumeration(CFStorageRef storage, struct __objcFastE
     return leafRange.length;
 }
 
+#if __BLOCKS__
 void CFStorageApplyFunction(CFStorageRef storage, CFRange range, CFStorageApplierFunction applier, void *context) {
     CHECK_INTEGRITY();
     CFIndex valueSize = storage->valueSize;
@@ -1359,7 +1391,16 @@ void CFStorageApplyFunction(CFStorageRef storage, CFRange range, CFStorageApplie
 	}
     });
 }
+#else
+void CFStorageApplyFunction(CFStorageRef storage, CFRange range, CFStorageApplierFunction applier, void *context) {
+    CHECK_INTEGRITY();
+    if (! range.length) return;
+    CFRange byteRange = __CFStorageConvertValuesToByteRange(storage, range.location, range.length);
+    __CFStorageApplyFunctionInByteRange(storage, &storage->rootNode, 0/*globalOffsetOfNode*/, byteRange, applier, context);
+}
+#endif /* __BLOCKS__ */
 
+#if __BLOCKS__
 void CFStorageApplyBlock(CFStorageRef storage, CFRange range, CFStorageEnumerationOptionFlags options, CFStorageApplierBlock applier) {
     if (! range.length) return;
     CFRange byteRange = __CFStorageConvertValuesToByteRange(storage, range.location, range.length);
@@ -1370,6 +1411,7 @@ void CFStorageApplyBlock(CFStorageRef storage, CFRange range, CFStorageEnumerati
     }
     __CFStorageEnumerateNodesInByteRangeWithBlock(storage, &storage->rootNode, 0/*globalOffsetOfNode*/, byteRange, concurrencyToken, applier);
 }
+#endif /* __BLOCKS__ */
 
 void CFStorageReplaceValues(CFStorageRef storage, CFRange range, const void *values) {
     CHECK_INTEGRITY();
@@ -1387,6 +1429,7 @@ void CFStorageReplaceValues(CFStorageRef storage, CFRange range, const void *val
     }
 }
 
+#if __BLOCKS__
 static void __CFStorageApplyNodeBlockInterior(CFStorageRef storage, CFStorageNode *node, void (^block)(CFStorageRef storage, CFStorageNode *node)) {
     block(storage, node);
     if (! node->isLeaf) {
@@ -1415,6 +1458,8 @@ static CFIndex __CFStorageEstimateTotalAllocatedSize(CFStorageRef storage) {
     });
     return nodeResult + contentsResult;
 }
+
+#endif /* __BLOCKS__ */
 
 void __CFStorageSetAlwaysFrozen(CFStorageRef storage, bool alwaysFrozen) {
     storage->alwaysFrozen = alwaysFrozen;
@@ -1450,11 +1495,26 @@ static void __CFStorageCheckNodeIntegrity(ConstCFStorageRef storage, const CFSto
     }
 }
 
+#if __BLOCKS__
 static void __CFStorageCheckIntegrity(CFStorageRef storage) {
     __CFStorageApplyNodeBlock(storage, ^(CFStorageRef storage, CFStorageNode *node) {
 	__CFStorageCheckNodeIntegrity(storage, node);
     });
 }
+#else
+static void __CFStorageCheckIntegrityOfSubtree(CFStorageRef storage, CFStorageNode *node) {
+    __CFStorageCheckNodeIntegrity(storage, node);
+    if (! node->isLeaf) {
+	for (CFIndex idx = 0; idx < 3; idx++) {
+	    if (node->info.notLeaf.child[idx]) __CFStorageCheckIntegrityOfSubtree(storage, node->info.notLeaf.child[idx]);
+	}
+    }
+}
+
+static void __CFStorageCheckIntegrity(CFStorageRef storage) {
+    __CFStorageCheckIntegrityOfSubtree(storage, &storage->rootNode);
+}
+#endif /* __BLOCKS__ */
 
 /* Used by CFArray.c */
 

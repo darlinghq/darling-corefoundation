@@ -62,8 +62,8 @@ static const CFRuntimeClass __CFPFactoryClass = {
 };
 
 CF_PRIVATE void __CFPFactoryInitialize(void) {
-    static dispatch_once_t initOnce;
-    dispatch_once(&initOnce, ^{ __kCFPFactoryTypeID = _CFRuntimeRegisterClass(&__CFPFactoryClass); });
+    static __CFOnceToken initOnce;
+    CF_ONCE_BEGIN(initOnce) __kCFPFactoryTypeID = _CFRuntimeRegisterClass(&__CFPFactoryClass); CF_ONCE_END(initOnce);
 }
 
 static CFTypeID _CFPFactoryGetTypeID(void) {

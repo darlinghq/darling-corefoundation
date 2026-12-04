@@ -222,8 +222,8 @@ static const CFRuntimeClass __CFBitVectorClass = {
 };
 
 CFTypeID CFBitVectorGetTypeID(void) {
-    static dispatch_once_t initOnce;
-    dispatch_once(&initOnce, ^{ __kCFBitVectorTypeID = _CFRuntimeRegisterClass(&__CFBitVectorClass); });
+    static __CFOnceToken initOnce;
+    CF_ONCE_BEGIN(initOnce) __kCFBitVectorTypeID = _CFRuntimeRegisterClass(&__CFBitVectorClass); CF_ONCE_END(initOnce);
     return __kCFBitVectorTypeID;
 }
 

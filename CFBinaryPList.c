@@ -130,8 +130,8 @@ static const CFRuntimeClass __CFKeyedArchiverUIDClass = {
 };
 
 CFTypeID _CFKeyedArchiverUIDGetTypeID(void) {
-    static dispatch_once_t initOnce;
-    dispatch_once(&initOnce, ^{ __kCFKeyedArchiverUIDTypeID = _CFRuntimeRegisterClass(&__CFKeyedArchiverUIDClass); });
+    static __CFOnceToken initOnce;
+    CF_ONCE_BEGIN(initOnce) __kCFKeyedArchiverUIDTypeID = _CFRuntimeRegisterClass(&__CFKeyedArchiverUIDClass); CF_ONCE_END(initOnce);
     return __kCFKeyedArchiverUIDTypeID;
 }
 

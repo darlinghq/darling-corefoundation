@@ -224,8 +224,8 @@ static const CFRuntimeClass __CFXMLNodeClass = {
 };
 
 CFTypeID CFXMLNodeGetTypeID(void) {
-    static dispatch_once_t initOnce;
-    dispatch_once(&initOnce, ^{ __kCFXMLNodeTypeID = _CFRuntimeRegisterClass(&__CFXMLNodeClass); });
+    static __CFOnceToken initOnce;
+    CF_ONCE_BEGIN(initOnce) __kCFXMLNodeTypeID = _CFRuntimeRegisterClass(&__CFXMLNodeClass); CF_ONCE_END(initOnce);
     return __kCFXMLNodeTypeID;
 }
 

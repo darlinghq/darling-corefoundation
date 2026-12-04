@@ -89,8 +89,8 @@ static const CFRuntimeClass __CFNumberFormatterClass = {
 };
 
 CFTypeID CFNumberFormatterGetTypeID(void) {
-    static dispatch_once_t initOnce;
-    dispatch_once(&initOnce, ^{ __kCFNumberFormatterTypeID = _CFRuntimeRegisterClass(&__CFNumberFormatterClass); });
+    static __CFOnceToken initOnce;
+    CF_ONCE_BEGIN(initOnce) __kCFNumberFormatterTypeID = _CFRuntimeRegisterClass(&__CFNumberFormatterClass); CF_ONCE_END(initOnce);
     return __kCFNumberFormatterTypeID;
 }
 

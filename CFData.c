@@ -331,8 +331,8 @@ static const CFRuntimeClass __CFDataClass = {
 };
 
 CFTypeID CFDataGetTypeID(void) {
-    static dispatch_once_t initOnce;
-    dispatch_once(&initOnce, ^{ __kCFDataTypeID = _CFRuntimeRegisterClass(&__CFDataClass); });
+    static __CFOnceToken initOnce;
+    CF_ONCE_BEGIN(initOnce) __kCFDataTypeID = _CFRuntimeRegisterClass(&__CFDataClass); CF_ONCE_END(initOnce);
     return __kCFDataTypeID;
 }
 

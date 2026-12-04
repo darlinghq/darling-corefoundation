@@ -1,3 +1,4 @@
+#if __BLOCKS__ /* an NSBlockInvocation is built on Blocks */
 #import <Foundation/NSBlockInvocation.h>
 #import <Block_private.h>
 
@@ -7,3 +8,4 @@ struct NSProxyBlock {
 	struct Block_layout blockInternal;
 	void (^proxy)(NSBlockInvocation*);
 };
+#endif /* __BLOCKS__ */
