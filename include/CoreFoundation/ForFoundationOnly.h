@@ -111,6 +111,9 @@ typedef struct {
     CFDictionaryRef (*copyDomainDictionary)(CFTypeRef context, void *domain);
     /* HACK - see comment on _CFPreferencesDomainSetIsWorldReadable(), below */
     void	(*setIsWorldReadable)(CFTypeRef context, void *domain, Boolean isWorldReadable);
+    /* Optional. Domains that store each change at once (the file-backed ones) are told that a batch of changes starts
+       (defer true) or ends (defer false), so that the batch is stored once, when it ends. Calls nest. */
+    void	(*deferWrites)(CFTypeRef context, void *domain, Boolean defer);
 } _CFPreferencesDomainCallBacks;
 
 CF_EXPORT CFAllocatorRef __CFPreferencesAllocator(void);

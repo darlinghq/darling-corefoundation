@@ -264,9 +264,9 @@ static CFLock_t domainCacheLock = CFLockInit;
 static CFMutableDictionaryRef  domainCache = NULL; // mutable
 static Boolean domainCacheExitHandlerInstalled = false;
 
-// Changes made with CFPreferencesSetAppValue() and friends are stored for the application even when it exits
-// before anything synchronizes them, as the preferences daemon does on macOS. Without a daemon the process
-// writes the changed domains itself when it exits normally.
+// A change is stored with the domain's file as soon as it is made (see the file-backed domain), as the
+// preferences daemon of macOS keeps it for the application. What could not be written then (the file or its
+// directory was not writable) is tried once more when the process exits normally.
 static void __CFPreferencesSynchronizeAtExit(void) {
     _CFSynchronizeDomainCache();
 }
@@ -332,6 +332,13 @@ void CFPreferencesSetValue(CFStringRef  key, CFTypeRef  value, CFStringRef  appN
 }
 
 
+// Changes made between the two calls are stored once, by the second.
+static void _CFPreferencesDomainDeferWrites(CFPreferencesDomainRef domain, Boolean defer) {
+    if (domain->_callBacks->deferWrites) {
+        domain->_callBacks->deferWrites(domain->_context, domain->_domain, defer);
+    }
+}
+
 void CFPreferencesSetMultiple(CFDictionaryRef keysToSet, CFArrayRef keysToRemove, CFStringRef appName, CFStringRef user, CFStringRef host) {
     CFPreferencesDomainRef domain;
     CFIndex idx, count;
@@ -351,6 +358,7 @@ void CFPreferencesSetMultiple(CFDictionaryRef keysToSet, CFArrayRef keysToRemove
 
     CFAllocatorRef alloc = CFGetAllocator(domain);
     
+    _CFPreferencesDomainDeferWrites(domain, true);
     if (keysToSet && (count = CFDictionaryGetCount(keysToSet))) {
         numOfKeysToSet = count;
         keys = (CFTypeRef *)CFAllocatorAllocate(alloc, 2*count*sizeof(CFTypeRef), 0);
@@ -368,7 +376,7 @@ void CFPreferencesSetMultiple(CFDictionaryRef keysToSet, CFArrayRef keysToRemove
             _CFPreferencesDomainSet(domain, removedKey, NULL);
         }
     }
-
+    _CFPreferencesDomainDeferWrites(domain, false);
 
     _CFApplicationPreferencesDomainHasChanged(domain);
     
@@ -766,6 +774,7 @@ void _CFPreferencesDomainSetDictionary(CFPreferencesDomainRef domain, CFDictiona
     CFDictionaryRef d = _CFPreferencesDomainDeepCopyDictionary(domain);
     CFIndex idx, count = d ? CFDictionaryGetCount(d) : 0;
 
+    _CFPreferencesDomainDeferWrites(domain, true);
     CFTypeRef *keys = (CFTypeRef *)CFAllocatorAllocate(alloc, count * sizeof(CFTypeRef), 0);
     if (d) CFDictionaryGetKeysAndValues(d, keys, NULL);
     for (idx = 0; idx < count; idx ++) {
@@ -783,6 +792,7 @@ void _CFPreferencesDomainSetDictionary(CFPreferencesDomainRef domain, CFDictiona
         }
             CFAllocatorDeallocate(alloc, newKeys);
     }
+    _CFPreferencesDomainDeferWrites(domain, false);
 }
 
 CFDictionaryRef _CFPreferencesDomainDeepCopyDictionary(CFPreferencesDomainRef domain) {
