@@ -41,7 +41,8 @@ static void test_date(void)
 	check("date: converted to CFDate", cf != NULL && CFGetTypeID(cf) == CFDateGetTypeID());
 	if (cf) {
 		CFAbsoluteTime value = CFDateGetAbsoluteTime((CFDateRef)cf);
-		check("date: Unix nanoseconds converted to the CF epoch", fabs(value - 86400.0) < 1e-6);
+		// 86400 seconds after 1970-01-01, expressed relative to the CF epoch (2001-01-01); same result as on macOS
+		check("date: Unix nanoseconds converted to the CF epoch", fabs(value - (86400.0 - kCFAbsoluteTimeIntervalSince1970)) < 1e-6);
 		xpc_object_t roundTrip = _CFXPCCreateXPCObjectFromCFObject(cf);
 		check("date: converted back to XPC", roundTrip != NULL && xpc_get_type(roundTrip) == XPC_TYPE_DATE);
 		if (roundTrip) {

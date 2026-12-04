@@ -55,7 +55,16 @@ int main(void)
 			}
 			return is_even(object, index, stop);
 		}];
-		check_result("remove all passing: stop is honoured", stopIndex == 2 && array_is(set, @[@1, @2, @3, @4]));
+		// The stop flag ends the enumeration after the call that set it, and that call'''s answer still counts (observed on macOS).
+		check_result("remove all passing: stop ends the enumeration, the stopping call still counts", stopIndex == 2 && array_is(set, @[@1, @3, @4]));
+
+		set = [NSMutableOrderedSet orderedSet];
+		for (NSUInteger i = 0; i < 20000; i++)
+			[set addObject:@(i)];
+		[set removeObjectsWithOptions:NSEnumerationConcurrent passingTest:^BOOL(id object, NSUInteger index, BOOL *stop) {
+			return [object integerValue] % 3 == 0;
+		}];
+		check_result("remove all passing: concurrent enumeration removes every match", [set count] == 13333);
 	}
 	printf("%s\n", failures ? "FAILED" : "ALL PASSED");
 	return failures ? 1 : 0;

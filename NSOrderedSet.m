@@ -2225,7 +2225,11 @@
     [self enumerateObjectsWithOptions:options usingBlock:^(id obj, NSUInteger idx, BOOL *stop) {
         if (test(obj, idx, stop))
         {
-            [indexesToRemove addIndex:idx];
+            // NSEnumerationConcurrent runs the block on several threads, and a mutable index set is not thread safe.
+            @synchronized (indexesToRemove)
+            {
+                [indexesToRemove addIndex:idx];
+            }
         }
     }];
 
@@ -2254,7 +2258,11 @@
     [indexes enumerateIndexesWithOptions:options usingBlock:^(NSUInteger idx, BOOL *stop) {
         if (test([self objectAtIndex:idx], idx, stop))
         {
-            [indexesToRemove addIndex:idx];
+            // NSEnumerationConcurrent runs the block on several threads, and a mutable index set is not thread safe.
+            @synchronized (indexesToRemove)
+            {
+                [indexesToRemove addIndex:idx];
+            }
         }
     }];
 
