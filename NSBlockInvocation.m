@@ -48,9 +48,12 @@ id __NSMakeSpecialForwardingCaptureBlock(const char* signature, void (^proxyBloc
 	struct Block_layout* dummy = (void*)dummyBlock;
 	struct Block_descriptor_full* dummyDescs = (struct Block_descriptor_full*)dummy->descriptor;
 	struct NSProxyBlockFull* custom = calloc(sizeof(struct NSProxyBlockFull) + signatureLength + 1, 1);
+	if (!custom) {
+		return nil;
+	}
 
 	custom->block.blockInternal.isa = _NSConcreteMallocBlock;
-	custom->block.blockInternal.flags = BLOCK_NEEDS_FREE | BLOCK_HAS_SIGNATURE | BLOCK_HAS_COPY_DISPOSE | (1 << 1);
+	custom->block.blockInternal.flags = BLOCK_NEEDS_FREE | BLOCK_HAS_SIGNATURE | BLOCK_HAS_COPY_DISPOSE | (dummy->flags & BLOCK_HAS_EXTENDED_LAYOUT) | (1 << 1);
 	custom->block.blockInternal.invoke = (BlockInvokeFunction)_CF_forwarding_prep_b;
 	custom->block.blockInternal.descriptor = &custom->descs.desc1;
 
