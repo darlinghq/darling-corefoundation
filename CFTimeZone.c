@@ -764,6 +764,86 @@ static Boolean __CFTimeZoneNameFromLinkChain(const char *link, char *name, size_
 }
 #endif
 
+// /etc/localtime is a copy of a zone file instead of a link in some containers (distrobox and toolbox
+// bind-mount the host's file), so the chain ends at a file that names no zone. Those containers give the
+// host's root at /run/host, where the host's own link still names it; Darling sees the host's root at
+// /Volumes/SystemRoot.
+static Boolean __CFTimeZoneNameFromContainerHost(char *name, size_t nameSize) {
+    static const char *const links[] = {"/Volumes/SystemRoot/run/host/etc/localtime", "/run/host/etc/localtime"};
+    for (size_t i = 0; i < sizeof(links) / sizeof(links[0]); i++) {
+        if (__CFTimeZoneNameFromLinkChain(links[i], name, nameSize)) return true;
+    }
+    return false;
+}
+
+static Boolean __CFTimeZoneSearchContents(const char *directory, const char *relative, int depth, const UInt8 *contents, size_t length,
+                                          char *best, size_t bestSize) {
+    DIR *dir = opendir(directory);
+    if (dir == NULL) return false;
+    Boolean found = false;
+    struct dirent *entry;
+    while ((entry = readdir(dir)) != NULL) {
+        const char *leaf = entry->d_name;
+        if (leaf[0] == '.' || strcmp(leaf, "posix") == 0 || strcmp(leaf, "right") == 0 || strcmp(leaf, "Etc") == 0) continue;
+        char path[CFMaxPathSize], zone[CFMaxPathSize];
+        if ((size_t)snprintf(path, sizeof(path), "%s/%s", directory, leaf) >= sizeof(path)) continue;
+        if ((size_t)snprintf(zone, sizeof(zone), "%s%s%s", relative, relative[0] ? "/" : "", leaf) >= sizeof(zone)) continue;
+        struct stat info;
+        if (stat(path, &info) != 0) continue;
+        if (S_ISDIR(info.st_mode)) {
+            if (depth < 3 && __CFTimeZoneSearchContents(path, zone, depth + 1, contents, length, best, bestSize)) found = true;
+            continue;
+        }
+        // only Region/City names; of zones with the same rules (links), the first in alphabetical order
+        if (!S_ISREG(info.st_mode) || (size_t)info.st_size != length || strchr(zone, '/') == NULL) continue;
+        if (best[0] != '\0' && strcmp(zone, best) >= 0) continue;
+        int fd = open(path, O_RDONLY);
+        if (fd < 0) continue;
+        UInt8 buffer[4096];
+        size_t offset = 0;
+        Boolean same = true;
+        while (same && offset < length) {
+            ssize_t got = read(fd, buffer, sizeof(buffer));
+            if (got <= 0) { same = false; break; }
+            same = offset + (size_t)got <= length && memcmp(buffer, contents + offset, (size_t)got) == 0;
+            offset += (size_t)got;
+        }
+        close(fd);
+        if (same && offset == length && strlen(zone) < bestSize) {
+            strcpy(best, zone);
+            found = true;
+        }
+    }
+    closedir(dir);
+    return found;
+}
+
+// Last resort for a localtime file that names no zone: the zone file with the same contents (as ICU does).
+static Boolean __CFTimeZoneNameFromContents(const char *path, char *name, size_t nameSize) {
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return false;
+    struct stat info;
+    if (fstat(fd, &info) != 0 || !S_ISREG(info.st_mode) || info.st_size <= 0 || info.st_size > 256 * 1024) { close(fd); return false; }
+    size_t length = (size_t)info.st_size;
+    UInt8 *contents = malloc(length);
+    size_t offset = 0;
+    while (contents != NULL && offset < length) {
+        ssize_t got = read(fd, contents + offset, length - offset);
+        if (got <= 0) break;
+        offset += (size_t)got;
+    }
+    close(fd);
+    Boolean found = false;
+    if (contents != NULL && offset == length) {
+        name[0] = '\0';
+        char directory[CFMaxPathSize];
+        strlcpy(directory, TZDIR, sizeof(directory));
+        found = __CFTimeZoneSearchContents(directory, "", 0, contents, length, name, nameSize);
+    }
+    free(contents);
+    return found;
+}
+
 static CFTimeZoneRef __CFTimeZoneCreateSystem(void) {
     CFTimeZoneRef result = NULL;
     
@@ -817,7 +897,9 @@ static CFTimeZoneRef __CFTimeZoneCreateSystem(void) {
 	    // through a mount of the host's) before it reaches a zoneinfo directory;
 	    // the zone is named by the path below that directory.
 	    char zone[CFMaxPathSize];
-	    if (__CFTimeZoneNameFromLinkChain(TZZONELINK, zone, sizeof(zone))) {
+	    if (__CFTimeZoneNameFromLinkChain(TZZONELINK, zone, sizeof(zone)) ||
+	        __CFTimeZoneNameFromContainerHost(zone, sizeof(zone)) ||
+	        __CFTimeZoneNameFromContents(TZDEFAULT, zone, sizeof(zone))) {
 		name = CFStringCreateWithBytes(kCFAllocatorSystemDefault, (uint8_t *)zone, strlen(zone), kCFStringEncodingUTF8, false);
 	    } else {
 		name = CFStringCreateWithBytes(kCFAllocatorSystemDefault, (uint8_t *)linkbuf, strlen(linkbuf), kCFStringEncodingUTF8, false);
