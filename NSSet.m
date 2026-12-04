@@ -844,6 +844,20 @@ SINGLETON_RR()
     return [[[self alloc] initWithCapacity:numItems] autorelease];
 }
 
+// Subclasses only have to provide -initWithCapacity: and the primitive methods.
+- (id)initWithObjects:(const id [])objects count:(NSUInteger)cnt
+{
+    self = [self initWithCapacity:cnt];
+    if (self != nil)
+    {
+        for (NSUInteger idx = 0; idx < cnt; idx++)
+        {
+            [self addObject:objects[idx]];
+        }
+    }
+    return self;
+}
+
 - (id)initWithCapacity:(NSUInteger)numItems
 {
     NSRequestConcreteImplementation();

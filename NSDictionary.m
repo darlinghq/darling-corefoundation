@@ -1594,3 +1594,79 @@ static NSString *_getDescription(id obj, id locale, int level)
 }
 
 @end
+
+
+extern id __NSArray0__;
+
+// The one empty dictionary (__NSDictionary0__). Compilers use it for @{} and
+// never retain it, so it has to live forever.
+@interface __NSDictionary0 : NSDictionary
+@end
+
+@implementation __NSDictionary0
+
+- (id)retain
+{
+    return self;
+}
+
+- (oneway void)release
+{
+}
+
+- (id)autorelease
+{
+    return self;
+}
+
+- (NSUInteger)retainCount
+{
+    return NSUIntegerMax;
+}
+
+- (BOOL)_tryRetain
+{
+    return YES;
+}
+
+- (BOOL)_isDeallocating
+{
+    return NO;
+}
+
+- (BOOL)allowsWeakReference
+{
+    return YES;
+}
+
+- (BOOL)retainWeakReference
+{
+    return YES;
+}
+
+- (id)copyWithZone:(NSZone *)zone
+{
+    return self;
+}
+
+- (NSUInteger)count
+{
+    return 0;
+}
+
+- (id)objectForKey:(id)key
+{
+    return nil;
+}
+
+- (NSEnumerator *)keyEnumerator
+{
+    return [__NSArray0__ objectEnumerator];
+}
+
+- (NSUInteger)countByEnumeratingWithState:(NSFastEnumerationState *)state objects:(id __unsafe_unretained [])buffer count:(NSUInteger)len
+{
+    return 0;
+}
+
+@end

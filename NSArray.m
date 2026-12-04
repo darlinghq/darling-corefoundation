@@ -2221,3 +2221,73 @@ SINGLETON_RR()
 }
 
 @end
+
+
+// The one empty array (__NSArray0__). Compilers use it for @[] and never
+// retain it, so it has to live forever.
+@interface __NSArray0 : NSArray
+@end
+
+@implementation __NSArray0
+
+- (id)retain
+{
+    return self;
+}
+
+- (oneway void)release
+{
+}
+
+- (id)autorelease
+{
+    return self;
+}
+
+- (NSUInteger)retainCount
+{
+    return NSUIntegerMax;
+}
+
+- (BOOL)_tryRetain
+{
+    return YES;
+}
+
+- (BOOL)_isDeallocating
+{
+    return NO;
+}
+
+- (BOOL)allowsWeakReference
+{
+    return YES;
+}
+
+- (BOOL)retainWeakReference
+{
+    return YES;
+}
+
+- (id)copyWithZone:(NSZone *)zone
+{
+    return self;
+}
+
+- (NSUInteger)count
+{
+    return 0;
+}
+
+- (id)objectAtIndex:(NSUInteger)idx
+{
+    [NSException raise:NSRangeException format:@"*** -[__NSArray0 objectAtIndex:]: index %lu beyond bounds for empty NSArray", (unsigned long)idx];
+    return nil;
+}
+
+- (NSUInteger)countByEnumeratingWithState:(NSFastEnumerationState *)state objects:(id __unsafe_unretained [])buffer count:(NSUInteger)len
+{
+    return 0;
+}
+
+@end
