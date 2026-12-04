@@ -332,8 +332,12 @@ SINGLETON_RR()
 {
     id obj = nil;
     NSFastEnumerationState state = { 0 };
-    [self countByEnumeratingWithState:&state objects:&obj count:1];
-    return obj;
+    // The set may point to its own storage and leave the buffer alone.
+    if ([self countByEnumeratingWithState:&state objects:&obj count:1] == 0)
+    {
+        return nil;
+    }
+    return state.itemsPtr[0];
 }
 
 - (BOOL)containsObject:(id)anObject
