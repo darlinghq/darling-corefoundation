@@ -1,4 +1,4 @@
-// Copyright (C) 2026 Lubos Dolezel
+// Copyright (C) 2026 Darling Developers
 // In a container whose /etc/localtime is a copy of a zone file (distrobox and toolbox bind-mount the host's),
 // the system time zone is the one the host's own link names, found at /run/host/etc/localtime (the host's
 // root as Darling sees it: /Volumes/SystemRoot/run/host). Skips anywhere else.
