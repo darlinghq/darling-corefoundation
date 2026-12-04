@@ -1627,8 +1627,8 @@ CF_INLINE CFURLRef _CFURLFromNSURL(CFURLRef url) {
 }
 
 CFTypeID CFURLGetTypeID(void) {
-    static dispatch_once_t initOnce;
-    dispatch_once(&initOnce, ^{ __kCFURLTypeID = _CFRuntimeRegisterClass(&__CFURLClass); });
+    static __CFOnceToken initOnce;
+    CF_ONCE_BEGIN(initOnce) __kCFURLTypeID = _CFRuntimeRegisterClass(&__CFURLClass); CF_ONCE_END(initOnce);
     return __kCFURLTypeID;
 }
 

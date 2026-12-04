@@ -17,6 +17,8 @@ You should have received a copy of the GNU General Public License
 along with Darling.  If not, see <http://www.gnu.org/licenses/>.
 */
 
+#if !defined(__ppc__) /* the pasteboard is post-10.5 (see CFPasteboard.c) */
+
 #include "CFPasteboardStore.h"
 #include <CoreFoundation/CFDictionary.h>
 #include <CoreFoundation/CFString.h>
@@ -451,3 +453,4 @@ void _CFPBStoreClientGone(CFPBStore *store, CFPBClient client) {
 	}
 	STORE_UNLOCK(store);
 }
+#endif /* !__ppc__ */

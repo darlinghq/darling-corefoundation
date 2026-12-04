@@ -6,6 +6,7 @@
 //
 
 #import <objc/runtime.h>
+#include "CFOnce.h"
 #import <Foundation/NSLocale.h>
 
 #import <Foundation/NSArray.h>
@@ -172,10 +173,10 @@ NSString *const NSLocaleVariantCodeKey = @"kCFLocaleVariantCodeKey";
     if (self == [NSLocale class])
     {
         static __NSCFLocale *placeholderLocale = nil;
-        static dispatch_once_t once = 0L;
-        dispatch_once(&once, ^{
+        static __CFOnceToken once = 0L;
+        CF_ONCE_BEGIN(once)
             placeholderLocale = ___CFAllocateObject([__NSCFLocale class]);
-        });
+        CF_ONCE_END(once);
         return placeholderLocale;
     }
     else

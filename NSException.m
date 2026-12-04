@@ -11,7 +11,9 @@
 #import <Foundation/NSArray.h>
 #import "CFString.h"
 #import "CFNumber.h"
+#if !DARLING_NO_LIBDISPATCH
 #import <dispatch/dispatch.h>
+#endif
 #import <objc/runtime.h>
 #import <execinfo.h>
 
@@ -53,7 +55,7 @@ static id __exceptionPreprocess(id exception)
 static void NSExceptionInitializer() __attribute__((constructor));
 static void NSExceptionInitializer()
 {
-#ifndef __i386__
+#if !defined(__i386__) && !defined(__ppc__)
     objc_setExceptionPreprocessor(&__exceptionPreprocess);
 #endif
 }
@@ -154,13 +156,13 @@ NSString *const NSMallocException = @"NSMallocException";
 
     NSArray *callStackSymbols = nil;
     if (_userInfo != nil) {
-        callStackSymbols = _userInfo[@"NSStackTraceKey"];
+        callStackSymbols = [_userInfo objectForKey:@"NSStackTraceKey"];
     }
 
     if (callStackSymbols == nil) {
-        callStackSymbols = _reserved[@"callStackSymbols"];
+        callStackSymbols = [_reserved objectForKey:@"callStackSymbols"];
     } else {
-        _reserved[@"callStackSymbols"] = callStackSymbols;
+        [_reserved setObject:callStackSymbols forKey:@"callStackSymbols"];
     }
 
     if (callStackSymbols == nil) {
@@ -172,8 +174,8 @@ NSString *const NSMallocException = @"NSMallocException";
         if (count <= 1) {
             callStackSymbols = [[NSArray alloc] init];
             NSArray *callStackReturnAddresses = [[NSArray alloc] init];
-            _reserved[@"callStackSymbols"] = callStackSymbols;
-            _reserved[@"callStackReturnAddresses"] = callStackReturnAddresses;
+            [_reserved setObject:callStackSymbols forKey:@"callStackSymbols"];
+            [_reserved setObject:callStackReturnAddresses forKey:@"callStackReturnAddresses"];
             [callStackSymbols release];
             [callStackReturnAddresses release];
             return YES;
@@ -208,8 +210,8 @@ NSString *const NSMallocException = @"NSMallocException";
                                                       count: validCount];
         NSArray *callStackReturnAddresses = [[NSArray alloc] initWithObjects: (id *) returnAddresses
                                                                        count: validCount];
-        _reserved[@"callStackSymbols"] = callStackSymbols;
-        _reserved[@"callStackReturnAddresses"] = callStackReturnAddresses;
+        [_reserved setObject:callStackSymbols forKey:@"callStackSymbols"];
+        [_reserved setObject:callStackReturnAddresses forKey:@"callStackReturnAddresses"];
 
         for (int i = 0; i < validCount; i++) {
             CFRelease(returnAddresses[i]);
@@ -224,11 +226,11 @@ NSString *const NSMallocException = @"NSMallocException";
 }
 
 - (NSArray *) callStackReturnAddresses {
-    return _reserved[@"callStackReturnAddresses"];
+    return [_reserved objectForKey:@"callStackReturnAddresses"];
 }
 
 - (NSArray *) callStackSymbols {
-    return _reserved[@"callStackSymbols"];
+    return [_reserved objectForKey:@"callStackSymbols"];
 }
 
 - (NSString *) description {

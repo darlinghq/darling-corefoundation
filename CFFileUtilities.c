@@ -1031,6 +1031,7 @@ CF_PRIVATE CFIndex _CFLengthAfterDeletingPathExtension(UniChar *unichars, CFInde
 #endif
 
 // NOTE: on Windows the filename is UTF16-encoded, the fileNameLen is result of wcslen. This function automatically skips '.' and '..', and '._' files
+#if __BLOCKS__
 CF_PRIVATE void _CFIterateDirectory(CFStringRef directoryPath, Boolean (^fileHandler)(CFStringRef fileName, uint8_t fileType)) {
     char directoryPathBuf[CFMaxPathSize];
     if (!CFStringGetFileSystemRepresentation(directoryPath, directoryPathBuf, CFMaxPathSize)) return;
@@ -1107,4 +1108,32 @@ CF_PRIVATE void _CFIterateDirectory(CFStringRef directoryPath, Boolean (^fileHan
     }
 #endif
 }
+#else
+CF_PRIVATE Boolean _CFDirectoryIteratorOpen(CFStringRef directoryPath, _CFDirectoryIterator *iterator) {
+    char directoryPathBuf[CFMaxPathSize];
+    iterator->dirp = NULL;
+    if (!CFStringGetFileSystemRepresentation(directoryPath, directoryPathBuf, CFMaxPathSize)) return false;
+    iterator->dirp = opendir(directoryPathBuf);
+    return iterator->dirp != NULL;
+}
+
+CF_PRIVATE Boolean _CFDirectoryIteratorNext(_CFDirectoryIterator *iterator, CFStringRef *fileName, uint8_t *fileType) {
+    struct dirent *dent;
+    while ((dent = readdir((DIR *)iterator->dirp))) {
+        CFIndex nameLen = dent->d_namlen;
+        if (0 == nameLen || 0 == dent->d_fileno || ('.' == dent->d_name[0] && (1 == nameLen || (2 == nameLen && '.' == dent->d_name[1])))) continue;
+        CFStringRef name = CFStringCreateWithFileSystemRepresentation(kCFAllocatorSystemDefault, dent->d_name);
+        if (!name) continue;
+        *fileName = name;
+        *fileType = dent->d_type;
+        return true;
+    }
+    return false;
+}
+
+CF_PRIVATE void _CFDirectoryIteratorClose(_CFDirectoryIterator *iterator) {
+    if (iterator->dirp) (void)closedir((DIR *)iterator->dirp);
+    iterator->dirp = NULL;
+}
+#endif /* __BLOCKS__ */
 

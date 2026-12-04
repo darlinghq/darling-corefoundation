@@ -48,6 +48,7 @@ static NSError *_outOfmemoryError = nil;
 static NSMutableDictionary *_valueProviders = nil;
 static pthread_mutex_t _valueProvidersLock = PTHREAD_MUTEX_INITIALIZER;
 
+#if __BLOCKS__
 static id (^copyValueProvider(NSString *domain))(NSError *, NSString *)
 {
     pthread_mutex_lock(&_valueProvidersLock);
@@ -67,6 +68,13 @@ CF_PRIVATE CFTypeRef _CFErrorCopyValueFromProvider(CFErrorRef err, CFStringRef k
     [provider release];
     return (CFTypeRef)value;
 }
+#else
+// Without Blocks no value provider can be registered
+CF_PRIVATE CFTypeRef _CFErrorCopyValueFromProvider(CFErrorRef err, CFStringRef key)
+{
+    return NULL;
+}
+#endif /* __BLOCKS__ */
 
 // The user info's value for the key, or else the domain's value provider's.
 static id userInfoValue(NSError *error, NSString *key)
@@ -83,10 +91,10 @@ static id userInfoValue(NSError *error, NSString *key)
 
 + (void)initialize
 {
-    static dispatch_once_t once = 0L;
-    dispatch_once(&once, ^{
-        _outOfmemoryError = [[NSError errorWithDomain:NSPOSIXErrorDomain code:-1 userInfo:@{NSLocalizedDescriptionKey: @"Out of memory"}] retain];
-    });
+    static __CFOnceToken once = 0L;
+    CF_ONCE_BEGIN(once)
+        _outOfmemoryError = [[NSError errorWithDomain:NSPOSIXErrorDomain code:-1 userInfo:[NSDictionary dictionaryWithObject:@"Out of memory" forKey:NSLocalizedDescriptionKey]] retain];
+    CF_ONCE_END(once);
 }
 
 + (NSError *)_outOfMemoryError
@@ -138,6 +146,7 @@ static id userInfoValue(NSError *error, NSString *key)
     return [(NSString *)_CFErrorCreateDebugDescription((CFErrorRef)self) autorelease];
 }
 
+#if __BLOCKS__
 + (void)setUserInfoValueProviderForDomain:(NSString *)domain provider:(id (^)(NSError *, NSString *))provider
 {
     pthread_mutex_lock(&_valueProvidersLock);
@@ -157,15 +166,18 @@ static id userInfoValue(NSError *error, NSString *key)
     }
     pthread_mutex_unlock(&_valueProvidersLock);
 }
+#endif /* __BLOCKS__ */
 
+#if __BLOCKS__
 + (id (^)(NSError *, NSString *))userInfoValueProviderForDomain:(NSString *)domain
 {
     return [copyValueProvider(domain) autorelease];
 }
+#endif /* __BLOCKS__ */
 
 - (NSString *)localizedDescription
 {
-    NSString *desc = [[self userInfo][NSLocalizedDescriptionKey] copy];
+    NSString *desc = [[[self userInfo] objectForKey:NSLocalizedDescriptionKey] copy];
 
     if (desc == nil)
     {

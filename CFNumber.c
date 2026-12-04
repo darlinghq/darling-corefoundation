@@ -89,12 +89,12 @@ static const CFRuntimeClass __CFBooleanClass = {
 };
 
 CFTypeID CFBooleanGetTypeID(void) {
-    static dispatch_once_t initOnce;
-    dispatch_once(&initOnce, ^{
+    static __CFOnceToken initOnce;
+    CF_ONCE_BEGIN(initOnce)
         __kCFBooleanTypeID = _CFRuntimeRegisterClass(&__CFBooleanClass); // initOnce covered
         _CFRuntimeSetInstanceTypeIDAndIsa(&__kCFBooleanTrue, __kCFBooleanTypeID);
         _CFRuntimeSetInstanceTypeIDAndIsa(&__kCFBooleanFalse, __kCFBooleanTypeID);
-    });
+    CF_ONCE_END(initOnce);
     return __kCFBooleanTypeID;
 }
 
@@ -1008,8 +1008,8 @@ static const CFRuntimeClass __CFNumberClass = {
 
 
 CFTypeID CFNumberGetTypeID(void) {
-    static dispatch_once_t initOnce;
-    dispatch_once(&initOnce, ^{
+    static __CFOnceToken initOnce;
+    CF_ONCE_BEGIN(initOnce)
         __kCFNumberTypeID = _CFRuntimeRegisterClass(&__CFNumberClass); // initOnce covered
 
         _CFRuntimeSetInstanceTypeIDAndIsa(&__kCFNumberNaN, __kCFNumberTypeID);
@@ -1027,7 +1027,7 @@ CFTypeID CFNumberGetTypeID(void) {
 
         const char *caching = __CFgetenv("CFNumberDisableCache");	// "all" to disable caching and tagging; anything else to disable caching; nothing to leave both enabled
         if (caching) __CFNumberCaching = (!strcmp(caching, "all")) ? kCFNumberCachingFullyDisabled : kCFNumberCachingDisabled;	// initial state above is kCFNumberCachingEnabled
-    });
+    CF_ONCE_END(initOnce);
     return __kCFNumberTypeID;
 }
 

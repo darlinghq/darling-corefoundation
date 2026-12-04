@@ -252,6 +252,7 @@ CF_PRIVATE uint8_t _CFBundleGetBundleVersionForURL(CFURLRef url) {
     __block Boolean foundSupportFiles2 = false;
     __block Boolean foundSupportFiles1 = false;
     
+#if __BLOCKS__
     _CFIterateDirectory(directoryPath, ^Boolean (CFStringRef fileName, uint8_t fileType) {
         // We're looking for a few different names, and also some info on if it's a directory or not.
         // We don't stop looking once we find one of the names. Otherwise we could run into the situation where we have both "Contents" and "Resources" in a framework, and we see Contents first but Resources is more important.
@@ -267,6 +268,36 @@ CF_PRIVATE uint8_t _CFBundleGetBundleVersionForURL(CFURLRef url) {
         }
         return true;
     });
+#else
+    {
+        _CFDirectoryIterator iterator__;
+        if (_CFDirectoryIteratorOpen(directoryPath, &iterator__)) {
+            CFStringRef fileName;
+            uint8_t fileType;
+            while (_CFDirectoryIteratorNext(&iterator__, &fileName, &fileType)) {
+                Boolean keepGoing__ = true;
+                do {
+        // We're looking for a few different names, and also some info on if it's a directory or not.
+        // We don't stop looking once we find one of the names. Otherwise we could run into the situation where we have both "Contents" and "Resources" in a framework, and we see Contents first but Resources is more important.
+        if (fileType == DT_DIR || fileType == DT_LNK) {
+            CFIndex fileNameLen = CFStringGetLength(fileName);
+            if (fileNameLen == resourcesDirectoryLength && CFStringCompareWithOptions(fileName, _CFBundleResourcesDirectoryName, CFRangeMake(0, resourcesDirectoryLength), kCFCompareCaseInsensitive) == kCFCompareEqualTo) {
+                foundResources = true;
+            } else if (fileNameLen == contentsDirectoryLength && CFStringCompareWithOptions(fileName, _CFBundleSupportFilesDirectoryName2, CFRangeMake(0, contentsDirectoryLength), kCFCompareCaseInsensitive) == kCFCompareEqualTo) {
+                foundSupportFiles2 = true;
+            } else if (fileNameLen == supportFilesDirectoryLength && CFStringCompareWithOptions(fileName, _CFBundleSupportFilesDirectoryName1, CFRangeMake(0, supportFilesDirectoryLength), kCFCompareCaseInsensitive) == kCFCompareEqualTo) {
+                foundSupportFiles1 = true;
+            }
+        }
+        break;
+                    } while (0);
+                CFRelease(fileName);
+                if (!keepGoing__) break;
+            }
+            _CFDirectoryIteratorClose(&iterator__);
+        }
+    }
+#endif /* __BLOCKS__ */
     
     // The order of these if statements is important - the Resources directory presence takes precedence over Contents, and so forth.
     if (hasFrameworkSuffix) {
@@ -626,6 +657,7 @@ static Boolean _CFBundleReadDirectory(CFStringRef pathOfDir, CFStringRef subdire
         }
     }
     
+#if __BLOCKS__
     _CFIterateDirectory(pathOfDir, ^Boolean(CFStringRef fileName, uint8_t fileType) {
         CFStringRef startType = NULL, endType = NULL, noProductOrPlatform = NULL;
         _CFBundleFileVersion fileVersion;
@@ -742,6 +774,136 @@ static Boolean _CFBundleReadDirectory(CFStringRef pathOfDir, CFStringRef subdire
         
         return true;
     });
+#else
+    {
+        _CFDirectoryIterator iterator__;
+        if (_CFDirectoryIteratorOpen(pathOfDir, &iterator__)) {
+            CFStringRef fileName;
+            uint8_t fileType;
+            while (_CFDirectoryIteratorNext(&iterator__, &fileName, &fileType)) {
+                Boolean keepGoing__ = true;
+        CFStringRef startType = NULL, endType = NULL, noProductOrPlatform = NULL;
+        _CFBundleFileVersion fileVersion;
+        _CFBundleSplitFileName(fileName, &noProductOrPlatform, &endType, &startType, product, platform, &fileVersion);
+        
+        CFStringRef pathToFile;
+        if (pathPrefix && CFStringGetLength(pathPrefix) > 0) {
+            CFMutableStringRef tmp = CFStringCreateMutableCopy(kCFAllocatorSystemDefault, 0, pathPrefix);
+            CFStringAppend(tmp, fileName);
+            pathToFile = (CFStringRef)tmp;
+        } else {
+            pathToFile = (CFStringRef)CFRetain(fileName);
+        }
+
+        // If this file is a directory, the path needs to include a trailing slash so we can later create the right kind of CFURL object
+        Boolean appendSlash = false;
+        if (fileType == DT_DIR) {
+            appendSlash = true;
+        }
+#if DEPLOYMENT_TARGET_MACOSX || DEPLOYMENT_TARGET_EMBEDDED || DEPLOYMENT_TARGET_EMBEDDED_MINI || DEPLOYMENT_TARGET_LINUX || DEPLOYMENT_TARGET_FREEBSD
+        else if (fileType == DT_UNKNOWN) {
+            Boolean isDir = false;
+            char subdirPath[CFMaxPathLength];
+            struct stat statBuf;
+            if (CFStringGetFileSystemRepresentation(pathOfDir, subdirPath, sizeof(subdirPath))) {
+                strlcat(subdirPath, "/", sizeof(subdirPath));
+                char fileNameBuf[CFMaxPathLength];
+                if (CFStringGetFileSystemRepresentation(fileName, fileNameBuf, sizeof(fileNameBuf))) {
+                    strlcat(subdirPath, fileNameBuf, sizeof(subdirPath));
+                    if (stat(subdirPath, &statBuf) == 0) {
+                        isDir = ((statBuf.st_mode & S_IFMT) == S_IFDIR);
+                    }
+                    if (isDir) {
+                        appendSlash = true;
+                    }
+                }
+            }
+        }
+#endif
+        if (appendSlash) {
+            // This is fairly inefficient
+            CFMutableStringRef tmp = CFStringCreateMutableCopy(kCFAllocatorSystemDefault, 0, pathToFile);
+            _CFAppendTrailingPathSlash2(tmp);
+            CFRelease(pathToFile);
+            pathToFile = (CFStringRef)tmp;
+        }
+        
+        // put it into all file array
+        if (!hasFileAdded) {
+            CFArrayAppendValue(allFiles, pathToFile);
+        }
+        
+        if (startType) {
+            _CFBundleAddValueForType(startType, queryTable, typeDir, pathToFile, addedTypes, firstLproj);
+        }
+        
+        if (endType) {
+            _CFBundleAddValueForType(endType, queryTable, typeDir, pathToFile, addedTypes, firstLproj);
+        }
+                
+        if (fileVersion == _CFBundleFileVersionNoProductNoPlatform || fileVersion == _CFBundleFileVersionUnmatched) {
+            // No product/no platform, or unmatched files get added directly to the query table.
+            CFStringRef prevPath = (CFStringRef)CFDictionaryGetValue(queryTable, fileName);
+            if (!prevPath) {
+                CFDictionarySetValue(queryTable, fileName, pathToFile);
+            }
+        } else {
+            // If the file has a product or platform extension, we add the full name to the query table so that it may be found using that name. But only if it doesn't already exist.
+            CFStringRef prevPath = (CFStringRef)CFDictionaryGetValue(queryTable, fileName);
+            if (!prevPath) {
+                CFDictionarySetValue(queryTable, fileName, pathToFile);
+            }
+            
+            // Then we add the more specific name as well, replacing the existing one if this is a more specific version.
+            if (noProductOrPlatform) {
+                // add the path of the key into the query table
+                prevPath = (CFStringRef) CFDictionaryGetValue(queryTable, noProductOrPlatform);
+                if (!prevPath) {
+                    CFDictionarySetValue(queryTable, noProductOrPlatform, pathToFile);
+                } else {
+                    if (!lprojName || CFStringHasPrefix(prevPath, lprojName)) {
+                        // we need to know the version of exisiting path to see if we can replace it by the current path
+                        CFRange searchRange;
+                        if (lprojName) {
+                            searchRange.location = CFStringGetLength(lprojName);
+                            searchRange.length = CFStringGetLength(prevPath) - searchRange.location;
+                        } else {
+                            searchRange.location = 0;
+                            searchRange.length = CFStringGetLength(prevPath);
+                        }
+                        _CFBundleFileVersion prevFileVersion = _CFBundleCheckFileProductAndPlatform(prevPath, searchRange, product, platform);
+                        switch (prevFileVersion) {
+                            case _CFBundleFileVersionNoProductNoPlatform:
+                                CFDictionarySetValue(queryTable, noProductOrPlatform, pathToFile);
+                                break;
+                            case _CFBundleFileVersionWithProductNoPlatform:
+                                if (fileVersion == _CFBundleFileVersionWithProductWithPlatform) CFDictionarySetValue(queryTable, noProductOrPlatform, pathToFile);
+                                break;
+                            case _CFBundleFileVersionNoProductWithPlatform:
+                                CFDictionarySetValue(queryTable, noProductOrPlatform, pathToFile);
+                                break;
+                            default:
+                                break;
+                        }
+                    }
+                }
+            }
+        }
+        
+        if (pathToFile) CFRelease(pathToFile);
+        if (startType) CFRelease(startType);
+        if (endType) CFRelease(endType);
+        if (noProductOrPlatform) CFRelease(noProductOrPlatform);
+        
+        goto nextEntry__;
+        nextEntry__:
+                CFRelease(fileName);
+                if (!keepGoing__) break;
+            }
+            _CFDirectoryIteratorClose(&iterator__);
+        }
+    }
+#endif /* __BLOCKS__ */
     
     if (pathPrefix) CFRelease(pathPrefix);
     return result;
@@ -923,7 +1085,8 @@ static CFURLRef _CFBundleCreateRelativeURLFromBaseAndPath(CFStringRef path, CFUR
     return url;
 }
 
-static void _CFBundleFindResourcesWithPredicate(CFMutableArrayRef interResult, CFDictionaryRef queryTable, Boolean (^predicate)(CFStringRef filename, Boolean *stop), Boolean *stop)
+#if __BLOCKS__
+static void _CFBundleFindResourcesWithPredicate(CFMutableArrayRef interResult, CFDictionaryRef queryTable, _CFBundleResourcePredicate predicate, Boolean *stop)
 {
     CFIndex dictSize = CFDictionaryGetCount(queryTable);
     if (dictSize == 0) {
@@ -949,8 +1112,9 @@ static void _CFBundleFindResourcesWithPredicate(CFMutableArrayRef interResult, C
     free(keys);
     free(values);
 }
+#endif /* __BLOCKS__ */
 
-static CFTypeRef _CFBundleCopyURLsOfKey(CFBundleRef bundle, CFURLRef bundleURL, CFArrayRef bundleURLLanguages, CFStringRef resourcesDirectory, CFStringRef subDir, CFStringRef key, CFStringRef lproj, Boolean returnArray, Boolean localized, uint8_t bundleVersion, Boolean (^predicate)(CFStringRef filename, Boolean *stop))
+static CFTypeRef _CFBundleCopyURLsOfKey(CFBundleRef bundle, CFURLRef bundleURL, CFArrayRef bundleURLLanguages, CFStringRef resourcesDirectory, CFStringRef subDir, CFStringRef key, CFStringRef lproj, Boolean returnArray, Boolean localized, uint8_t bundleVersion, _CFBundleResourcePredicate predicate)
 {
     CFTypeRef value = NULL;
     Boolean stop = false; // for predicate
@@ -964,7 +1128,9 @@ static CFTypeRef _CFBundleCopyURLsOfKey(CFBundleRef bundle, CFURLRef bundleURL, 
         _CFAppendPathComponent2(path, _CFBundleNonLocalizedResourcesDirectoryName);
         subTable = _CFBundleCopyQueryTable(bundle, bundleURL, bundleURLLanguages, path, subDir);
         if (predicate) {
+#if __BLOCKS__
             _CFBundleFindResourcesWithPredicate(interResult, subTable, predicate, &stop);
+#endif
         } else {
             value = CFDictionaryGetValue(subTable, key);
         }
@@ -975,7 +1141,9 @@ static CFTypeRef _CFBundleCopyURLsOfKey(CFBundleRef bundle, CFURLRef bundleURL, 
         if (subTable) CFRelease(subTable);
         subTable = _CFBundleCopyQueryTable(bundle, bundleURL, bundleURLLanguages, path, subDir);
         if (predicate) {
+#if __BLOCKS__
             _CFBundleFindResourcesWithPredicate(interResult, subTable, predicate, &stop);
+#endif
         } else {
             // get the path or paths for the given key
             value = CFDictionaryGetValue(subTable, key);
@@ -1133,7 +1301,7 @@ static CFTypeRef _CFBundleCopyURLsOfKey(CFBundleRef bundle, CFURLRef bundleURL, 
 // Research shows that by far the most common scenario is to pass in a bundle object, a resource name, and a resource type, using the default localization.
 // It is probably the case that more than a few resources will be looked up, making the cost of a readdir less than repeated stats. But it is a relative waste of memory to create strings for every file name in the bundle, especially since those are not what are returned to the caller (URLs are). So, an idea: cache the existence of the most common file names (Info.plist, en.lproj, etc) instead of creating entries for them. If other resources are requested, then go ahead and do the readdir and cache the rest of the file names.
 // Another idea: if you want caching, you should create a bundle object. Otherwise we'll happily readdir each time.
-CF_EXPORT CFTypeRef _CFBundleCopyFindResources(CFBundleRef bundle, CFURLRef bundleURL, CFArrayRef _unused_pass_null_, CFStringRef resourceName, CFStringRef resourceType, CFStringRef subPath, CFStringRef lproj, Boolean returnArray, Boolean localized, Boolean (^predicate)(CFStringRef filename, Boolean *stop))
+CF_EXPORT CFTypeRef _CFBundleCopyFindResources(CFBundleRef bundle, CFURLRef bundleURL, CFArrayRef _unused_pass_null_, CFStringRef resourceName, CFStringRef resourceType, CFStringRef subPath, CFStringRef lproj, Boolean returnArray, Boolean localized, _CFBundleResourcePredicate predicate)
 {
     
     // Don't use any path info passed into the resource name

@@ -29,10 +29,14 @@
 #include <CoreFoundation/CFBase.h>
 #include "CFInternal.h"
 #if DEPLOYMENT_TARGET_MACOSX || DEPLOYMENT_TARGET_EMBEDDED || DEPLOYMENT_TARGET_WINDOWS
+#if !DARLING_NO_LIBDISPATCH
 #include <dispatch/dispatch.h>
 #endif
+#endif
 #if DEPLOYMENT_TARGET_MACOSX || DEPLOYMENT_TARGET_EMBEDDED
+#if !DARLING_NO_LIBDISPATCH
 #include <dispatch/private.h>
+#endif
 #endif
 
 enum {
@@ -40,10 +44,28 @@ enum {
     kCFSortStable = (1 << 4),
 };
 
+// Parallel merging needs libdispatch, which the PowerPC slice does not have: it then always sorts serially.
+#if (DEPLOYMENT_TARGET_MACOSX || DEPLOYMENT_TARGET_EMBEDDED || DEPLOYMENT_TARGET_WINDOWS) && !DARLING_NO_LIBDISPATCH
+#define CF_SORT_USES_DISPATCH 1
+#else
+#define CF_SORT_USES_DISPATCH 0
+#endif
+
 typedef CFIndex VALUE_TYPE;
 typedef CFIndex INDEX_TYPE;
 typedef CFComparisonResult CMP_RESULT_TYPE;
+#if __BLOCKS__
 typedef CMP_RESULT_TYPE (^COMPARATOR_BLOCK)(VALUE_TYPE, VALUE_TYPE);
+#define CF_SORT_COMPARE(cmp, a, b) cmp(a, b)
+#else
+// Without Blocks the comparison is a function and its context
+typedef struct {
+    CMP_RESULT_TYPE (*function)(VALUE_TYPE, VALUE_TYPE, void *);
+    void *context;
+} __CFSortComparator;
+typedef const __CFSortComparator *COMPARATOR_BLOCK;
+#define CF_SORT_COMPARE(cmp, a, b) (cmp)->function(a, b, (cmp)->context)
+#endif
 
 /*
 Number of elements in a list and expected number of compares,
@@ -65,7 +87,7 @@ when the initial short-circuiting compare is not done.
 static void __CFSimpleMerge(VALUE_TYPE listp[], INDEX_TYPE cnt1, INDEX_TYPE cnt2, VALUE_TYPE tmp[], COMPARATOR_BLOCK cmp) {
     if (cnt1 <= 0 || cnt2 <= 0) return;
     // if the last element of listp1 <= the first of listp2, lists are already ordered
-    if (16 < cnt1 + cnt2 && cmp(listp[cnt1 - 1], listp[cnt1]) <= 0) return;
+    if (16 < cnt1 + cnt2 && CF_SORT_COMPARE(cmp, listp[cnt1 - 1], listp[cnt1]) <= 0) return;
 
     INDEX_TYPE idx = 0, idx1 = 0, idx2 = cnt1;
     for (;;) {
@@ -85,7 +107,7 @@ static void __CFSimpleMerge(VALUE_TYPE listp[], INDEX_TYPE cnt1, INDEX_TYPE cnt2
             return;
         }
         VALUE_TYPE v1 = listp[idx1], v2 = listp[idx2];
-        if (cmp(v1, v2) <= 0) {
+        if (CF_SORT_COMPARE(cmp, v1, v2) <= 0) {
             tmp[idx] = v1;
             idx1++;
         } else {
@@ -101,22 +123,22 @@ static void __CFSimpleMergeSort(VALUE_TYPE listp[], INDEX_TYPE cnt, VALUE_TYPE t
         /* do nothing */
     } else if (2 == cnt) {
         VALUE_TYPE v0 = listp[0], v1 = listp[1];
-        if (0 < cmp(v0, v1)) {
+        if (0 < CF_SORT_COMPARE(cmp, v0, v1)) {
             listp[0] = v1;
             listp[1] = v0;
         }
     } else if (3 == cnt) {
         VALUE_TYPE v0 = listp[0], v1 = listp[1], v2 = listp[2], vt;
-        if (0 < cmp(v0, v1)) {
+        if (0 < CF_SORT_COMPARE(cmp, v0, v1)) {
             vt = v0;
             v0 = v1;
             v1 = vt;
         }
-        if (0 < cmp(v1, v2)) {
+        if (0 < CF_SORT_COMPARE(cmp, v1, v2)) {
             vt = v1;
             v1 = v2;
             v2 = vt;
-            if (0 < cmp(v0, v1)) {
+            if (0 < CF_SORT_COMPARE(cmp, v0, v1)) {
                 vt = v0;
                 v0 = v1;
                 v1 = vt;
@@ -133,13 +155,13 @@ static void __CFSimpleMergeSort(VALUE_TYPE listp[], INDEX_TYPE cnt, VALUE_TYPE t
     }
 }
 
-#if DEPLOYMENT_TARGET_MACOSX || DEPLOYMENT_TARGET_EMBEDDED || DEPLOYMENT_TARGET_WINDOWS
+#if CF_SORT_USES_DISPATCH
 // Excluded from linux for dispatch dependency
 
 // if !right, put the cnt1 smallest values in tmp, else put the cnt2 largest values in tmp
 static void __CFSortIndexesNMerge(VALUE_TYPE listp1[], INDEX_TYPE cnt1, VALUE_TYPE listp2[], INDEX_TYPE cnt2, VALUE_TYPE tmp[], size_t right, COMPARATOR_BLOCK cmp) {
     // if the last element of listp1 <= the first of listp2, lists are already ordered
-    if (16 < cnt1 + cnt2 && cmp(listp1[cnt1 - 1], listp2[0]) <= 0) {
+    if (16 < cnt1 + cnt2 && CF_SORT_COMPARE(cmp, listp1[cnt1 - 1], listp2[0]) <= 0) {
         memmove(tmp, (right ? listp2 : listp1), (right ? cnt2 : cnt1) * sizeof(VALUE_TYPE));
         return;
     }
@@ -161,7 +183,7 @@ static void __CFSortIndexesNMerge(VALUE_TYPE listp1[], INDEX_TYPE cnt1, VALUE_TY
                 *tmp = *listp2;
             } else {
                 VALUE_TYPE v1 = *listp1, v2 = *listp2;
-                CMP_RESULT_TYPE res = cmp(v1, v2);
+                CMP_RESULT_TYPE res = CF_SORT_COMPARE(cmp, v1, v2);
                 if (res <= 0) {
                     *tmp = v2;
                     listp2--;
@@ -184,7 +206,7 @@ static void __CFSortIndexesNMerge(VALUE_TYPE listp1[], INDEX_TYPE cnt1, VALUE_TY
                 listp2++;
             } else {
                 VALUE_TYPE v1 = *listp1, v2 = *listp2;
-                CMP_RESULT_TYPE res = cmp(v1, v2);
+                CMP_RESULT_TYPE res = CF_SORT_COMPARE(cmp, v1, v2);
                 if (res <= 0) {
                     *tmp = v1;
                     listp1++;
@@ -252,7 +274,7 @@ static void __CFSortIndexesN(VALUE_TYPE listp[], INDEX_TYPE count, int32_t ncore
 #endif
 
 // fills an array of indexes (of length count) giving the indexes 0 - count-1, as sorted by the comparator block
-void CFSortIndexes(CFIndex *indexBuffer, CFIndex count, CFOptionFlags opts, CFComparisonResult (^cmp)(CFIndex, CFIndex)) {
+static void __CFSortIndexesCore(CFIndex *indexBuffer, CFIndex count, CFOptionFlags opts, COMPARATOR_BLOCK cmp) {
     if (count < 1) return;
     if (INTPTR_MAX / sizeof(CFIndex) < count) return;
     int32_t ncores = 0;
@@ -271,7 +293,7 @@ void CFSortIndexes(CFIndex *indexBuffer, CFIndex count, CFOptionFlags opts, CFCo
             ncores = 16;
         }
     }
-#if DEPLOYMENT_TARGET_MACOSX || DEPLOYMENT_TARGET_EMBEDDED || DEPLOYMENT_TARGET_WINDOWS
+#if CF_SORT_USES_DISPATCH
     if (count <= 65536) {
         for (CFIndex idx = 0; idx < count; idx++) indexBuffer[idx] = idx;
     } else {
@@ -285,7 +307,7 @@ void CFSortIndexes(CFIndex *indexBuffer, CFIndex count, CFOptionFlags opts, CFCo
 #else
     for (CFIndex idx = 0; idx < count; idx++) indexBuffer[idx] = idx;
 #endif
-#if DEPLOYMENT_TARGET_MACOSX || DEPLOYMENT_TARGET_EMBEDDED || DEPLOYMENT_TARGET_WINDOWS
+#if CF_SORT_USES_DISPATCH
     if (opts & kCFSortConcurrent) {
         __CFSortIndexesN(indexBuffer, count, ncores, cmp); // naturally stable
         return;
@@ -297,12 +319,43 @@ void CFSortIndexes(CFIndex *indexBuffer, CFIndex count, CFOptionFlags opts, CFCo
     if (local != tmp) free(tmp);
 }
 
+
+#if __BLOCKS__
+void CFSortIndexes(CFIndex *indexBuffer, CFIndex count, CFOptionFlags opts, CFComparisonResult (^cmp)(CFIndex, CFIndex)) {
+    __CFSortIndexesCore(indexBuffer, count, opts, cmp);
+}
+#else
+CF_PRIVATE void _CFSortIndexesWithFunction(CFIndex *indexBuffer, CFIndex count, CFOptionFlags opts, CFComparisonResult (*function)(CFIndex, CFIndex, void *), void *context) {
+    __CFSortComparator comparator = { function, context };
+    __CFSortIndexesCore(indexBuffer, count, opts, &comparator);
+}
+#endif
+
+#if !__BLOCKS__
+typedef struct {
+    CFComparatorFunction comparator;
+    void *context;
+    char *list;
+    CFIndex elementSize;
+} __CFSortArrayContext;
+
+static CFComparisonResult __CFSortArrayCompare(CFIndex a, CFIndex b, void *ctx) {
+    __CFSortArrayContext *c = (__CFSortArrayContext *)ctx;
+    return c->comparator(c->list + a * c->elementSize, c->list + b * c->elementSize, c->context);
+}
+#endif
+
 /* Comparator is passed the address of the values. */
 void CFQSortArray(void *list, CFIndex count, CFIndex elementSize, CFComparatorFunction comparator, void *context) {
     if (count < 2 || elementSize < 1) return;
     STACK_BUFFER_DECL(CFIndex, locali, count <= 4096 ? count : 1);
     CFIndex *indexes = (count <= 4096) ? locali : (CFIndex *)malloc(count * sizeof(CFIndex));
+#if __BLOCKS__
     CFSortIndexes(indexes, count, 0, ^(CFIndex a, CFIndex b) { return comparator((char *)list + a * elementSize, (char *)list + b * elementSize, context); });
+#else
+    __CFSortArrayContext sortContext = { comparator, context, (char *)list, elementSize };
+    _CFSortIndexesWithFunction(indexes, count, 0, __CFSortArrayCompare, &sortContext);
+#endif
     STACK_BUFFER_DECL(uint8_t, locals, count <= (16 * 1024 / elementSize) ? count * elementSize : 1);
     void *store = (count <= (16 * 1024 / elementSize)) ? locals : malloc(count * elementSize);
     for (CFIndex idx = 0; idx < count; idx++) {
@@ -325,7 +378,12 @@ void CFMergeSortArray(void *list, CFIndex count, CFIndex elementSize, CFComparat
     if (count < 2 || elementSize < 1) return;
     STACK_BUFFER_DECL(CFIndex, locali, count <= 4096 ? count : 1);
     CFIndex *indexes = (count <= 4096) ? locali : (CFIndex *)malloc(count * sizeof(CFIndex));
+#if __BLOCKS__
     CFSortIndexes(indexes, count, kCFSortStable, ^(CFIndex a, CFIndex b) { return comparator((char *)list + a * elementSize, (char *)list + b * elementSize, context); });
+#else
+    __CFSortArrayContext sortContext = { comparator, context, (char *)list, elementSize };
+    _CFSortIndexesWithFunction(indexes, count, kCFSortStable, __CFSortArrayCompare, &sortContext);
+#endif
     STACK_BUFFER_DECL(uint8_t, locals, count <= (16 * 1024 / elementSize) ? count * elementSize : 1);
     void *store = (count <= (16 * 1024 / elementSize)) ? locals : malloc(count * elementSize);
     for (CFIndex idx = 0; idx < count; idx++) {

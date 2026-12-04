@@ -33,8 +33,12 @@
 
 #include <CoreFoundation/CFSocket.h>
 #include "CFInternal.h"
+#if !DARLING_NO_LIBDISPATCH
 #include <dispatch/dispatch.h>
+#endif
+#if !DARLING_NO_LIBDISPATCH
 #include <dispatch/private.h>
+#endif
 #include <netinet/in.h>
 #include <sys/sysctl.h>
 #include <sys/socket.h>
@@ -210,8 +214,8 @@ static const CFRuntimeClass __CFSocketClass = {
 static CFMutableArrayRef __CFAllSockets = NULL;
 
 CFTypeID CFSocketGetTypeID(void) {
-    static dispatch_once_t initOnce;
-    dispatch_once(&initOnce, ^{
+    static __CFOnceToken initOnce;
+    CF_ONCE_BEGIN(initOnce)
         __kCFSocketTypeID = _CFRuntimeRegisterClass(&__CFSocketClass); // initOnce covered
         __CFAllSockets = CFArrayCreateMutable(kCFAllocatorSystemDefault, 0, &kCFTypeArrayCallBacks);
         struct rlimit lim1;
@@ -228,7 +232,7 @@ CFTypeID CFSocketGetTypeID(void) {
             setrlimit(RLIMIT_NOFILE, &lim2);
             // we try, but do not go to extraordinary measures
         }
-    });
+    CF_ONCE_END(initOnce);
     return __kCFSocketTypeID;
 }
 
@@ -2360,8 +2364,8 @@ static const CFRuntimeClass __CFSocketClass = {
 };
 
 CFTypeID CFSocketGetTypeID(void) {
-    static dispatch_once_t initOnce;
-    dispatch_once(&initOnce, ^{
+    static __CFOnceToken initOnce;
+    CF_ONCE_BEGIN(initOnce)
 	__kCFSocketTypeID = _CFRuntimeRegisterClass(&__CFSocketClass); // initOnce covered
 #if DEPLOYMENT_TARGET_MACOSX || DEPLOYMENT_TARGET_EMBEDDED || DEPLOYMENT_TARGET_EMBEDDED_MINI
         struct rlimit lim1;
@@ -2379,7 +2383,7 @@ CFTypeID CFSocketGetTypeID(void) {
             // we try, but do not go to extraordinary measures
         }
 #endif
-    });
+    CF_ONCE_END(initOnce);
     return __kCFSocketTypeID;
 }
 

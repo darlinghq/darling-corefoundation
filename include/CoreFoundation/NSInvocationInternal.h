@@ -41,6 +41,25 @@ unsigned __NSARM64DoubleHFACount(const char *type);
 BOOL __NSARM64PassedByReference(const char *type, NSUInteger size);
 #endif
 
+#if defined(__ppc__)
+// ppc frame layout shared by __invoke__, the forwarding entry points and NSMethodSignature: the marg_list of
+// objc_msgSendv: f1-f13 (8 bytes each) at 0, a 24 byte linkage area at 104, the words of r3-r10 at 128 and the
+// caller's stack arguments from 160. frameLength counts all of it.
+#define PPC_FP_REGISTERS 13
+#define PPC_PARAMETER_AREA 128
+
+// A float argument that is passed in one of f1-f13 has its value in the frame's register save area as a double (the
+// register holds a double): this tells whether the argument is such a float, which has to be converted.
+static inline int __NSPPCFloatInRegister(const char *type, size_t offset)
+{
+    while (*type == 'r' || *type == 'n' || *type == 'N' || *type == 'o' || *type == 'O' || *type == 'R' || *type == 'V')
+    {
+        type++;
+    }
+    return *type == 'f' && offset < PPC_FP_REGISTERS * 8;
+}
+#endif
+
 #if defined(__i386__)
 // i386: whether a struct or union result is written through a hidden pointer, and the type
 // ('f', 'd' or 'D') of a result returned in st(0), if any.

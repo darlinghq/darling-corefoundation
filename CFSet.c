@@ -120,8 +120,8 @@ static const CFRuntimeClass __CFSetClass = {
 };
 
 CFTypeID CFSetGetTypeID(void) {
-    static dispatch_once_t initOnce;
-    dispatch_once(&initOnce, ^{ __kCFSetTypeID = _CFRuntimeRegisterClass(&__CFSetClass); });
+    static __CFOnceToken initOnce;
+    CF_ONCE_BEGIN(initOnce) __kCFSetTypeID = _CFRuntimeRegisterClass(&__CFSetClass); CF_ONCE_END(initOnce);
     return __kCFSetTypeID;
 }
 
@@ -485,6 +485,7 @@ void CFSetGetValues(CFHashRef hc, const_any_pointer_t *keybuf) {
         CFOptionFlags flags = CFBasicHashGetFlags((CFBasicHashRef)hc);
         __block const_any_pointer_t *keys = keybuf;
         __block const_any_pointer_t *values = valuebuf;
+#if __BLOCKS__
         CFBasicHashApply((CFBasicHashRef)hc, ^(CFBasicHashBucket bkt) {
                 for (CFIndex cnt = bkt.count; cnt--;) {
                     if (keybuf && (flags & kCFBasicHashStrongKeys)) { __CFAssignWithWriteBarrier((void **)keys, (void *)bkt.weak_key); keys++; }
@@ -494,6 +495,21 @@ void CFSetGetValues(CFHashRef hc, const_any_pointer_t *keybuf) {
                 }
                 return (Boolean)true;
             });
+#else
+        {
+            for (CFIndex idx__ = 0, num__ = CFBasicHashGetNumBuckets((CFBasicHashRef)hc); idx__ < num__; idx__++) {
+                CFBasicHashBucket bkt = CFBasicHashGetBucket((CFBasicHashRef)hc, idx__);
+                if (0 < bkt.count) {
+                for (CFIndex cnt = bkt.count; cnt--;) {
+                    if (keybuf && (flags & kCFBasicHashStrongKeys)) { __CFAssignWithWriteBarrier((void **)keys, (void *)bkt.weak_key); keys++; }
+                    if (keybuf && !(flags & kCFBasicHashStrongKeys)) { *keys++ = (const_any_pointer_t)bkt.weak_key; }
+                    if (valuebuf && (flags & kCFBasicHashStrongValues)) { __CFAssignWithWriteBarrier((void **)values, (void *)bkt.weak_value); values++; }
+                    if (valuebuf && !(flags & kCFBasicHashStrongValues)) { *values++ = (const_any_pointer_t)bkt.weak_value; }
+                }
+                }
+            }
+        }
+#endif /* __BLOCKS__ */
     } else {
         CFBasicHashGetElements((CFBasicHashRef)hc, CFSetGetCount(hc), (uintptr_t *)valuebuf, (uintptr_t *)keybuf);
     }
@@ -508,6 +524,7 @@ void CFSetApplyFunction(CFHashRef hc, CFSetApplierFunction applier, any_pointer_
     if (CFSet) CF_OBJC_FUNCDISPATCHV(CFSetGetTypeID(), void, (NSSet *)hc, __applyValues:(void (*)(const void *, void *))applier context:(void *)context);
 #endif
     __CFGenericValidateType(hc, CFSetGetTypeID());
+#if __BLOCKS__
     CFBasicHashApply((CFBasicHashRef)hc, ^(CFBasicHashBucket bkt) {
 #if CFDictionary
             INVOKE_CALLBACK3(applier, (const_any_pointer_t)bkt.weak_key, (const_any_pointer_t)bkt.weak_value, context);
@@ -522,6 +539,26 @@ void CFSetApplyFunction(CFHashRef hc, CFSetApplierFunction applier, any_pointer_
 #endif
             return (Boolean)true;
         });
+#else
+    {
+        for (CFIndex idx__ = 0, num__ = CFBasicHashGetNumBuckets((CFBasicHashRef)hc); idx__ < num__; idx__++) {
+            CFBasicHashBucket bkt = CFBasicHashGetBucket((CFBasicHashRef)hc, idx__);
+            if (0 < bkt.count) {
+#if CFDictionary
+            INVOKE_CALLBACK3(applier, (const_any_pointer_t)bkt.weak_key, (const_any_pointer_t)bkt.weak_value, context);
+#endif
+#if CFSet
+            INVOKE_CALLBACK2(applier, (const_any_pointer_t)bkt.weak_value, context);
+#endif
+#if CFBag
+            for (CFIndex cnt = bkt.count; cnt--;) {
+                INVOKE_CALLBACK2(applier, (const_any_pointer_t)bkt.weak_value, context);
+            }
+#endif
+            }
+        }
+    }
+#endif /* __BLOCKS__ */
 }
 
 // This function is for Foundation's benefit; no one else should use it.

@@ -17,6 +17,8 @@ You should have received a copy of the GNU General Public License
 along with Darling.  If not, see <http://www.gnu.org/licenses/>.
 */
 
+#if !defined(__ppc__) /* CFFileDescriptor is post-10.5 and is built on libdispatch sources */
+
 // CFFileDescriptor: a run loop source that reports when a file descriptor is readable or writable.
 //
 // Readiness is watched by libdispatch sources. A source that sees its condition is suspended and the
@@ -27,7 +29,9 @@ along with Darling.  If not, see <http://www.gnu.org/licenses/>.
 #include <CoreFoundation/CFFileDescriptor.h>
 #include <CoreFoundation/CFArray.h>
 #include <CoreFoundation/CFRunLoop.h>
+#if !DARLING_NO_LIBDISPATCH
 #include <dispatch/dispatch.h>
+#endif
 #include <pthread.h>
 #include <unistd.h>
 #include "CFInternal.h"
@@ -180,8 +184,8 @@ static const CFRuntimeClass __CFFileDescriptorClass = {
 };
 
 CFTypeID CFFileDescriptorGetTypeID(void) {
-    static dispatch_once_t initOnce;
-    dispatch_once(&initOnce, ^{ __kCFFileDescriptorTypeID = _CFRuntimeRegisterClass(&__CFFileDescriptorClass); });
+    static __CFOnceToken initOnce;
+    CF_ONCE_BEGIN(initOnce) __kCFFileDescriptorTypeID = _CFRuntimeRegisterClass(&__CFFileDescriptorClass); CF_ONCE_END(initOnce);
     return __kCFFileDescriptorTypeID;
 }
 
@@ -333,3 +337,4 @@ CFRunLoopSourceRef CFFileDescriptorCreateRunLoopSource(CFAllocatorRef allocator,
         CFRelease(previous);
     return source;
 }
+#endif /* !__ppc__ */

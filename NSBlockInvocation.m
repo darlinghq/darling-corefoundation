@@ -1,3 +1,4 @@
+#if __BLOCKS__ /* blocks as objects need Blocks */
 #import <Foundation/NSInvocation.h>
 
 #import "NSBlockInvocationInternal.h"
@@ -75,3 +76,4 @@ id __NSMakeSpecialForwardingCaptureBlock(const char* signature, void (^proxyBloc
 
 	return (id)custom;
 };
+#endif /* __BLOCKS__ */

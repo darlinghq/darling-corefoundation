@@ -6,6 +6,7 @@
 //
 
 #import <objc/runtime.h>
+#include "CFOnce.h"
 #import <Foundation/NSTimeZone.h>
 #import <Foundation/NSLocale.h>
 #import <Foundation/NSCoder.h>
@@ -46,11 +47,11 @@ const NSCalendarIdentifier NSCalendarIdentifierRepublicOfChina = @"roc";
 {
     if (self == [NSCalendar class])
     {
-        static dispatch_once_t once = 0L;
+        static __CFOnceToken once = 0L;
         static __NSCFCalendar *placeholder = nil;
-        dispatch_once(&once, ^{
+        CF_ONCE_BEGIN(once)
             placeholder = [__NSCFCalendar allocWithZone:nil];
-        });
+        CF_ONCE_END(once);
         return placeholder;
     }
     else

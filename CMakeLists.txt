@@ -215,6 +215,12 @@ add_separated_framework(CoreFoundation
 		-Wl,-segprot,__UNICODE,r,r"
 )
 
+if (DARLING_PPC)
+	# the ppc slice goes into the framework's fat file once the other slices have been joined
+	darling_ppc_merge(CoreFoundation CoreFoundation)
+	add_dependencies(CoreFoundation_ppc_merge CoreFoundation_lipo)
+endif ()
+
 if (TARGET_i386)
 set_property(TARGET CoreFoundation_i386 APPEND_STRING PROPERTY
   LINK_FLAGS " -Wl,-reexported_symbols_list,${CMAKE_CURRENT_SOURCE_DIR}/reexport_i386.exp \
@@ -236,6 +242,50 @@ set_source_files_properties(${cf_c_sources} PROPERTIES COMPILE_FLAGS "-x objecti
 # (for CFOverflow.h) only after this tree's own headers.
 set_source_files_properties(${cf_urlcomponents_sources} PROPERTIES
 	COMPILE_FLAGS "-x c -I${CMAKE_CURRENT_SOURCE_DIR}/cfurlcomponents-shim -idirafter ${scf_cf_dir}/Base.subproj")
+
+# The ppc slice (opt-in, see cmake/darling_ppc.cmake): the same sources, built with the GCC cross toolchain,
+# with Blocks and libdispatch left out (the sources test __BLOCKS__ and DARLING_NO_LIBDISPATCH)
+if (DARLING_PPC)
+	# The ppc slice is compiled from a copy of the tree without the annotations clang accepts and GCC does not
+	set(ppc_mirror "${CMAKE_CURRENT_BINARY_DIR}/ppc-mirror")
+	set(cf_ppc_sources "")
+	foreach (source IN LISTS cf_sources)
+		# CFURLComponents (10.11 and later) and the i386 and x86_64 assembly are not part of the ppc slice
+		if (NOT source MATCHES "^/" AND NOT source MATCHES "\\.S$")
+			list(APPEND cf_ppc_sources "${ppc_mirror}/corefoundation/${source}")
+		endif ()
+	endforeach ()
+	# the ppc versions of the message forwarding and NSInvocation assembly
+	list(APPEND cf_ppc_sources "${ppc_mirror}/corefoundation/NSInvoke-ppc.S" "${ppc_mirror}/corefoundation/CFForwardingPrep-ppc.S")
+	darling_ppc_mirror(cf_ppc_mirror "${CMAKE_CURRENT_SOURCE_DIR}" "${ppc_mirror}/corefoundation" BYPRODUCTS ${cf_ppc_sources})
+	darling_ppc_mirror(foundation_include_ppc_mirror "${CMAKE_SOURCE_DIR}/src/external/foundation/include" "${ppc_mirror}/foundation-include")
+	darling_ppc_mirror(foundation_src_ppc_mirror "${CMAKE_SOURCE_DIR}/src/external/foundation/src" "${ppc_mirror}/foundation-src")
+	darling_ppc_library(CoreFoundation
+		SOURCES ${cf_ppc_sources}
+		COMPILE_DEPENDS "${ppc_mirror}/corefoundation.stamp" "${ppc_mirror}/foundation-include.stamp" "${ppc_mirror}/foundation-src.stamp"
+		INCLUDE_DIRECTORIES
+			"${ppc_mirror}/corefoundation" "${ppc_mirror}/corefoundation/include"
+			"${ppc_mirror}/foundation-include" "${ppc_mirror}/foundation-include/Foundation" "${ppc_mirror}/foundation-src"
+		COMPILE_OPTIONS
+			-x objective-c -fnext-runtime -fobjc-exceptions -fconstant-cfstrings
+			-include "${ppc_mirror}/corefoundation/CoreFoundation_Prefix.h"
+			-include "${ppc_mirror}/corefoundation/macros.h"
+		LINK_OPTIONS
+			-init ___CFInitialize
+			-alias_list "${CMAKE_CURRENT_SOURCE_DIR}/SymbolAliases"
+			-alias .objc_class_name___NSCFConstantString ___CFConstantStringClassReference
+			-sectcreate __UNICODE __csbitmaps "${CMAKE_CURRENT_SOURCE_DIR}/CFCharacterSetBitmaps.bitmap"
+			-sectcreate __UNICODE __properties "${CMAKE_CURRENT_SOURCE_DIR}/CFUniCharPropertyDatabase.data"
+			-sectcreate __UNICODE __data "${CMAKE_CURRENT_SOURCE_DIR}/CFUnicodeData-B.mapping"
+			-segprot __UNICODE r r
+		OUTPUT_NAME CoreFoundation
+		INSTALL_NAME /System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation
+		COMPATIBILITY_VERSION 150.0.0
+		CURRENT_VERSION 1153.18.0
+		LIBRARIES system_kernel system_c system_malloc platform system_pthread system_dyld system_m system_info system_coreservices macho keymgr objc icucore z
+		STATIC_LIBGCC)
+	add_dependencies(CoreFoundation_ppc cf_ppc_mirror foundation_include_ppc_mirror foundation_src_ppc_mirror)
+endif ()
 
 add_darling_executable(plconvert plconvert.c)
 target_link_libraries(plconvert CoreFoundation)

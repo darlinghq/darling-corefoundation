@@ -1,3 +1,4 @@
+#if __BLOCKS__ /* blocks as objects need Blocks */
 //
 //  NSBlock.m
 //  CoreFoundation
@@ -6,7 +7,9 @@
 //
 
 #import "NSBlock.h"
+#if !DARLING_NO_LIBDISPATCH
 #import <dispatch/dispatch.h>
+#endif
 #import <objc/runtime.h>
 
 extern Class objc_initializeClassPair(Class superclass_gen, const char *name, Class cls_gen, Class meta_gen);
@@ -218,3 +221,4 @@ static void NSBlockInitialize()
 @implementation __NSBlockVariable
 
 @end
+#endif /* __BLOCKS__ */

@@ -137,8 +137,8 @@ static const CFRuntimeClass __CFTreeClass = {
 };
 
 CFTypeID CFTreeGetTypeID(void) {
-    static dispatch_once_t initOnce;
-    dispatch_once(&initOnce, ^{ __kCFTreeTypeID = _CFRuntimeRegisterClass(&__CFTreeClass); });
+    static __CFOnceToken initOnce;
+    CF_ONCE_BEGIN(initOnce) __kCFTreeTypeID = _CFRuntimeRegisterClass(&__CFTreeClass); CF_ONCE_END(initOnce);
     return __kCFTreeTypeID;
 }
 

@@ -1,3 +1,4 @@
+#if __BLOCKS__ /* blocks as objects need Blocks */
 //
 //  NSGenericDeallocHandler.m
 //  CoreFoundation
@@ -49,3 +50,4 @@ void _NSSetDeallocHandler(id object, void (^block)(void))
 }
 
 @end
+#endif /* __BLOCKS__ */

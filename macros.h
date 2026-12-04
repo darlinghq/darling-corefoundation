@@ -7,3 +7,12 @@
 #define DEBUG_LOG(fmt, ...)
 #define DEBUG_BREAK() __builtin_trap()
 #define UNLIKELY(x) __builtin_expect((x),0)
+
+
+/* run-once code and autorelease pools for the sources of Foundation too (CFOnce.h) */
+#include "CFOnce.h"
+
+/* the number of nanoseconds in a second (libdispatch's time.h has it, which the ppc slice does not have) */
+#ifndef NSEC_PER_SEC
+#define NSEC_PER_SEC 1000000000ull
+#endif

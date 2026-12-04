@@ -259,8 +259,8 @@ static const CFRuntimeClass __CFLocaleClass = {
 };
 
 CFTypeID CFLocaleGetTypeID(void) {
-    static dispatch_once_t initOnce;
-    dispatch_once(&initOnce, ^{
+    static __CFOnceToken initOnce;
+    CF_ONCE_BEGIN(initOnce)
         __kCFLocaleTypeID = _CFRuntimeRegisterClass(&__CFLocaleClass); // initOnce covered
         for (CFIndex idx = 0; idx < __kCFLocaleKeyTableCount; idx++) {
             // table fixup to workaround compiler/language limitations
@@ -269,7 +269,7 @@ CFTypeID CFLocaleGetTypeID(void) {
                 __CFLocaleKeyTable[idx].context = *((CFStringRef *)__CFLocaleKeyTable[idx].context);
             }
         }
-    });
+    CF_ONCE_END(initOnce);
     return __kCFLocaleTypeID;
 }
 

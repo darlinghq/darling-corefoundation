@@ -5,7 +5,9 @@
 //  Copyright (c) 2014 Apportable. All rights reserved.
 //
 
+#if !DARLING_NO_LIBDISPATCH
 #import <dispatch/dispatch.h>
+#endif
 #import <Foundation/NSCharacterSet.h>
 #import "NSCFType.h"
 #import "CFInternal.h"
@@ -29,66 +31,66 @@ CF_PRIVATE
 + (NSCharacterSet *)URLUserAllowedCharacterSet
 {
     static NSCharacterSet *set;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
+    static __CFOnceToken once;
+    CF_ONCE_BEGIN(once)
         set = [[NSCharacterSet characterSetWithCharactersInString:
             @"!$&'()*+,-.0123456789;=ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz~"] retain];
-    });
+    CF_ONCE_END(once);
     return set;
 }
 
 + (NSCharacterSet *)URLPasswordAllowedCharacterSet
 {
     static NSCharacterSet *set;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
+    static __CFOnceToken once;
+    CF_ONCE_BEGIN(once)
         set = [[NSCharacterSet characterSetWithCharactersInString:
             @"!$&'()*+,-.0123456789;=ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz~"] retain];
-    });
+    CF_ONCE_END(once);
     return set;
 }
 
 + (NSCharacterSet *)URLHostAllowedCharacterSet
 {
     static NSCharacterSet *set;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
+    static __CFOnceToken once;
+    CF_ONCE_BEGIN(once)
         set = [[NSCharacterSet characterSetWithCharactersInString:
             @"!$&'()*+,-.0123456789:;=ABCDEFGHIJKLMNOPQRSTUVWXYZ[]_abcdefghijklmnopqrstuvwxyz~"] retain];
-    });
+    CF_ONCE_END(once);
     return set;
 }
 
 + (NSCharacterSet *)URLPathAllowedCharacterSet
 {
     static NSCharacterSet *set;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
+    static __CFOnceToken once;
+    CF_ONCE_BEGIN(once)
         set = [[NSCharacterSet characterSetWithCharactersInString:
             @"!$&'()*+,-./0123456789:=@ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz~"] retain];
-    });
+    CF_ONCE_END(once);
     return set;
 }
 
 + (NSCharacterSet *)URLQueryAllowedCharacterSet
 {
     static NSCharacterSet *set;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
+    static __CFOnceToken once;
+    CF_ONCE_BEGIN(once)
         set = [[NSCharacterSet characterSetWithCharactersInString:
             @"!$&'()*+,-./0123456789:;=?@ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz~"] retain];
-    });
+    CF_ONCE_END(once);
     return set;
 }
 
 + (NSCharacterSet *)URLFragmentAllowedCharacterSet
 {
     static NSCharacterSet *set;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
+    static __CFOnceToken once;
+    CF_ONCE_BEGIN(once)
         set = [[NSCharacterSet characterSetWithCharactersInString:
             @"!$&'()*+,-./0123456789:;=?@ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz~"] retain];
-    });
+    CF_ONCE_END(once);
     return set;
 }
 

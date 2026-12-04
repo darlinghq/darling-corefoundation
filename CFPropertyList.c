@@ -115,8 +115,8 @@ static CFTypeID stringtype, datatype, numbertype, datetype;
 static CFTypeID booltype, nulltype, dicttype, arraytype, settype;
 
 static void initStatics() {
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
+    static __CFOnceToken once;
+    CF_ONCE_BEGIN(once)
         stringtype = CFStringGetTypeID();
         datatype = CFDataGetTypeID();        
         numbertype = CFNumberGetTypeID();
@@ -126,7 +126,7 @@ static void initStatics() {
         arraytype = CFArrayGetTypeID();
         settype = CFSetGetTypeID();
         nulltype = CFNullGetTypeID();
-    });
+    CF_ONCE_END(once);
 }
 
 CF_PRIVATE CFErrorRef __CFPropertyListCreateError(CFIndex code, CFStringRef debugString, ...) {    

@@ -29,8 +29,12 @@
 #include <CoreFoundation/CFMachPort.h>
 #include <CoreFoundation/CFRunLoop.h>
 #include <CoreFoundation/CFArray.h>
+#if !DARLING_NO_LIBDISPATCH
 #include <dispatch/dispatch.h>
+#endif
+#if !DARLING_NO_LIBDISPATCH
 #include <dispatch/private.h>
+#endif
 #include <mach/mach.h>
 #include <dlfcn.h>
 #include <stdio.h>
@@ -43,15 +47,17 @@
 #import "CFPointerArray.h"
 #endif
 
+#if !DARLING_NO_LIBDISPATCH
 static dispatch_queue_t _CFMachPortQueue() {
     static volatile dispatch_queue_t __CFMachPortQueue = NULL;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
+    static __CFOnceToken onceToken;
+    CF_ONCE_BEGIN(onceToken)
         dispatch_queue_attr_t dqattr = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_BACKGROUND, 0);
         __CFMachPortQueue = dispatch_queue_create("com.apple.CFMachPort", dqattr);
-    });
+    CF_ONCE_END(onceToken);
     return __CFMachPortQueue;
 }
+#endif /* !DARLING_NO_LIBDISPATCH */
 
 
 enum {
@@ -65,8 +71,10 @@ struct __CFMachPort {
     CFRuntimeBase _base;
     int32_t _state;
     mach_port_t _port;                          /* immutable */
+#if !DARLING_NO_LIBDISPATCH
     dispatch_source_t _dsrc;                    /* protected by _lock */
     dispatch_semaphore_t _dsrc_sem;             /* protected by _lock */
+#endif /* !DARLING_NO_LIBDISPATCH */
     CFMachPortInvalidationCallBack _icallout;   /* protected by _lock */
     CFRunLoopSourceRef _source;                 /* immutable, once created */
     CFMachPortCallBack _callout;                /* immutable */
@@ -180,10 +188,12 @@ static void __CFMachPortDeallocate(CFTypeRef cf) {
     if (wasReady) {
         mp->_state = kCFMachPortStateInvalidating;
         OSMemoryBarrier();
+#if !DARLING_NO_LIBDISPATCH
         if (mp->_dsrc) {
             dispatch_source_cancel(mp->_dsrc);
             mp->_dsrc = NULL;
         }
+#endif /* !DARLING_NO_LIBDISPATCH */
         source = mp->_source;
         mp->_source = NULL;
     }    
@@ -192,6 +202,7 @@ static void __CFMachPortDeallocate(CFTypeRef cf) {
     }
     mp->_state = kCFMachPortStateDeallocating;
 
+#if !DARLING_NO_LIBDISPATCH
     // hand ownership of the port and semaphores to the block below
     mach_port_t port = mp->_port;
     dispatch_semaphore_t sem1 = mp->_dsrc_sem;
@@ -219,6 +230,24 @@ static void __CFMachPortDeallocate(CFTypeRef cf) {
                 mach_port_mod_refs(mach_task_self(), port, MACH_PORT_RIGHT_RECEIVE, -1);
             }
         });
+#else
+    // there is no libdispatch: the port rights are released right here
+    mach_port_t port = mp->_port;
+    Boolean doSend2 = __CFMachPortHasSend2(mp), doSend = __CFMachPortHasSend(mp), doReceive = __CFMachPortHasReceive(mp);
+
+    __CFUnlock(&mp->_lock);
+
+    // MUST deallocate the send right FIRST if necessary, then the receive right if necessary (otherwise the port leaks).
+    if (doSend2) {
+        mach_port_mod_refs(mach_task_self(), port, MACH_PORT_RIGHT_SEND, -1);
+    }
+    if (doSend) {
+        mach_port_mod_refs(mach_task_self(), port, MACH_PORT_RIGHT_SEND, -1);
+    }
+    if (doReceive) {
+        mach_port_mod_refs(mach_task_self(), port, MACH_PORT_RIGHT_RECEIVE, -1);
+    }
+#endif /* !DARLING_NO_LIBDISPATCH */
 }
 
 // This lock protects __CFAllMachPorts. Take before any instance-specific lock.
@@ -230,6 +259,7 @@ static CFMutableArrayRef __CFAllMachPorts = NULL;
 static __CFPointerArray *__CFAllMachPorts = nil;
 #endif
 
+#if !DARLING_NO_LIBDISPATCH
 static Boolean __CFMachPortCheck(mach_port_t) __attribute__((noinline));
 static Boolean __CFMachPortCheck(mach_port_t port) {
     mach_port_type_t type = 0;
@@ -255,10 +285,12 @@ static void __CFMachPortChecker(Boolean fromTimer) {
                 __CFLock(&mp->_lock); // take this lock second
                 mp->_state = kCFMachPortStateInvalidating;
                 OSMemoryBarrier();
+#if !DARLING_NO_LIBDISPATCH
                 if (mp->_dsrc) {
                     dispatch_source_cancel(mp->_dsrc);
                     mp->_dsrc = NULL;
                 }
+#endif /* !DARLING_NO_LIBDISPATCH */
                 source = mp->_source;
                 mp->_source = NULL;
                 CFRetain(mp);
@@ -286,6 +318,7 @@ static void __CFMachPortChecker(Boolean fromTimer) {
 #endif
     __CFUnlock(&__CFAllMachPortsLock);
 };
+#endif /* !DARLING_NO_LIBDISPATCH */
 
 
 static CFTypeID __kCFMachPortTypeID = _kCFRuntimeNotATypeID;
@@ -303,10 +336,11 @@ static const CFRuntimeClass __CFMachPortClass = {
 };
 
 CFTypeID CFMachPortGetTypeID(void) {
-    static dispatch_once_t initOnce;
-    dispatch_once(&initOnce, ^{ __kCFMachPortTypeID = _CFRuntimeRegisterClass(&__CFMachPortClass); });
+    static __CFOnceToken initOnce;
+    CF_ONCE_BEGIN(initOnce) __kCFMachPortTypeID = _CFRuntimeRegisterClass(&__CFMachPortClass); CF_ONCE_END(initOnce);
     return __kCFMachPortTypeID;
 }
+
 
 /* Note: any receive or send rights that the port contains coming in will
  * not be cleaned up by CFMachPort; it will increment and decrement
@@ -327,14 +361,14 @@ CFMachPortRef _CFMachPortCreateWithPort2(CFAllocatorRef allocator, mach_port_t p
 
 #if 0
     static dispatch_source_t timerSource = NULL;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
+    static __CFOnceToken onceToken;
+    CF_ONCE_BEGIN(onceToken)
         timerSource = dispatch_source_create(DISPATCH_SOURCE_TYPE_INTERVAL, 60 * 1000 /* milliseconds */, 0, _CFMachPortQueue());
         dispatch_source_set_event_handler(timerSource, ^{
             __CFMachPortChecker(true);
         });
         dispatch_resume(timerSource);
-    });
+    CF_ONCE_END(onceToken);
 #endif
 
     CFMachPortRef mp = NULL;
@@ -367,8 +401,10 @@ CFMachPortRef _CFMachPortCreateWithPort2(CFAllocatorRef allocator, mach_port_t p
             return NULL;
         }
         memory->_port = port;
+#if !DARLING_NO_LIBDISPATCH
         memory->_dsrc = NULL;
         memory->_dsrc_sem = NULL;
+#endif /* !DARLING_NO_LIBDISPATCH */
         memory->_icallout = NULL;
         memory->_source = NULL;
         memory->_context.info = NULL;
@@ -400,6 +436,7 @@ CFMachPortRef _CFMachPortCreateWithPort2(CFAllocatorRef allocator, mach_port_t p
         mp = memory;
         if (shouldFreeInfo) *shouldFreeInfo = false;
 
+#if !DARLING_NO_LIBDISPATCH
         if (type & MACH_PORT_TYPE_SEND_RIGHTS) {
             dispatch_source_t theSource = dispatch_source_create(DISPATCH_SOURCE_TYPE_MACH_SEND, port, DISPATCH_MACH_SEND_DEAD, _CFMachPortQueue());
 	    if (theSource) {
@@ -412,6 +449,7 @@ CFMachPortRef _CFMachPortCreateWithPort2(CFAllocatorRef allocator, mach_port_t p
                 dispatch_resume(theSource);
 	    }
         }
+#endif /* !DARLING_NO_LIBDISPATCH */
     }
     
     if (mp && !CFMachPortIsValid(mp)) { // must do this outside lock to avoid deadlock
@@ -477,10 +515,12 @@ void CFMachPortInvalidate(CFMachPortRef mp) {
             }
         }
 #endif        
+#if !DARLING_NO_LIBDISPATCH
         if (mp->_dsrc) {
             dispatch_source_cancel(mp->_dsrc);
             mp->_dsrc = NULL;
         }
+#endif /* !DARLING_NO_LIBDISPATCH */
         source = mp->_source;
         mp->_source = NULL;
     }

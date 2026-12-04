@@ -452,8 +452,8 @@ static void _CFAllocatorSetInstanceTypeIDAndIsa(struct __CFAllocator *memory) {
 }
 
 CF_PRIVATE void __CFAllocatorInitialize(void) {
-    static dispatch_once_t initOnce;
-    dispatch_once(&initOnce, ^{
+    static __CFOnceToken initOnce;
+    CF_ONCE_BEGIN(initOnce)
         __kCFAllocatorTypeID = _CFRuntimeRegisterClass(&__CFAllocatorClass); // initOnce covered
 
         _CFAllocatorSetInstanceTypeIDAndIsa(&__kCFAllocatorSystemDefault);
@@ -473,7 +473,7 @@ CF_PRIVATE void __CFAllocatorInitialize(void) {
 
         _CFAllocatorSetInstanceTypeIDAndIsa(&__kCFAllocatorNull);
         __kCFAllocatorNull._allocator = kCFAllocatorSystemDefault;
-    });
+    CF_ONCE_END(initOnce);
 }
 
 CFTypeID CFAllocatorGetTypeID(void) {
@@ -860,11 +860,11 @@ static const CFRuntimeClass __CFNullClass = {
 };
 
 CFTypeID CFNullGetTypeID(void) {
-    static dispatch_once_t initOnce;
-    dispatch_once(&initOnce, ^{
+    static __CFOnceToken initOnce;
+    CF_ONCE_BEGIN(initOnce)
         __kCFNullTypeID = _CFRuntimeRegisterClass(&__CFNullClass); // initOnce covered
         _CFRuntimeSetInstanceTypeIDAndIsa(&__kCFNull, __kCFNullTypeID);
-    });
+    CF_ONCE_END(initOnce);
     return __kCFNullTypeID;
 }
 

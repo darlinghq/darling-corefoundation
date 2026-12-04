@@ -6,6 +6,7 @@
 //
 
 #import <Foundation/NSSet.h>
+#include "CFOnce.h"
 
 #import <Foundation/NSArray.h>
 #import "NSObjectInternal.h"
@@ -223,19 +224,19 @@ static CFSetCallBacks sNSCFSetCallBacks = {
 
 + (id)immutablePlaceholder
 {
-    static dispatch_once_t once = 0L;
-    dispatch_once(&once, ^{
+    static __CFOnceToken once = 0L;
+    CF_ONCE_BEGIN(once)
         immutablePlaceholder = [__NSPlaceholderSet allocWithZone:nil];
-    });
+    CF_ONCE_END(once);
     return immutablePlaceholder;
 }
 
 + (id)mutablePlaceholder
 {
-    static dispatch_once_t once = 0L;
-    dispatch_once(&once, ^{
+    static __CFOnceToken once = 0L;
+    CF_ONCE_BEGIN(once)
         mutablePlaceholder = [__NSPlaceholderSet allocWithZone:nil];
-    });
+    CF_ONCE_END(once);
     return mutablePlaceholder;
 }
 
@@ -508,23 +509,30 @@ SINGLETON_RR()
     return [set autorelease];
 }
 
+#if __BLOCKS__
 - (void)enumerateObjectsUsingBlock:(void (^)(id obj, BOOL *stop))block
 {
     [self enumerateObjectsWithOptions:0 usingBlock:block];
 }
+#endif /* __BLOCKS__ */
 
+#if __BLOCKS__
 - (void)enumerateObjectsWithOptions:(NSEnumerationOptions)opts usingBlock:(void (^)(id obj, BOOL *stop))block
 {
     [[self allObjects] enumerateObjectsWithOptions:opts usingBlock:^(id obj, NSUInteger idx, BOOL *stop){
         block(obj, stop);
     }];
 }
+#endif /* __BLOCKS__ */
 
+#if __BLOCKS__
 - (NSSet *)objectsPassingTest:(BOOL (^)(id obj, BOOL *stop))predicate
 {
     return [self objectsWithOptions:0 passingTest:predicate];
 }
+#endif /* __BLOCKS__ */
 
+#if __BLOCKS__
 - (NSSet *)objectsWithOptions:(NSEnumerationOptions)opts passingTest:(BOOL (^)(id obj, BOOL *stop))predicate
 {
     NSMutableSet *result = [NSMutableSet set];
@@ -540,6 +548,7 @@ SINGLETON_RR()
     }
     return result;
 }
+#endif /* __BLOCKS__ */
 
 @end
 

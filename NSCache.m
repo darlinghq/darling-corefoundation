@@ -6,6 +6,7 @@
 //
 
 #import <CoreFoundation/CoreFoundation.h>
+#include "CFOnce.h"
 #import <CoreFoundation/CFNotificationCenter.h>
 #import <Foundation/Foundation.h>
 #import <libkern/OSAtomic.h>
@@ -59,6 +60,8 @@
 @end
 
 
+
+void didReceiveMemoryWarning (CFNotificationCenterRef center, void * observer, CFStringRef name, const void * object, CFDictionaryRef userInfo); // defined below, used by -init
 
 @implementation NSCache
 
@@ -168,7 +171,7 @@ void didReceiveMemoryWarning (CFNotificationCenterRef center, void * observer, C
     
     if(_evictsContent)
     {
-        @autoreleasepool {
+        NS_AUTORELEASEPOOL_BEGIN
             OSSpinLockLock(&_accessLock);
             NSMutableSet *discardable = [_discardableObjects mutableCopy];
             OSSpinLockUnlock(&_accessLock);
@@ -190,7 +193,7 @@ void didReceiveMemoryWarning (CFNotificationCenterRef center, void * observer, C
 
             [keysToRemove release];
             [discardable release];
-        }
+        NS_AUTORELEASEPOOL_END
     }
     
     CFIndex count = 0;

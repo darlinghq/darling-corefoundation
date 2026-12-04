@@ -1214,8 +1214,8 @@ static const CFRuntimeClass __CFStringClass = {
 };
 
 CF_PRIVATE void __CFStringInitialize(void) {
-    static dispatch_once_t initOnce;
-    dispatch_once(&initOnce, ^{ __kCFStringTypeID = _CFRuntimeRegisterClass(&__CFStringClass); });
+    static __CFOnceToken initOnce;
+    CF_ONCE_BEGIN(initOnce) __kCFStringTypeID = _CFRuntimeRegisterClass(&__CFStringClass); CF_ONCE_END(initOnce);
 }
 
 
@@ -3417,8 +3417,8 @@ enum {
 
 static const CFCharacterSetInlineBuffer *__CFStringGetFitzpatrickModifierBaseCharacterSet(void) {
     static CFCharacterSetInlineBuffer buffer;
-    static dispatch_once_t initOnce;
-    dispatch_once(&initOnce, ^{ // based on UTR#51 1.0 (draft 7) for Unicode 8.0
+    static __CFOnceToken initOnce;
+    CF_ONCE_BEGIN(initOnce) // based on UTR#51 1.0 (draft 7) for Unicode 8.0
         /*
          U+261D WHITE UP POINTING INDEX
          U+2639 WHITE FROWNING FACE…U+263A WHITE SMILING FACE
@@ -3480,7 +3480,7 @@ static const CFCharacterSetInlineBuffer *__CFStringGetFitzpatrickModifierBaseCha
         CFCharacterSetAddCharactersInRange(cset, CFRangeMake(0x1F6C0, 1)); // BATH
         CFCharacterSetCompact(cset);
         CFCharacterSetInitInlineBuffer(cset, &buffer);
-    });
+    CF_ONCE_END(initOnce);
 
     return (const CFCharacterSetInlineBuffer *)&buffer;
 }
@@ -5502,6 +5502,7 @@ enum {
 #if DEPLOYMENT_TARGET_MACOSX || DEPLOYMENT_TARGET_EMBEDDED || DEPLOYMENT_TARGET_WINDOWS
 CF_PRIVATE CFStringRef _CFNumberFormatterCreateStringWithUInt64(CFAllocatorRef allocator, CFNumberFormatterRef formatter, uint64_t number);
 
+#if !defined(__ppc__) /* post-10.5 (not in CF-476) and GCC 16.2.0 crashes in the inliner on it: vd-upstream/reviews/ppc-gcc-ice/ */
 /* Only come in here if spec->type is CFFormatLongType or CFFormatDoubleType. Pass in 0 for width or precision if not specified. Returns false if couldn't do the format (with the assumption the caller falls back to unlocalized).
 */
 static Boolean __CFStringFormatLocalizedNumber(CFMutableStringRef output, CFLocaleRef locale, const CFPrintValue *values, const CFFormatSpec *spec, SInt32 width, SInt32 precision, Boolean hasPrecision) {
@@ -5717,6 +5718,7 @@ static Boolean __CFStringFormatLocalizedNumber(CFMutableStringRef output, CFLoca
     }
     return false;
 }
+#endif /* !__ppc__ */
 #endif
 
 CF_INLINE void __CFParseFormatSpec(const UniChar *uformat, const uint8_t *cformat, SInt32 *fmtIdx, SInt32 fmtLen, CFFormatSpec *spec, CFStringRef *configKeyPointer) {
@@ -6360,9 +6362,11 @@ static void __CFStringAppendFormatCore(CFMutableStringRef outputString, CFString
 	case CFFormatLongType:
 	case CFFormatDoubleType:
 #if DEPLOYMENT_TARGET_MACOSX || DEPLOYMENT_TARGET_EMBEDDED || DEPLOYMENT_TARGET_WINDOWS
+#if !defined(__ppc__)
             if (formatOptions && (specs[curSpec].flags & kCFStringFormatLocalizable) && (CFGetTypeID(formatOptions) == CFLocaleGetTypeID())) {    // We have a locale, so we do localized formatting
                 if (__CFStringFormatLocalizedNumber(outputString, (CFLocaleRef)formatOptions, values, &specs[curSpec], width, precision, hasPrecision)) break;
             }
+#endif /* !__ppc__ */
             /* Otherwise fall-thru to the next case! */
 #endif
          case CFFormatPointerType: {

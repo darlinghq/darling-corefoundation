@@ -323,8 +323,14 @@ static void CFURLLoadLaunchServices(void *context)
 
 static void CFURLEnsureLaunchServices(void)
 {
-    static dispatch_once_t once;
+    static __CFOnceToken once;
+#if !DARLING_NO_LIBDISPATCH
     dispatch_once_f(&once, NULL, CFURLLoadLaunchServices);
+#else
+    CF_ONCE_BEGIN(once)
+        CFURLLoadLaunchServices(NULL);
+    CF_ONCE_END(once);
+#endif
 }
 
 // The item's kind ("Folder", "Application", ...) is what LaunchServices names it.
@@ -430,16 +436,16 @@ static CFTypeRef CFURLCreateContentType(CFURLRef url, CFErrorRef *error)
     if (identifier == NULL)
         return NULL;
 
-    static dispatch_once_t once;
+    static __CFOnceToken once;
     static Class typeClass;
-    dispatch_once(&once, ^{
+    CF_ONCE_BEGIN(once)
         typeClass = objc_getClass("UTType");
         if (typeClass == Nil)
         {
             dlopen("/System/Library/Frameworks/UniformTypeIdentifiers.framework/UniformTypeIdentifiers", RTLD_LAZY | RTLD_LOCAL);
             typeClass = objc_getClass("UTType");
         }
-    });
+    CF_ONCE_END(once);
 
     CFTypeRef result = NULL;
     if (typeClass != Nil)
