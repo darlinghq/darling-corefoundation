@@ -23,6 +23,8 @@
 #import "NSFastEnumerationEnumerator.h"
 #import "NSObjectInternal.h"
 
+extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, NSBinarySearchingOptions opts, NSComparator comparator);
+
 @interface __NSPlaceholderOrderedSet : NSMutableOrderedSet
 + (id)mutablePlaceholder;
 + (id)immutablePlaceholder;
@@ -1332,84 +1334,7 @@
 
 - (NSUInteger)indexOfObject:(id)obj inSortedRange:(NSRange)r options:(NSBinarySearchingOptions)opts usingComparator:(NSComparator)comparator
 {
-    NSUInteger minIndex = r.location;
-    NSUInteger midIndex = ceil(r.length / 2.0) + r.location;
-    NSUInteger maxIndex = NSMaxRange(r);
-    id min = [self objectAtIndex:minIndex];
-    id mid = min;
-
-    if (r.length > 2)
-    {
-        mid = [self objectAtIndex:midIndex];
-    }
-
-    NSComparisonResult result = comparator(mid, obj);
-
-    switch (result)
-    {
-        case NSOrderedAscending:
-            if ((opts & NSBinarySearchingInsertionIndex) && midIndex == maxIndex)
-            {
-                return maxIndex + 1;
-            }
-            else if (midIndex == maxIndex)
-            {
-                return NSNotFound;
-            }
-            else
-            {
-                return [self indexOfObject:obj inSortedRange:NSMakeRange(midIndex, maxIndex - minIndex) options:opts usingComparator:comparator];
-            }
-            break;
-        case NSOrderedDescending:
-            if ((opts & NSBinarySearchingInsertionIndex) && midIndex == minIndex)
-            {
-                return minIndex;
-            }
-            else if (midIndex == minIndex)
-            {
-                return NSNotFound;
-            }
-            else
-            {
-                return [self indexOfObject:obj inSortedRange:NSMakeRange(minIndex, midIndex - minIndex) options:opts usingComparator:comparator];
-            }
-        case NSOrderedSame:
-            if (opts & NSBinarySearchingFirstEqual)
-            {
-                for (NSUInteger idx = midIndex; idx > 0; idx--)
-                {
-                    mid = [self objectAtIndex:idx];
-                    result = comparator(mid, obj);
-
-                    if (result != NSOrderedSame)
-                    {
-                        return idx + 1;
-                    }
-                }
-                return NSNotFound; // this is likely an error
-            }
-            else if (opts & NSBinarySearchingLastEqual)
-            {
-                for (NSUInteger idx = midIndex; idx < [self count]; idx++)
-                {
-                    mid = [self objectAtIndex:idx];
-                    result = comparator(mid, obj);
-
-                    if (result != NSOrderedSame)
-                    {
-                        return idx - 1;
-                    }
-                }
-                return NSNotFound; // also likely to be an error
-            }
-            else
-            {
-                return midIndex;
-            }
-            break;
-    }
-    return NSNotFound;
+    return _NSBinarySearch(self, obj, r, opts, comparator);
 }
 
 - (NSArray *)sortedArrayFromRange:(NSRange)range options:(NSSortOptions)opts usingComparator:(NSComparator)cmptr
