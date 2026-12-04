@@ -6,6 +6,7 @@
 //
 
 #import <Foundation/NSArray.h>
+#include "CFOnce.h"
 #import <Foundation/NSData.h>
 #import <Foundation/NSException.h>
 #import <Foundation/NSInvocation.h>
@@ -17,7 +18,9 @@
 
 #import <objc/message.h>
 #import <objc/runtime.h>
+#if !DARLING_NO_LIBDISPATCH
 #import <dispatch/dispatch.h>
+#endif
 
 
 @implementation NSInvocation
@@ -315,6 +318,13 @@ static void bindReferenceCopies(NSMethodSignature *signature, void *frame, void 
         return;
     }
 #endif
+#if defined(__ppc__)
+    if (idx > 0 && __NSPPCFloatInRegister(argInfo->type, argInfo->offset))
+    {
+        *(float *)argumentLocation = (float)*(double *)arg;
+        return;
+    }
+#endif
     memcpy(argumentLocation, arg, argInfo->size);
 }
 
@@ -342,6 +352,12 @@ static void bindReferenceCopies(NSMethodSignature *signature, void *frame, void 
         __NSSysVStoreArgument(_frame, argInfo->offset, argInfo->size, argumentLocation);
     }
     else
+#elif defined(__ppc__)
+    if (idx > 0 && __NSPPCFloatInRegister(argInfo->type, argInfo->offset))
+    {
+        *(double *)arg = (double)*(float *)argumentLocation;
+    }
+    else
 #endif
     memcpy(arg, argumentLocation, argInfo->size);
 
@@ -351,7 +367,7 @@ static void bindReferenceCopies(NSMethodSignature *signature, void *frame, void 
     {
         __NSExtendNarrowInteger(arg, argInfo->type);
     }
-#elif defined(__x86_64__) || defined(__i386__)
+#elif defined(__x86_64__) || defined(__i386__) || defined(__ppc__)
     // Every argument occupies a whole word or more here, and callers widen narrow integers.
     if (idx > 0)
     {
@@ -365,14 +381,15 @@ static void bindReferenceCopies(NSMethodSignature *signature, void *frame, void 
     }
 }
 
+#if __BLOCKS__
 static BOOL isBlock(id object)
 {
     static Class NSBlockClass = Nil;
-    static dispatch_once_t once = 0L;
-    dispatch_once(&once, ^{
+    static __CFOnceToken once = 0L;
+    CF_ONCE_BEGIN(once)
         // __NSGlobalBlock -> NSBlock
         NSBlockClass = class_getSuperclass(class_getSuperclass(object_getClass(^{})));
-    });
+    CF_ONCE_END(once);
 
     for (
         Class class = object_getClass(object);
@@ -388,6 +405,13 @@ static BOOL isBlock(id object)
 
     return NO;
 }
+#else
+// without Blocks there are no blocks to be the target of an invocation
+static BOOL isBlock(id object)
+{
+    return NO;
+}
+#endif
 
 - (void) _invokeUsingIMP: (IMP) imp withFrame: (void *) frame
 {
@@ -414,6 +438,10 @@ static BOOL isBlock(id object)
     {
         __NSSysVReturnFromRegisters(regs, returnType, [_signature methodReturnLength], _retdata);
     }
+#elif defined(__ppc__)
+    // A struct is written through the hidden pointer in the frame; any other result comes from r3, r4 or f1.
+    char rettype = [_signature _stret] ? _C_VOID : stripQualifiersAndComments([_signature methodReturnType])[0];
+    __invoke__(imp, _retdata, frame, [_signature frameLength], rettype, 0);
 #else
     // __invoke__ takes the result of a float, double or long double, or of a struct holding
     // only a float or double, from st(0).
@@ -457,8 +485,12 @@ static BOOL isBlock(id object)
     IMP imp;
     if (isBlock([self target]))
     {
+#if __BLOCKS__
         struct Block_layout *block_layout = (struct Block_layout *) target;
         imp = (IMP)block_layout->invoke;
+#else
+        imp = NULL; // (isBlock() is never true here)
+#endif
     }
     #if !defined(__arm64__)
         else if ([_signature _stret])
@@ -503,7 +535,7 @@ static BOOL isBlock(id object)
     unsigned char *frameCopy = malloc([_signature frameLength]);
     memcpy(frameCopy, _frame, [_signature frameLength]);
 
-    struct objc_super super = {
+    struct objc_super invokeSuper = {
         .receiver = target,
 #ifdef __OBJC2__
         .super_class
@@ -513,7 +545,7 @@ static BOOL isBlock(id object)
             = class_getSuperclass([target class])
     };
     NSMethodType *argType = [_signature _argInfo: 1];
-    *(struct objc_super **) (frameCopy + argType->offset) = &super;
+    *(struct objc_super **) (frameCopy + argType->offset) = &invokeSuper;
 
     #if !defined(__arm64__)
         IMP imp = [_signature _stret] ? &objc_msgSendSuper_stret : &objc_msgSendSuper;

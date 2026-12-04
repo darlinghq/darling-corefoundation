@@ -45,7 +45,14 @@ along with Darling.  If not, see <http://www.gnu.org/licenses/>.
 static void __NSForwardSignatureError() { __builtin_trap(); }
 
 struct objc_sendv_margs {
+#if defined(__ppc__)
+    // the marg_list of objc_msgSendv (NSInvocationInternal.h)
+    double fp[13];
+    uintptr_t linkage[6];
+    uintptr_t a[8];
+#else
     uintptr_t a[4];
+#endif
     uintptr_t stackArgs[];
 };
 
@@ -129,6 +136,20 @@ id ___forwarding___(struct objc_sendv_margs *args, void *returnStorage, void *in
         }
     }
 
+#if defined(__ppc__)
+    // The marg_list holds the registers and is followed by the caller's stack arguments (their address is in the
+    // first word of its linkage area, see CFForwardingPrep-ppc.S): put them together as the offsets of the
+    // signature expect them.
+    NSUInteger frameLength = [signature frameLength];
+    if (frameLength > sizeof(struct objc_sendv_margs))
+    {
+        struct objc_sendv_margs *whole = (struct objc_sendv_margs *)__builtin_alloca(frameLength);
+        memcpy(whole, args, sizeof(struct objc_sendv_margs));
+        memcpy(whole->stackArgs, (const void *)args->linkage[0], frameLength - sizeof(struct objc_sendv_margs));
+        args = whole;
+    }
+#endif
+
     NSUInteger signatureArgumentCount = [signature numberOfArguments];
     if (signatureVerification != signatureArgumentCount)
     {
@@ -151,6 +172,15 @@ id ___forwarding___(struct objc_sendv_margs *args, void *returnStorage, void *in
         else
         {
             arg = ((unsigned char *) args->a) + argInfo->offset;
+        }
+#elif defined(__ppc__)
+        // the offsets are those of the whole frame, which starts at the floating point registers
+        void *arg = ((const unsigned char *) args) + argInfo->offset;
+        float floatArg;
+        if (__NSPPCFloatInRegister(argInfo->type, argInfo->offset))
+        {
+            floatArg = (float)*(double *)arg;
+            arg = &floatArg;
         }
 #else
         void *arg = ((const unsigned char *) args->a) + argInfo->offset;
@@ -207,12 +237,35 @@ id ___forwarding___(struct objc_sendv_margs *args, void *returnStorage, void *in
             case _C_LNG_DBL: *(uint32_t *)(storage + 32) = 3; break;
         }
     }
+#elif defined(__ppc__)
+    if ([signature _stret])
+    {
+        [inv getReturnValue:indirectResult];
+    }
+    else
+    {
+        // r3:r4 and then f1 as a double (16 bytes), as __CF_forwarding_prep_0 loads them
+        unsigned char *storage = returnStorage;
+        unsigned char value[16] = { 0 };
+        [inv getReturnValue:value];
+        NSUInteger length = MIN([signature methodReturnLength], sizeof(value));
+        memset(storage, 0, 16);
+        if (returnType[0] == _C_FLT)
+            *(double *)(storage + 8) = *(float *)value;
+        else if (returnType[0] == _C_DBL)
+            memcpy(storage + 8, value, 8);
+        else if (length < 4)
+            memcpy(storage + 4 - length, value, length); // the low end of r3
+        else
+            memcpy(storage, value, length);
+    }
 #else
     [inv getReturnValue:returnStorage];
 #endif
     return nil;
 }
 
+#if __BLOCKS__
 void __block_forwarding__(void* frame) {
     id block = *(id*)frame;
     Class class = object_getClass(block);
@@ -235,4 +288,4 @@ void __block_forwarding__(void* frame) {
         }
     }
 };
-
+#endif /* __BLOCKS__ */

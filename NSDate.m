@@ -7,6 +7,7 @@
 
 
 #import <Foundation/NSDate.h>
+#include "CFOnce.h"
 #import "NSObjectInternal.h"
 
 NSString *const NSSystemClockDidChangeNotification = @"NSSystemClockDidChangeNotification";
@@ -184,7 +185,7 @@ CF_PRIVATE
 {
     static CFLocaleRef loc = NULL;
     static CFDateFormatterRef formatter = NULL;
-    static dispatch_once_t once = 0L;
+    static __CFOnceToken once = 0L;
     CFDateFormatterRef effectiveFormatter = NULL;
     CFLocaleRef effectiveLocale = NULL;
 
@@ -202,13 +203,13 @@ CF_PRIVATE
     {
         // Cache the primary locale based formatter
         loc = (CFLocaleRef)CFRetain(effectiveLocale);
-        dispatch_once(&once, ^{
+        CF_ONCE_BEGIN(once)
             formatter = CFDateFormatterCreate(kCFAllocatorDefault, loc, kCFDateFormatterFullStyle, kCFDateFormatterFullStyle);
             CFTimeZoneRef tz = CFTimeZoneCreateWithTimeIntervalFromGMT(kCFAllocatorDefault, 0.0); // All date descriptions seem to be based off of GMT
             CFDateFormatterSetProperty(formatter, kCFDateFormatterTimeZone, tz);
             CFRelease(tz);
             CFDateFormatterSetFormat(formatter, CFSTR("yyyy-MM-dd HH:mm:ss '+0000'"));
-        });
+        CF_ONCE_END(once);
     }
 
     if (loc == effectiveLocale)
@@ -272,22 +273,20 @@ CF_PRIVATE
 + (NSDate *)distantFuture
 {
     static NSDate *distantFuture = nil;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken,
-    ^{
+    static __CFOnceToken onceToken;
+    CF_ONCE_BEGIN(onceToken)
         distantFuture = [[self alloc] initWithTimeIntervalSinceReferenceDate:NSTimeIntervalDistantFuture];
-    });
+    CF_ONCE_END(onceToken);
     return distantFuture;
 }
 
 + (NSDate *)distantPast
 {
     static NSDate *distantPast = nil;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, 
-    ^{
+    static __CFOnceToken onceToken;
+    CF_ONCE_BEGIN(onceToken)
         distantPast = [[self alloc] initWithTimeIntervalSinceReferenceDate:NSTimeIntervalDistantPast];
-    });
+    CF_ONCE_END(onceToken);
     return distantPast;
 }
 
@@ -361,11 +360,11 @@ CF_PRIVATE
 
 + (id)immutablePlaceholder
 {
-    static dispatch_once_t once = 0L;
+    static __CFOnceToken once = 0L;
     static __NSPlaceholderDate *immutablePlaceholder = nil;
-    dispatch_once(&once, ^{
+    CF_ONCE_BEGIN(once)
         immutablePlaceholder = [__NSPlaceholderDate alloc];
-    });
+    CF_ONCE_END(once);
     return immutablePlaceholder;
 }
 

@@ -6,6 +6,7 @@
 //
 
 #import <Foundation/NSRunLoop.h>
+#include "CFOnce.h"
 #import <Foundation/NSError.h>
 #import "NSStreamInternal.h"
 #import "NSObjectInternal.h"
@@ -89,10 +90,10 @@
 + (id)allocWithZone:(NSZone *)zone
 {
     static __NSCFOutputStream *placeholder = nil;
-    static dispatch_once_t once = 0L;
-    dispatch_once(&once, ^{
+    static __CFOnceToken once = 0L;
+    CF_ONCE_BEGIN(once)
         placeholder = (__NSCFOutputStream *)[super allocWithZone:zone];
-    });
+    CF_ONCE_END(once);
     return (id)placeholder;
 }
 

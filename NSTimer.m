@@ -6,6 +6,7 @@
 //
 
 #import <Foundation/NSTimer.h>
+#include "CFOnce.h"
 
 #import <Foundation/NSInvocation.h>
 #import <Foundation/NSMethodSignature.h>
@@ -25,7 +26,9 @@ CF_PRIVATE
     id target;
     SEL selector;
     id userInfo;
+#if __BLOCKS__
     void (^block)(NSTimer*);
+#endif
 }
 @end
 
@@ -45,6 +48,7 @@ CF_PRIVATE
     return self;
 }
 
+#if __BLOCKS__
 - (id)initWithBlock:(void (^)(NSTimer*)) aBlock
 {
     self = [super init];
@@ -56,10 +60,13 @@ CF_PRIVATE
 
     return self;
 }
+#endif /* __BLOCKS__ */
 
 - (void)dealloc
 {
+#if __BLOCKS__
     Block_release(block);
+#endif
     [target release];
     [userInfo release];
     [super dealloc];
@@ -76,10 +83,10 @@ CF_PRIVATE
 + (id)allocWithZone:(NSZone *)zone
 {
     static __NSCFTimer *sharedTimer = nil;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
+    static __CFOnceToken onceToken;
+    CF_ONCE_BEGIN(onceToken)
         sharedTimer = [super allocWithZone:zone];
-    });
+    CF_ONCE_END(onceToken);
     return sharedTimer;
 }
 
@@ -95,21 +102,22 @@ CF_PRIVATE
 
 static void __NSFireTimer(__NSCFTimer *timer, _NSTimerInfo *info)
 {
-    @autoreleasepool
-    {
+    NS_AUTORELEASEPOOL_BEGIN
         [timer retain];
+#if __BLOCKS__
         if (info->block)
         {
             info->block(timer);
         }
         else
+#endif
         {
             [info->target retain];
             [timer fire];
             [info->target release];
         }
         [timer release];
-    }
+    NS_AUTORELEASEPOOL_END
 }
 
 - (id)initWithFireDate:(NSDate *)fireDate interval:(NSTimeInterval)ti target:(id)target selector:(SEL)selector userInfo:(id)userInfo repeats:(BOOL)repeats
@@ -137,6 +145,7 @@ static void __NSFireTimer(__NSCFTimer *timer, _NSTimerInfo *info)
     return timer;
 }
 
+#if __BLOCKS__
 - (instancetype)initWithFireDate:(NSDate *)fireDate 
                         interval:(NSTimeInterval)ti 
                          repeats:(BOOL)repeats 
@@ -164,6 +173,7 @@ static void __NSFireTimer(__NSCFTimer *timer, _NSTimerInfo *info)
     [timerInfo release];
     return timer;
 }
+#endif /* __BLOCKS__ */
 
 - (void)fire
 {

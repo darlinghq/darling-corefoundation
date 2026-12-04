@@ -6,6 +6,7 @@
 //
 
 #import <Foundation/NSOrderedSet.h>
+#include "CFOnce.h"
 
 #import <Foundation/NSArray.h>
 #import <Foundation/NSEnumerator.h>
@@ -23,7 +24,9 @@
 #import "NSFastEnumerationEnumerator.h"
 #import "NSObjectInternal.h"
 
+#if __BLOCKS__
 CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, NSBinarySearchingOptions opts, NSComparator comparator);
+#endif /* __BLOCKS__ */
 
 @interface __NSPlaceholderOrderedSet : NSMutableOrderedSet
 + (id)mutablePlaceholder;
@@ -599,6 +602,7 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
     return [[NSOrderedSet alloc] initWithOrderedSet:self range:range copyItems:NO];
 }
 
+#if __BLOCKS__
 - (id)objectsPassingTest:(BOOL (^)(id obj, NSUInteger idx, BOOL *stop))test
 {
     if (test == nil)
@@ -612,7 +616,9 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
 
     return [NSOrderedSet orderedSetWithArray:objects];
 }
+#endif /* __BLOCKS__ */
 
+#if __BLOCKS__
 - (id)objectsWithOptions:(NSEnumerationOptions)options passingTest:(BOOL (^)(id obj, NSUInteger idx, BOOL *stop))test
 {
     if (test == nil)
@@ -626,7 +632,9 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
 
     return [NSOrderedSet orderedSetWithArray:objects];
 }
+#endif /* __BLOCKS__ */
 
+#if __BLOCKS__
 - (id)objectsAtIndexes:(NSIndexSet *)indexes options:(NSEnumerationOptions)options passingTest:(BOOL (^)(id obj, NSUInteger idx, BOOL *stop))test
 {
     if (test == nil)
@@ -646,7 +654,9 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
 
     return [NSOrderedSet orderedSetWithArray:objects];
 }
+#endif /* __BLOCKS__ */
 
+#if __BLOCKS__
 - (id)objectPassingTest:(BOOL (^)(id obj, NSUInteger idx, BOOL *stop))test
 {
     if (test == nil)
@@ -657,7 +667,9 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
 
     return [self objectWithOptions:0 passingTest:test];
 }
+#endif /* __BLOCKS__ */
 
+#if __BLOCKS__
 - (id)objectWithOptions:(NSEnumerationOptions)options passingTest:(BOOL (^)(id obj, NSUInteger idx, BOOL *stop))test
 {
     if (test == nil)
@@ -675,7 +687,9 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
 
     return [self objectAtIndex:idx];
 }
+#endif /* __BLOCKS__ */
 
+#if __BLOCKS__
 - (id)objectAtIndexes:(NSIndexSet *)indexes options:(NSEnumerationOptions)options passingTest:(BOOL (^)(id obj, NSUInteger idx, BOOL *stop))test
 {
     if (test == nil)
@@ -699,6 +713,7 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
 
     return [self objectAtIndex:idx];
 }
+#endif /* __BLOCKS__ */
 
 - (BOOL)isEqual:(id)other
 {
@@ -917,11 +932,27 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
         return nil;
     }
 
+#if __BLOCKS__
     __block id *currentObjectPtr = objects;
     [indexes enumerateRangesUsingBlock:^(NSRange range, BOOL *stop) {
         [self getObjects:currentObjectPtr range:range];
         currentObjectPtr += range.length;
     }];
+#else
+    id *currentObjectPtr = objects;
+    for (NSUInteger first = [indexes firstIndex]; first != NSNotFound; )
+    {
+        NSUInteger last = first, next;
+        while ((next = [indexes indexGreaterThanIndex:last]) == last + 1)
+        {
+            last = next;
+        }
+        NSRange range = NSMakeRange(first, last - first + 1);
+        [self getObjects:currentObjectPtr range:range];
+        currentObjectPtr += range.length;
+        first = next;
+    }
+#endif
 
     NSArray *array = [NSArray arrayWithObjects:objects count:count];
 
@@ -1060,11 +1091,14 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
     return [[[__NSOrderedSetSetProxy alloc] initWithOrderedSet:self] autorelease];
 }
 
+#if __BLOCKS__
 - (void)enumerateObjectsUsingBlock:(void (^)(id obj, NSUInteger idx, BOOL *stop))block
 {
     [self enumerateObjectsWithOptions:0 usingBlock:block];
 }
+#endif /* __BLOCKS__ */
 
+#if __BLOCKS__
 - (void)enumerateObjectsWithOptions:(NSEnumerationOptions)opts usingBlock:(void (^)(id obj, NSUInteger idx, BOOL *stop))block
 {
     NSUInteger len = [self count];
@@ -1122,7 +1156,9 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
         }
     }
 }
+#endif /* __BLOCKS__ */
 
+#if __BLOCKS__
 - (void)enumerateObjectsAtIndexes:(NSIndexSet *)s options:(NSEnumerationOptions)opts usingBlock:(void (^)(id obj, NSUInteger idx, BOOL *stop))block
 {
     if (block == nil)
@@ -1135,12 +1171,16 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
         block([self objectAtIndex:idx], idx, stop);
     }];
 }
+#endif /* __BLOCKS__ */
 
+#if __BLOCKS__
 - (NSUInteger)indexOfObjectPassingTest:(BOOL (^)(id obj, NSUInteger idx, BOOL *stop))predicate
 {
     return [self indexOfObjectWithOptions:0 passingTest:predicate];
 }
+#endif /* __BLOCKS__ */
 
+#if __BLOCKS__
 - (NSUInteger)indexOfObjectWithOptions:(NSEnumerationOptions)opts passingTest:(BOOL (^)(id obj, NSUInteger idx, BOOL *stop))predicate
 {
     NSUInteger len = [self count];
@@ -1216,7 +1256,9 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
     }
     return found;
 }
+#endif /* __BLOCKS__ */
 
+#if __BLOCKS__
 - (NSUInteger)indexOfObjectAtIndexes:(NSIndexSet *)s options:(NSEnumerationOptions)opts passingTest:(BOOL (^)(id obj, NSUInteger idx, BOOL *stop))predicate
 {
     __block NSUInteger found = NSNotFound;
@@ -1228,7 +1270,9 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
     }];
     return found;
 }
+#endif /* __BLOCKS__ */
 
+#if __BLOCKS__
 - (NSIndexSet *)indexesOfObjectsPassingTest:(BOOL (^)(id obj, NSUInteger idx, BOOL *stop))predicate
 {
     NSObject *indexSet = [[objc_getClass("NSMutableIndexSet") alloc] init];
@@ -1247,7 +1291,9 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
     }
     return (NSIndexSet *)[indexSet autorelease];
 }
+#endif /* __BLOCKS__ */
 
+#if __BLOCKS__
 - (NSIndexSet *)indexesOfObjectsWithOptions:(NSEnumerationOptions)opts passingTest:(BOOL (^)(id obj, NSUInteger idx, BOOL *stop))predicate
 {
     NSObject *indices = [[objc_getClass("NSMutableIndexSet") alloc] init];
@@ -1319,7 +1365,9 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
     }
     return (NSIndexSet *)[indices autorelease];
 }
+#endif /* __BLOCKS__ */
 
+#if __BLOCKS__
 - (NSIndexSet *)indexesOfObjectsAtIndexes:(NSIndexSet *)s options:(NSEnumerationOptions)opts passingTest:(BOOL (^)(id obj, NSUInteger idx, BOOL *stop))predicate
 {
     NSObject *indices = [[objc_getClass("NSMutableIndexSet") alloc] init];
@@ -1331,12 +1379,16 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
     }];
     return (NSIndexSet *)[indices autorelease];
 }
+#endif /* __BLOCKS__ */
 
+#if __BLOCKS__
 - (NSUInteger)indexOfObject:(id)obj inSortedRange:(NSRange)r options:(NSBinarySearchingOptions)opts usingComparator:(NSComparator)comparator
 {
     return _NSBinarySearch(self, obj, r, opts, comparator);
 }
+#endif /* __BLOCKS__ */
 
+#if __BLOCKS__
 - (NSArray *)sortedArrayFromRange:(NSRange)range options:(NSSortOptions)opts usingComparator:(NSComparator)cmptr
 {
     if (cmptr == nil)
@@ -1402,16 +1454,21 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
 
     return [arr autorelease];
 }
+#endif /* __BLOCKS__ */
 
+#if __BLOCKS__
 - (NSArray *)sortedArrayUsingComparator:(NSComparator)comparator
 {
     return [self sortedArrayWithOptions:NSSortStable usingComparator:comparator];
 }
+#endif /* __BLOCKS__ */
 
+#if __BLOCKS__
 - (NSArray *)sortedArrayWithOptions:(NSSortOptions)opts usingComparator:(NSComparator)comparator
 {
     return [self sortedArrayFromRange:NSMakeRange(0, [self count]) options:opts usingComparator:comparator];
 }
+#endif /* __BLOCKS__ */
 
 - (NSString *)description
 {
@@ -1789,9 +1846,22 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
 
     [self _mutate];
 
+#if __BLOCKS__
     [indexes enumerateRangesWithOptions:NSEnumerationReverse usingBlock:^(NSRange range, BOOL *stop) {
         [self removeObjectsInRange:range];
     }];
+#else
+    for (NSUInteger last = [indexes lastIndex]; last != NSNotFound; )
+    {
+        NSUInteger first = last, previous;
+        while (first > 0 && (previous = [indexes indexLessThanIndex:first]) == first - 1)
+        {
+            first = previous;
+        }
+        [self removeObjectsInRange:NSMakeRange(first, last - first + 1)];
+        last = first > 0 ? [indexes indexLessThanIndex:first] : NSNotFound;
+    }
+#endif
 }
 
 - (void)removeAllObjects
@@ -2121,6 +2191,7 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
     [self removeObjectAtIndex:count - 1];
 }
 
+#if __BLOCKS__
 - (void)removeObjectsPassingTest:(BOOL (^)(id obj, NSUInteger idx, BOOL *stop))test
 {
     if (test == nil)
@@ -2131,7 +2202,9 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
 
     [self removeObjectsWithOptions:0 passingTest:test];
 }
+#endif /* __BLOCKS__ */
 
+#if __BLOCKS__
 - (void)removeObjectsWithOptions:(NSEnumerationOptions)options passingTest:(BOOL (^)(id obj, NSUInteger idx, BOOL *stop))test
 {
     if (test == nil)
@@ -2161,7 +2234,9 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
     [self removeObjectsAtIndexes:indexesToRemove];
     [indexesToRemove release];
 }
+#endif /* __BLOCKS__ */
 
+#if __BLOCKS__
 - (void)removeObjectsAtIndexes:(NSIndexSet *)indexes options:(NSEnumerationOptions)options passingTest:(BOOL (^)(id obj, NSUInteger idx, BOOL *stop))test
 {
     if (indexes == nil)
@@ -2194,6 +2269,7 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
     [self removeObjectsAtIndexes:indexesToRemove];
     [indexesToRemove release];
 }
+#endif /* __BLOCKS__ */
 
 - (void)intersectOrderedSet:(NSOrderedSet *)orderedSet
 {
@@ -2296,6 +2372,7 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
 
 #if NS_BLOCKS_AVAILABLE
 
+#if __BLOCKS__
 - (void)sortUsingComparator:(NSComparator)comparator
 {
     if (comparator == nil)
@@ -2307,7 +2384,9 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
     NSRange range = NSMakeRange(0, [self count]);
     [self sortRange:range options:0 usingComparator:comparator];
 }
+#endif /* __BLOCKS__ */
 
+#if __BLOCKS__
 - (void)sortWithOptions:(NSSortOptions)options usingComparator:(NSComparator)comparator
 {
     if (comparator == nil)
@@ -2319,7 +2398,9 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
     NSRange range = NSMakeRange(0, [self count]);
     [self sortRange:range options:options usingComparator:comparator];
 }
+#endif /* __BLOCKS__ */
 
+#if __BLOCKS__
 - (void)sortRange:(NSRange)range options:(NSSortOptions)options usingComparator:(NSComparator)comparator
 {
     if (comparator == nil)
@@ -2376,6 +2457,7 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
     free(indexes);
     free(objects);
 }
+#endif /* __BLOCKS__ */
 
 #endif // NS_BLOCK_AVAILABLE
 
@@ -2571,6 +2653,7 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
 
     [self _mutate];
 
+#if __BLOCKS__
     [indexes enumerateRangesWithOptions:NSEnumerationReverse usingBlock:^(NSRange range, BOOL *stop) {
         [self removeObjectsInRange:range];
     }];
@@ -2580,6 +2663,32 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
         [self insertObjects:currentObjectPtr count:range.length atIndex:range.location];
         currentObjectPtr += range.length;
     }];
+#else
+    for (NSUInteger last = [indexes lastIndex]; last != NSNotFound; )
+    {
+        NSUInteger first = last, previous;
+        while (first > 0 && (previous = [indexes indexLessThanIndex:first]) == first - 1)
+        {
+            first = previous;
+        }
+        [self removeObjectsInRange:NSMakeRange(first, last - first + 1)];
+        last = first > 0 ? [indexes indexLessThanIndex:first] : NSNotFound;
+    }
+
+    id *currentObjectPtr = objects;
+    for (NSUInteger first = [indexes firstIndex]; first != NSNotFound; )
+    {
+        NSUInteger last = first, next;
+        while ((next = [indexes indexGreaterThanIndex:last]) == last + 1)
+        {
+            last = next;
+        }
+        NSRange range = NSMakeRange(first, last - first + 1);
+        [self insertObjects:currentObjectPtr count:range.length atIndex:range.location];
+        currentObjectPtr += range.length;
+        first = next;
+    }
+#endif
 
     for (NSUInteger idx = 0; idx < indexCount; idx++)
     {
@@ -2797,12 +2906,28 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
 
     [self _mutate];
 
+#if __BLOCKS__
     __block id *currentObjectPtr = objects;
     [indexes enumerateRangesUsingBlock:^(NSRange range, BOOL *stop) {
         [self insertObjects:currentObjectPtr count:range.length atIndex:range.location];
         currentObjectPtr += range.length;
     }];
     
+#else
+    id *currentObjectPtr = objects;
+    for (NSUInteger first = [indexes firstIndex]; first != NSNotFound; )
+    {
+        NSUInteger last = first, next;
+        while ((next = [indexes indexGreaterThanIndex:last]) == last + 1)
+        {
+            last = next;
+        }
+        NSRange range = NSMakeRange(first, last - first + 1);
+        [self insertObjects:currentObjectPtr count:range.length atIndex:range.location];
+        currentObjectPtr += range.length;
+        first = next;
+    }
+#endif
     free(objects);
 }
 
@@ -3010,19 +3135,19 @@ static __NSPlaceholderOrderedSet *mutablePlaceholder = nil;
 
 + (id)immutablePlaceholder
 {
-    static dispatch_once_t once = 0L;
-    dispatch_once(&once, ^{
+    static __CFOnceToken once = 0L;
+    CF_ONCE_BEGIN(once)
         immutablePlaceholder = [__NSPlaceholderOrderedSet allocWithZone:nil];
-    });
+    CF_ONCE_END(once);
     return immutablePlaceholder;
 }
 
 + (id)mutablePlaceholder
 {
-    static dispatch_once_t once = 0L;
-    dispatch_once(&once, ^{
+    static __CFOnceToken once = 0L;
+    CF_ONCE_BEGIN(once)
         mutablePlaceholder = [__NSPlaceholderOrderedSet allocWithZone:nil];
-    });
+    CF_ONCE_END(once);
     return mutablePlaceholder;
 }
 
@@ -3088,10 +3213,10 @@ static __NSPlaceholderOrderedSet *mutablePlaceholder = nil;
         if (count == 0)
         {
             static __NSOrderedSetI *__NSOrderedSetI0 = nil;
-            static dispatch_once_t once = 0L;
-            dispatch_once(&once, ^{
+            static __CFOnceToken once = 0L;
+            CF_ONCE_BEGIN(once)
                 __NSOrderedSetI0 = [__NSOrderedSetI __new:NULL :0 :NO];
-            });
+            CF_ONCE_END(once);
             return (__NSPlaceholderOrderedSet *)[__NSOrderedSetI0 retain];
         }
         else
@@ -3255,6 +3380,7 @@ SINGLETON_RR()
     return [self retain];
 }
 
+#if __BLOCKS__
 - (void)enumerateObjectsWithOptions:(NSEnumerationOptions)options usingBlock:(void (^)(id obj, NSUInteger idx, BOOL *stop))block
 {
     if (block == nil)
@@ -3325,6 +3451,7 @@ SINGLETON_RR()
         }
     }
 }
+#endif /* __BLOCKS__ */
 
 - (NSUInteger)countByEnumeratingWithState:(NSFastEnumerationState *)state objects:(id *)objects count:(NSUInteger)count
 {
@@ -3659,6 +3786,7 @@ static CFBasicHashCallbacks __NSOrderedSetMCallbacks = {
     [_array _mutate];
 }
 
+#if __BLOCKS__
 - (void)enumerateObjectsWithOptions:(NSEnumerationOptions)options usingBlock:(void (^)(id obj, NSUInteger idx, BOOL *stop))block
 {
     if (block == nil)
@@ -3669,6 +3797,7 @@ static CFBasicHashCallbacks __NSOrderedSetMCallbacks = {
 
     [_array enumerateObjectsWithOptions:options usingBlock:block];
 }
+#endif /* __BLOCKS__ */
 
 - (NSUInteger)countByEnumeratingWithState:(NSFastEnumerationState *)state objects:(id *)objects count:(NSUInteger)count
 {

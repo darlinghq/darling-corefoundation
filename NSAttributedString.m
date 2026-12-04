@@ -63,7 +63,7 @@ static BOOL _rangeCheckIndex(__NSCFAttributedString *self, NSUInteger index)
 
 - (void)addAttribute:(NSString *)name value:(id)value range:(NSRange)range
 {
-    NSDictionary *d = @{ name : value };
+    NSDictionary *d = [NSDictionary dictionaryWithObject:value forKey:name];
     [self addAttributes:d range:range];
 }
 

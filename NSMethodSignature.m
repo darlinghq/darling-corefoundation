@@ -653,6 +653,11 @@ char __NSI386X87ResultType(const char *type)
     unsigned usedGPRegisters = 0;
     unsigned usedSSERegisters = 0;
     _frameLength = 0xe0;
+#elif defined(__ppc__)
+    // The frame is the marg_list of objc_msgSendv (see NSInvocationInternal.h): the register arguments
+    // are in the frame in the order of the parameter area, floating point ones in f1-f13 first.
+    unsigned usedFPRegisters = 0;
+    _frameLength = PPC_PARAMETER_AREA;
 #endif
 
     while (nextType[0])
@@ -745,6 +750,10 @@ char __NSI386X87ResultType(const char *type)
                         _stret = YES;
                         ++usedGPRegisters;
                     }
+#elif defined(__ppc__)
+                    // Darwin/ppc returns every struct through a hidden pointer, passed in r3 ahead of self.
+                    _frameLength += sizeof(void *);
+                    _stret = YES;
 #else
                     // On i386 small aggregates come back in eax:edx or st(0); others are written
                     // through a hidden pointer that is passed on the stack, ahead of self.
@@ -773,6 +782,22 @@ char __NSI386X87ResultType(const char *type)
                 SysVClassification classification = sysvClassify(currentType, ms->size);
                 _types[_count].offset = sysvPlaceArgument(&classification, ms->size, ms->alignment,
                                                           &usedGPRegisters, &usedSSERegisters, &_frameLength);
+            }
+#elif defined(__ppc__)
+            {
+                // Every argument takes whole words of the parameter area, whichever register carries it; a
+                // float or a double that goes in an FPR (f1-f13) has its value in the register save area.
+                char argType = *stripQualifiersAndComments(currentType);
+                NSUInteger words = ALIGN_TO(ms->size, 4);
+                if ((argType == _C_FLT || argType == _C_DBL) && usedFPRegisters < PPC_FP_REGISTERS)
+                {
+                    _types[_count].offset = usedFPRegisters++ * 8;
+                }
+                else
+                {
+                    _types[_count].offset = _frameLength;
+                }
+                _frameLength += words;
             }
 #else
             // The compiler places a long double argument on a 16-byte boundary of the argument

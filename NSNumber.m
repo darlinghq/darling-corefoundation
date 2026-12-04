@@ -90,11 +90,11 @@ static CFComparisonResult __NSCFNumberCompareWithNumberOrBoolean(CFNumberRef num
     {
         case kCFNumberSInt8Type:
         case kCFNumberCharType:
-            *(char *)value = [self charValue];
+            *(char *)value = [(NSNumber *)self charValue];
             return YES;
         case kCFNumberSInt16Type:
         case kCFNumberShortType:
-            *(short *)value = [self shortValue];
+            *(short *)value = [(NSNumber *)self shortValue];
             return YES;
         case kCFNumberSInt32Type:
         case kCFNumberIntType:
@@ -103,7 +103,7 @@ static CFComparisonResult __NSCFNumberCompareWithNumberOrBoolean(CFNumberRef num
         case kCFNumberCFIndexType:
         case kCFNumberNSIntegerType:
 #endif
-            *(int *)value = [self intValue];
+            *(int *)value = [(NSNumber *)self intValue];
             return YES;
         case kCFNumberSInt64Type:
         case kCFNumberLongLongType:
@@ -112,21 +112,21 @@ static CFComparisonResult __NSCFNumberCompareWithNumberOrBoolean(CFNumberRef num
         case kCFNumberCFIndexType:
         case kCFNumberNSIntegerType:
 #endif
-            *(long long *)value = [self longLongValue];
+            *(long long *)value = [(NSNumber *)self longLongValue];
             return YES;
         case kCFNumberFloat32Type:
         case kCFNumberFloatType:
 #if !__LP64__
         case kCFNumberCGFloatType:
 #endif
-            *(float *)value = [self floatValue];
+            *(float *)value = [(NSNumber *)self floatValue];
             return YES;
         case kCFNumberDoubleType:
         case kCFNumberFloat64Type:
 #if __LP64__
         case kCFNumberCGFloatType:
 #endif
-            *(double *)value = [self doubleValue];
+            *(double *)value = [(NSNumber *)self doubleValue];
             return YES;
         default:
             return NO;
@@ -452,11 +452,11 @@ static CFComparisonResult __NSCFNumberCompareWithNumberOrBoolean(CFNumberRef num
     switch (type) {
         case kCFNumberSInt8Type:
         case kCFNumberCharType:
-            *(char *)val = [self charValue];
+            *(char *)val = [(NSNumber *)self charValue];
             return YES;
         case kCFNumberSInt16Type:
         case kCFNumberShortType:
-            *(short *)val = [self shortValue];
+            *(short *)val = [(NSNumber *)self shortValue];
             return YES;
         case kCFNumberSInt32Type:
         case kCFNumberIntType:
@@ -465,7 +465,7 @@ static CFComparisonResult __NSCFNumberCompareWithNumberOrBoolean(CFNumberRef num
         case kCFNumberCFIndexType:
         case kCFNumberNSIntegerType:
 #endif
-            *(int *)val = [self intValue];
+            *(int *)val = [(NSNumber *)self intValue];
             return YES;
         case kCFNumberSInt64Type:
         case kCFNumberLongLongType:
@@ -473,14 +473,14 @@ static CFComparisonResult __NSCFNumberCompareWithNumberOrBoolean(CFNumberRef num
         case kCFNumberCFIndexType:
         case kCFNumberNSIntegerType:
 #endif
-            *(long long *)val = [self longLongValue];
+            *(long long *)val = [(NSNumber *)self longLongValue];
             return YES;
         case kCFNumberFloat32Type:
         case kCFNumberFloat64Type:
         case kCFNumberFloatType:
         case kCFNumberCGFloatType:
         case kCFNumberDoubleType:
-            *(double *)val = [self doubleValue];
+            *(double *)val = [(NSNumber *)self doubleValue];
             return YES;
         default:
             return NO;

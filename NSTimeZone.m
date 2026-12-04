@@ -119,10 +119,10 @@ NSNotificationName const NSSystemTimeZoneDidChangeNotification = @"kCFTimeZoneSy
     // unlike +systemTimeZone, does not follow later changes. It must not read
     // TZ directly: the variable is normally unset.
     static NSTimeZone *localTZ = nil;
-    static dispatch_once_t once = 0L;
-    dispatch_once(&once, ^{
+    static __CFOnceToken once = 0L;
+    CF_ONCE_BEGIN(once)
         localTZ = (NSTimeZone *)CFTimeZoneCopySystem();
-    });
+    CF_ONCE_END(once);
     return localTZ;
 }
 
@@ -231,20 +231,20 @@ static NSCache *tzCache = nil;
 
 + (id)immutablePlaceholder
 {
-    static dispatch_once_t once = 0L;
+    static __CFOnceToken once = 0L;
     static __NSPlaceholderTimeZone *placeholder = nil;
-    dispatch_once(&once, ^{
+    CF_ONCE_BEGIN(once)
         placeholder = [__NSPlaceholderTimeZone alloc];
-    });
+    CF_ONCE_END(once);
     return placeholder;
 }
 
 + (void)initialize
 {
-    static dispatch_once_t once = 0L;
-    dispatch_once(&once, ^{
+    static __CFOnceToken once = 0L;
+    CF_ONCE_BEGIN(once)
         tzCache = [[NSCache alloc] init];
-    });
+    CF_ONCE_END(once);
 }
 
 - (NSDate *)nextDaylightSavingTimeTransitionAfterDate:(NSDate *)aDate
