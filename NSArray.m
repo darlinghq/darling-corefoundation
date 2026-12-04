@@ -1579,8 +1579,15 @@ SINGLETON_RR()
 }
 
 // Also used by NSOrderedSet.
+CF_PRIVATE
 NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, NSBinarySearchingOptions opts, NSComparator comparator)
 {
+    // Both end points at once make no sense; macOS raises (checked on macOS 26.7.3 and 10.14.4).
+    if ((opts & NSBinarySearchingFirstEqual) && (opts & NSBinarySearchingLastEqual))
+    {
+        [NSException raise:NSInvalidArgumentException format:@"NSBinarySearchingFirstEqual and NSBinarySearchingLastEqual are mutually exclusive"];
+    }
+
     NSUInteger count = [collection count];
     if (NSMaxRange(r) > count)
     {

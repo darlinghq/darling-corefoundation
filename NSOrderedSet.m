@@ -23,7 +23,7 @@
 #import "NSFastEnumerationEnumerator.h"
 #import "NSObjectInternal.h"
 
-extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, NSBinarySearchingOptions opts, NSComparator comparator);
+CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, NSBinarySearchingOptions opts, NSComparator comparator);
 
 @interface __NSPlaceholderOrderedSet : NSMutableOrderedSet
 + (id)mutablePlaceholder;
