@@ -250,11 +250,35 @@ CF_EXPORT CFStringRef CFGetUserName(void) {
 CF_EXPORT CFStringRef CFCopyUserName(void) {
     CFStringRef result = NULL;
 #if DEPLOYMENT_TARGET_MACOSX || DEPLOYMENT_TARGET_EMBEDDED || DEPLOYMENT_TARGET_EMBEDDED_MINI || DEPLOYMENT_TARGET_LINUX || DEPLOYMENT_TARGET_FREEBSD
+    // The name found for a user is kept: reading the password database on each
+    // call made every preferences call for the current user (which asks for the
+    // user's name) cost tens of microseconds under Darling.
+    static CFLock_t userNameLock = CFLockInit;
+    static uid_t userNameUID;
+    static CFStringRef userName = NULL;
     uid_t euid;
     __CFGetUGIDs(&euid, NULL);
-    struct passwd *upwd = getpwuid(euid ? euid : getuid());
+    uid_t uid = euid ? euid : getuid();
+
+    __CFLock(&userNameLock);
+    if (userName != NULL && userNameUID == uid)
+        result = (CFStringRef)CFRetain(userName);
+    __CFUnlock(&userNameLock);
+    if (result != NULL)
+        return result;
+
+    struct passwd *upwd = getpwuid(uid);
     if (upwd && upwd->pw_name) {
         result = CFStringCreateWithCString(kCFAllocatorSystemDefault, upwd->pw_name, kCFPlatformInterfaceStringEncoding);
+        if (result != NULL) {
+            __CFLock(&userNameLock);
+            CFStringRef previous = userName;
+            userName = (CFStringRef)CFRetain(result);
+            userNameUID = uid;
+            __CFUnlock(&userNameLock);
+            if (previous != NULL)
+                CFRelease(previous);
+        }
     } else {
         const char *cuser = __CFgetenv("USER");
         if (cuser) {
