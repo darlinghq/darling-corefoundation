@@ -25,8 +25,10 @@ static int nameIs(CFStringRef s, const char *expected) {
     return s && CFStringGetCString(s, buf, sizeof buf, kCFStringEncodingUTF8) && strcmp(buf, expected) == 0;
 }
 
+static volatile int threadFailures;
+
 static void *thread(void *arg) {
-    for (int i = 0; i < 2000; i++) { CFStringRef s = CFCopyUserName(); if (s == NULL) failures++; else CFRelease(s); }
+    for (int i = 0; i < 2000; i++) { CFStringRef s = CFCopyUserName(); if (s == NULL) __sync_fetch_and_add(&threadFailures, 1); else CFRelease(s); }
     return NULL;
 }
 
@@ -43,7 +45,7 @@ int main(void) {
     pthread_t t[4];
     for (int i = 0; i < 4; i++) pthread_create(&t[i], NULL, thread, NULL);
     for (int i = 0; i < 4; i++) pthread_join(t[i], NULL);
-    CHECK(failures == 0, "threads");
+    CHECK(threadFailures == 0, "CFCopyUserName returns a name on every thread");
 
     if (getuid() == 0) {
         // become each other user in turn: the name must follow the effective user (all of them
