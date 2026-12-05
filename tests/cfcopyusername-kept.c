@@ -1,5 +1,6 @@
 // CFCopyUserName returns the name of the process's user, and a preferences call for the current user, which needs that name,
-// costs about as much as one for any user: the name is not looked up in the password database on every call.
+// costs about as much as one for any user (reported, not asserted; see cfcopyusername-count.c for the check that
+// the name is not looked up in the password database on every call).
 #include <CoreFoundation/CoreFoundation.h>
 #include <math.h>
 #include <pwd.h>
@@ -64,7 +65,8 @@ int main(void) {
     double anyUser = timeReads(kCFPreferencesAnyUser);
     printf("a read for the current user takes %.2f times as long as one for any user (%.1f us)\n",
            currentUser / anyUser, currentUser / 500 * 1e6);
-    expect(currentUser < 4 * anyUser, "a read for the current user takes less than 4 times as long as one for any user");
+    // The ratio is only reported: a wall-clock ratio depends on the load of the machine, so the
+    // assertion that the name is not looked up again is in cfcopyusername-count.c.
 
     if (failures)
         return 1;
