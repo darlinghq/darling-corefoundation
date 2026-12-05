@@ -189,9 +189,15 @@ CF_PRIVATE
     return [self characterSetWithBitmapRepresentation:[NSData dataWithContentsOfMappedFile:path]];
 }
 
+// self is a plain placeholder instance: [[NSMutableCharacterSet alloc] init] is an empty set that can be changed
 - (id)init
 {
+    BOOL wantsMutable = [self isKindOfClass:[NSMutableCharacterSet class]];
     [self release];
+    if (wantsMutable)
+    {
+        return (id)CFCharacterSetCreateMutable(kCFAllocatorDefault);
+    }
     return (id)CFCharacterSetCreateWithCharactersInRange(kCFAllocatorDefault, CFRangeMake(0, 0));
 }
 
