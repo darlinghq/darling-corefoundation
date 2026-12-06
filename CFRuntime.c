@@ -1186,8 +1186,9 @@ void __CFInitialize(void) {
 #if __OBJC2__
         // QUIRK: the exported empty dictionary is the never-deallocated shared one (NSConstantCollections.m), not an
         // ordinary reference-counted dictionary: a client that releases it more often than it retained it cannot free
-        // it. Evidence tier: inference (the NSConstantDictionary singleton of this library already behaves this way).
-        // Test: tests/empty-collections-never-deallocated.m (__NSDictionary0__).
+        // it. Evidence tier 2: black-box probe on Mac OS X 10.14.4 and macOS 26.7.3 (x86_64), where the shared empty
+        // dictionary ([NSDictionary dictionary], @{}) has retainCount NSUIntegerMax and is unchanged after 2000 extra
+        // releases. Test: tests/empty-collections-never-deallocated.m (__NSDictionary0__).
         extern struct { Class isa; } __NSDictionary0__struct;
         __NSDictionary0__ = (id)&__NSDictionary0__struct;
 #else

@@ -11,7 +11,10 @@
 #include <objc/runtime.h>
 
 extern id __NSArray0__, __NSDictionary0__;   // exported by CoreFoundation (CFInternal.h:577-578)
+#if __OBJC2__
+// the constant collection singletons exist in the 64-bit runtime only; there the exported empty dictionary is one of them
 extern struct { void *isa; } __NSArray0__struct, __NSDictionary0__struct;
+#endif
 
 static int fails;
 #define CHECK(c, ...) do { if (!(c)) { fails++; printf("FAIL %s:%d ", __func__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
@@ -39,14 +42,16 @@ static id g_new(void) { return [NSArray new]; }
 static id g_cfarray(void) { return (id)CFArrayCreate(NULL, NULL, 0, &kCFTypeArrayCallBacks); }
 static id g_marray_copy(void) { return [[NSMutableArray array] copy]; }
 static id g_sym_array(void) { return __NSArray0__; }
+#if __OBJC2__
 static id g_struct_array(void) { return (id)&__NSArray0__struct; }
-static id g_set(void) { return [NSSet set]; }
-static id g_oset(void) { Class c = NSClassFromString(@"NSOrderedSet"); return [c performSelector:@selector(orderedSet)]; }
+#endif
 static id g_dict(void) { return [NSDictionary dictionary]; }
 static id g_dliteral(void) { return @{}; }
 static id g_cfdict(void) { return (id)CFDictionaryCreate(NULL, NULL, NULL, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks); }
+#if __OBJC2__
 static id g_sym_dict(void) { return __NSDictionary0__; }
 static id g_struct_dict(void) { return (id)&__NSDictionary0__struct; }
+#endif
 
 // each probe runs in its own child: a deallocated shared object crashes the child, not the whole test
 static void probe(const char *name, id (*get)(void), Class kind) {
@@ -68,14 +73,18 @@ int main(void) {
         probe("CFArrayCreate(0)", g_cfarray, [NSArray class]);
         probe("[[NSMutableArray array] copy]", g_marray_copy, [NSArray class]);
         probe("__NSArray0__", g_sym_array, [NSArray class]);
+#if __OBJC2__
         probe("&__NSArray0__struct", g_struct_array, [NSArray class]);
-        probe("[NSSet set]", g_set, [NSSet class]);
-        probe("[NSOrderedSet orderedSet]", g_oset, NSClassFromString(@"NSOrderedSet"));
+#endif
+        // [NSSet set] and [NSOrderedSet orderedSet] are not probed: macOS 10.14.4 and 26.7.3 share one empty set and
+        // one empty ordered set, but with an ordinary retain count, and extra releases free them there too.
         probe("[NSDictionary dictionary]", g_dict, [NSDictionary class]);
         probe("@{}", g_dliteral, [NSDictionary class]);
         probe("CFDictionaryCreate(0)", g_cfdict, [NSDictionary class]);
+#if __OBJC2__
         probe("__NSDictionary0__", g_sym_dict, [NSDictionary class]);
         probe("&__NSDictionary0__struct", g_struct_dict, [NSDictionary class]);
+#endif
     }
     printf("%s fails=%d\n", fails ? "FAILED" : "PASSED", fails);
     return fails != 0;
