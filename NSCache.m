@@ -207,6 +207,7 @@ void didReceiveMemoryWarning (CFNotificationCenterRef center, void * observer, C
     }
     
     count = CFDictionaryGetCount(_objects);
+    CFIndex storedCount = count;
     if (count == 0)
     {
         OSSpinLockUnlock(&_accessLock);
@@ -249,7 +250,8 @@ void didReceiveMemoryWarning (CFNotificationCenterRef center, void * observer, C
         costToRemove = _currentCost - _costLimit;
     }
     
-    for(int i = 0; i < count; i++)
+    // the incoming object is counted in count but is not in the dictionary yet, so only storedCount slots are filled
+    for(CFIndex i = 0; i < storedCount; i++)
     {
         _NSCacheObject *cacheObject = caches[i];
 
