@@ -1836,14 +1836,9 @@ NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, NSBinarySearchingOp
     return [[[self alloc] initWithContentsOfURL:url] autorelease];
 }
 
-// like `dictionaryWithContentsOfURL:error:`, this is a quick and dirty implementation to satisfy users of the new variants (namely, trustd)
 + (instancetype)arrayWithContentsOfURL:(NSURL *)url error:(NSError**)error
 {
-    NSArray* tmp = [self arrayWithContentsOfURL:url];
-    if (tmp == nil && error != NULL) {
-        *error = [NSError errorWithDomain:@"NSArrayErrorDomain" code:-1 userInfo:nil];
-    }
-    return tmp;
+    return [[[self alloc] initWithContentsOfURL:url error:error] autorelease];
 }
 
 - (instancetype)initWithObjects:(const id [])objects count:(NSUInteger)cnt

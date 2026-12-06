@@ -28,6 +28,7 @@ CF_EXPORT CFDataRef _CFPropertyListCreateXMLData(CFAllocatorRef allocator, CFPro
 
 @interface NSDictionary (Internal)
 + (id)newWithContentsOf:(id)source immutable:(BOOL)immutable;
++ (id)newWithContentsOf:(id)source immutable:(BOOL)immutable error:(NSError **)error;
 @end
 
 CF_PRIVATE
@@ -309,6 +310,17 @@ SINGLETON_RR()
     return (id)[NSDictionary newWithContentsOf:path immutable:(self == immutablePlaceholder)];
 }
 
+- (id)initWithContentsOfURL:(NSURL *)url error:(NSError **)error
+{
+    if (url != nil && [url isNSString__])
+    {
+        @throw [NSException exceptionWithName:NSInvalidArgumentException reason:@"sent NSString to initWithContentsOfURL - please send a URL" userInfo:nil];
+        return nil;
+    }
+
+    return (id)[NSDictionary newWithContentsOf:url immutable:(self == immutablePlaceholder) error:error];
+}
+
 - (id)init
 {
     if (self == mutablePlaceholder)
@@ -562,13 +574,7 @@ SINGLETON_RR()
 
 + (instancetype)dictionaryWithContentsOfURL:(NSURL *)url error:(NSError **)error
 {
-    // TODO: we should actually pass along any error we get to the user so they have more info
-    // this is just a quick and dirty implementation
-    NSDictionary* tmp = [self dictionaryWithContentsOfURL:url];
-    if (tmp == nil && error != NULL) {
-        *error = [NSError errorWithDomain:@"NSDictionaryErrorDomain" code:-1 userInfo:nil];
-    }
-    return tmp;
+    return [[[self alloc] initWithContentsOfURL:url error:error] autorelease];
 }
 
 - (id)initWithObjectsAndKeys:(id)firstObject, ...
@@ -802,11 +808,9 @@ SINGLETON_RR()
 
 - (id)initWithContentsOfURL:(NSURL *)url error:(NSError **)error
 {
-    NSDictionary* tmp = [self initWithContentsOfURL:url];
-    if (tmp == nil && error != NULL) {
-        *error = [NSError errorWithDomain:@"NSDictionaryErrorDomain" code:-1 userInfo:nil];
-    }
-    return tmp;
+    BOOL immutable = ![self isKindOfClass:[NSMutableDictionary class]];
+    [self release];
+    return [NSDictionary newWithContentsOf:url immutable:immutable error:error];
 }
 
 @end
