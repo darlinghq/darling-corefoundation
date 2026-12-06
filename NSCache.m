@@ -165,7 +165,7 @@ void didReceiveMemoryWarning (CFNotificationCenterRef center, void * observer, C
     [((NSCache *)observer) removeAllObjects];
 }
 
-- (void)_trimIfNecessaryWithIncomingObject:(BOOL)incomingObject ofCost:(NSUInteger)incomingCost
+- (void)_trimIfNecessaryWithIncomingKey:(id)incomingKey ofCost:(NSUInteger)incomingCost
 {
     //should favor not removing recently added items the cache some how. no order is guaranteed
     
@@ -214,18 +214,19 @@ void didReceiveMemoryWarning (CFNotificationCenterRef center, void * observer, C
         return;
     }
 
-    if (incomingObject)
+    // What the cache will hold once the incoming object is in: an object that replaces the one stored under its
+    // key adds nothing to the count and only the difference to the cost. The totals are computed here, under the
+    // lock, and never written to _currentCost, which other threads read and update.
+    _NSCacheObject *replaced = nil;
+    BOOL replacing = CFDictionaryGetValueIfPresent(_objects, incomingKey, (const void **)&replaced);
+    NSInteger projectedCost = _currentCost + (NSInteger)incomingCost - (replacing ? replaced->_cost : 0);
+    if (!replacing)
     {
-        _currentCost += incomingCost;
         count++;
     }
     
-    if ((_countLimit == 0 || _countLimit >= count) && (_costLimit == 0 || _costLimit >= _currentCost))
+    if ((_countLimit == 0 || _countLimit >= count) && (_costLimit == 0 || _costLimit >= projectedCost))
     {
-        if (incomingObject)
-        {
-            _currentCost -= incomingCost;
-        }
         OSSpinLockUnlock(&_accessLock);
         return;
     }
@@ -245,15 +246,21 @@ void didReceiveMemoryWarning (CFNotificationCenterRef center, void * observer, C
     
     NSInteger costToRemove = 0;
 
-    if (_costLimit != 0 &&  _currentCost > _costLimit)
+    if (_costLimit != 0 &&  projectedCost > _costLimit)
     {
-        costToRemove = _currentCost - _costLimit;
+        costToRemove = projectedCost - _costLimit;
     }
     
     // the incoming object is counted in count but is not in the dictionary yet, so only storedCount slots are filled
     for(CFIndex i = 0; i < storedCount; i++)
     {
         _NSCacheObject *cacheObject = caches[i];
+
+        if (cacheObject == replaced)
+        {
+            // already left out of projectedCost and count: the incoming object takes its place
+            continue;
+        }
 
         if (countToRemove > 0)
         {
@@ -283,11 +290,6 @@ void didReceiveMemoryWarning (CFNotificationCenterRef center, void * observer, C
     }
 
     [keysToRemove release];
-
-    if (incomingObject)
-    {
-        _currentCost -= incomingCost;
-    }
 }
 
 - (void)_sendWillEvictObject:(id)key
@@ -329,7 +331,7 @@ void didReceiveMemoryWarning (CFNotificationCenterRef center, void * observer, C
     _NSCacheObject *newObject = [[_NSCacheObject alloc] initWithObject:obj key:key];
     newObject->_cost = num;
     newObject->_discardable = [obj conformsToProtocol:@protocol(NSDiscardableContent)];
-    [self _trimIfNecessaryWithIncomingObject:YES ofCost:num];
+    [self _trimIfNecessaryWithIncomingKey:key ofCost:num];
     [self _sendWillEvictObject:key];
     
     OSSpinLockLock(&_accessLock);
@@ -345,6 +347,8 @@ void didReceiveMemoryWarning (CFNotificationCenterRef center, void * observer, C
             [_discardableObjects removeObject:cacheObject];
         }
         _currentCost -= cacheObject->_cost;
+        // the entry is gone either way: the new object replaces it, or is too dear to be stored at all
+        CFDictionaryRemoveValue(_objects,key);
     }
 
     if (_costLimit == 0 || num <= _costLimit)
