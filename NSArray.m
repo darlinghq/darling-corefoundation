@@ -47,6 +47,11 @@ CF_PRIVATE
 + (id)__new:(const id *)objects :(NSUInteger)count :(BOOL)immutable;
 @end
 
+// The one shared empty immutable array. See the QUIRK note at its creation in -[__NSPlaceholderArray initWithObjects:count:].
+CF_PRIVATE
+@interface __NSArrayEmptyShared : __NSArrayI
+@end
+
 CF_PRIVATE
 @interface __NSArrayReverseEnumerator : NSEnumerator {
     NSArray *_obj;
@@ -803,6 +808,12 @@ static CFArrayCallBacks sNSCFArrayCallBacks = {
 static __NSPlaceholderArray *immutablePlaceholder = nil;
 static __NSPlaceholderArray *mutablePlaceholder = nil;
 
+@implementation __NSArrayEmptyShared
+
+SINGLETON_RR()
+
+@end
+
 @implementation __NSPlaceholderArray
 
 + (id)immutablePlaceholder
@@ -842,7 +853,13 @@ static __NSPlaceholderArray *mutablePlaceholder = nil;
             static __CFOnceToken once = 0L;
             static __NSArrayI *__NSArrayI0 = nil;
             CF_ONCE_BEGIN(once)
-                __NSArrayI0 = [__NSArrayI __new:nil :0 :0];
+                // QUIRK: the shared empty array is never deallocated: retain, release and autorelease do nothing and the
+                // retain count is NSUIntegerMax, so a client that over-releases it (or pops a pool holding extra
+                // references) cannot free a shared object. Not in the public documentation; evidence tier: inference, the
+                // sibling NSConstantArray singletons of this library (NSConstantCollections.m) behave this way and
+                // clients treat every empty array alike. Test: tests/empty-collections-never-deallocated.m ([NSArray array] and the other
+                // ways to obtain an empty array survive thousands of extra releases).
+                __NSArrayI0 = [__NSArrayEmptyShared __new:nil :0 :0];
             CF_ONCE_END(once);
             return (__NSPlaceholderArray *)[__NSArrayI0 retain];
         }
