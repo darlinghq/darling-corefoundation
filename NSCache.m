@@ -169,32 +169,11 @@ void didReceiveMemoryWarning (CFNotificationCenterRef center, void * observer, C
 {
     //should favor not removing recently added items the cache some how. no order is guaranteed
     
-    if(_evictsContent)
-    {
-        NS_AUTORELEASEPOOL_BEGIN
-            OSSpinLockLock(&_accessLock);
-            NSMutableSet *discardable = [_discardableObjects mutableCopy];
-            OSSpinLockUnlock(&_accessLock);
-            NSMutableArray *keysToRemove = [[NSMutableArray alloc] initWithCapacity:[discardable count]];
-            
-            for (_NSCacheObject *cacheObject in discardable)
-            {
-                if ([cacheObject->_object isContentDiscarded])
-                {
-                    [keysToRemove addObject:cacheObject.key];
-                }
-            }
+    // A store neither discards the content of other entries nor evicts the ones whose content was discarded:
+    // with evictsObjectsWithDiscardedContent set, such an entry goes when it is looked up (-objectForKey:). On
+    // Mac OS X 10.14.4 and macOS 26.7.3 an entry whose content was discarded is still there after the next store
+    // and is evicted by the lookup (black-box observation; test: tests/nscache-evicts-discarded-content.m).
 
-            for (id key in keysToRemove)
-            {
-                [self removeObjectForKey:key];
-            }
-
-            [keysToRemove release];
-            [discardable release];
-        NS_AUTORELEASEPOOL_END
-    }
-    
     CFIndex count = 0;
     id *keys;
     _NSCacheObject **caches;

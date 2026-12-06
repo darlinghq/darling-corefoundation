@@ -1,8 +1,8 @@
 // Run linked against the candidate Foundation/CoreFoundation runtime.
 // With evictsObjectsWithDiscardedContent set (the default) an NSCache evicts the discardable-content objects whose
-// content has been discarded, and only those. Storing a new object must not discard the content of the others, nor
-// evict an entry whose content is still available; a store discards content only for the entries it evicts to stay
-// under its limits.
+// content has been discarded when they are looked up. Storing a new object must not discard the content of the
+// others, nor evict any of them while the cache is under its limits; a store discards content only for the entries it
+// evicts to stay under its limits. Mac OS X 10.14.4 and macOS 26.7.3 behave this way.
 #import <Foundation/Foundation.h>
 #include <stdio.h>
 
@@ -92,7 +92,7 @@ int main(void)
                && [[cache objectForKey:@"plain"] isEqual:@"plain"] && [[cache objectForKey:@"more"] isEqual:@"more"]);
     }
 
-    // content discarded behind the cache's back: the entry goes at the next store, and only that entry
+    // content discarded behind the cache's back: the next store leaves the entry, a lookup does not return it
     {
         Probe *probe = [[[Probe alloc] init] autorelease];
         NSCache *cache = newCache(probe);
@@ -103,8 +103,9 @@ int main(void)
         [cache setObject:@"plain" forKey:@"plain"];
         gone->discarded = YES;
         [cache setObject:@"next" forKey:@"next"];
-        report("an object whose content was discarded is evicted by the next store",
-               probe->evictions == 1 && [probe->evicted objectAtIndex:0] == gone);
+        report("a store under the limits evicts nothing, not even an object whose content was discarded",
+               probe->evictions == 0);
+        report("a lookup does not return an object whose content was discarded", [cache objectForKey:@"gone"] == nil);
         report("the other entries stay",
                [cache objectForKey:@"live"] == live && [[cache objectForKey:@"plain"] isEqual:@"plain"]
                && [[cache objectForKey:@"next"] isEqual:@"next"] && live->discards == 0);
