@@ -48,6 +48,16 @@
 #include "../Tests/CFCountingAllocator.c"
 #endif
 
+// The name the current application's preferences go by: the main bundle identifier, or the process name without one.
+CF_PRIVATE CFStringRef _CFPreferencesCurrentApplicationName(void) {
+    CFBundleRef mainBundle = CFBundleGetMainBundle();
+    CFStringRef appName = mainBundle ? CFBundleGetIdentifier(mainBundle) : NULL;
+    if (!appName || CFStringGetLength(appName) == 0) {
+        appName = _CFProcessNameString();
+    }
+    return appName;
+}
+
 static CFURLRef _CFPreferencesURLForStandardDomainWithSafetyLevel(CFStringRef domainName, CFStringRef userName, CFStringRef hostName, unsigned long safeLevel);
 
 struct __CFPreferencesDomain {
@@ -517,11 +527,7 @@ static CFURLRef _CFPreferencesURLForStandardDomainWithSafetyLevel(CFStringRef do
     if (domainName == kCFPreferencesAnyApplication) {
         appName = CFSTR(".GlobalPreferences");
     } else if (domainName == kCFPreferencesCurrentApplication) {
-        CFBundleRef mainBundle = CFBundleGetMainBundle();
-        appName = mainBundle ? CFBundleGetIdentifier(mainBundle) : NULL;
-        if (!appName || CFStringGetLength(appName) == 0) {
-            appName = _CFProcessNameString();
-        }
+        appName = _CFPreferencesCurrentApplicationName();
     } else {
         appName = domainName;
     }
