@@ -179,8 +179,7 @@ void didReceiveMemoryWarning (CFNotificationCenterRef center, void * observer, C
             
             for (_NSCacheObject *cacheObject in discardable)
             {
-                [cacheObject->_object discardContentIfPossible];
-                if (![cacheObject->_object isContentDiscarded])
+                if ([cacheObject->_object isContentDiscarded])
                 {
                     [keysToRemove addObject:cacheObject.key];
                 }
