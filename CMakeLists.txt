@@ -116,6 +116,7 @@ set(cf_c_sources
 	CFBundle_ResourceMap.c
 	CFXPCBridge.c
 	CFPasteboard.c
+	CFPasteboardMach.c
 	CFPasteboardService.c
 	CFPasteboardStore.c
 	CFAppVersionCheck.c
@@ -282,7 +283,7 @@ if (DARLING_PPC)
 		INSTALL_NAME /System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation
 		COMPATIBILITY_VERSION 150.0.0
 		CURRENT_VERSION 1153.18.0
-		LIBRARIES system_kernel system_c system_malloc platform system_pthread system_dyld system_m system_info system_coreservices macho keymgr objc icucore z
+		LIBRARIES system_kernel system_c system_malloc platform system_pthread system_dyld system_m system_info system_coreservices macho keymgr launch objc icucore z
 		STATIC_LIBGCC)
 	add_dependencies(CoreFoundation_ppc cf_ppc_mirror foundation_include_ppc_mirror foundation_src_ppc_mirror)
 endif ()

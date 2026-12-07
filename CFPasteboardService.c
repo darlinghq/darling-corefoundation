@@ -19,7 +19,8 @@ along with Darling.  If not, see <http://www.gnu.org/licenses/>.
 */
 
 // The service side of CFPasteboard: the request handler shared with the in-process store, and the pboard service
-// loop (the daemon binary only calls __CFPasteboardRunService).
+// loop (the daemon binary only calls __CFPasteboardRunService). The service answers clients over XPC, and clients
+// without XPC over the Mach transport of CFPasteboardMach.h; the requests of both go through the same handler.
 //
 // The service answers every client that can reach its name: in Darling's container the job runs as root while the
 // user's processes do not, and the container has a single user, so the peer's user says nothing about whether it
@@ -27,12 +28,15 @@ along with Darling.  If not, see <http://www.gnu.org/licenses/>.
 // enforces the limits on names, flavors and data again.
 
 #include "CFPasteboardProtocol.h"
+#include "CFPasteboardMach.h"
 #include <CoreFoundation/CFString.h>
 #include <CoreFoundation/CFSet.h>
 #include <CoreFoundation/CFDictionary.h>
 #include <CoreFoundation/CFURL.h>
 #include <CoreFoundation/CFNumber.h>
 #include <Block.h>
+#include <mach/notify.h>
+#include <servers/bootstrap.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -327,11 +331,286 @@ void _CFPBServiceHandle(CFPBStore *store, CFPBClient client, xpc_object_t reques
 
 static CFPBStore *serviceStore;
 static dispatch_queue_t serviceQueue;
-static CFMutableDictionaryRef serviceSubscribers;   // board name -> set of subscribed connections (serviceQueue only)
+static CFMutableDictionaryRef serviceSubscribers;   // board name -> set of subscribed clients (serviceQueue only)
+static CFPBServiceHooks serviceHooks;
+
+// ---- the Mach transport (CFPasteboardMach.h), for clients without XPC ----
+
+// The client of a request over the Mach transport: its push port, of which the service keeps one send right
+typedef struct {
+	mach_port_t port;
+} MachPeer;
+
+static CFMutableDictionaryRef machPeers;   // port name -> MachPeer * (serviceQueue only)
+static mach_port_t machNotifyPort;         // where the dead-name notifications of the push ports arrive
+
+static bool isMachPeer(CFPBClient client) {
+	if (machPeers == NULL || client == NULL) return false;
+	return CFDictionaryGetValue(machPeers, (const void *)(uintptr_t)((MachPeer *)client)->port) == client;
+}
+
+// The integers the protocol has as uint64 (CFPasteboardProtocol.h); the others are int64
+static bool keyIsUnsigned(const char *key) {
+	return strcmp(key, CFPB_KEY_ITEM) == 0 || strcmp(key, CFPB_KEY_COUNT) == 0 || strcmp(key, CFPB_KEY_FLAGS) == 0;
+}
+
+static void addToXPC(const void *key, const void *value, void *context) {
+	xpc_object_t dictionary = context;
+	char name[64];
+	if (CFGetTypeID(key) != CFStringGetTypeID() || !CFStringGetCString(key, name, sizeof(name), kCFStringEncodingUTF8)) return;
+	CFTypeID type = CFGetTypeID(value);
+	if (type == CFStringGetTypeID()) {
+		CFIndex size = CFStringGetMaximumSizeForEncoding(CFStringGetLength(value), kCFStringEncodingUTF8) + 1;
+		char *text = malloc(size);
+		if (text != NULL && CFStringGetCString(value, text, size, kCFStringEncodingUTF8)) xpc_dictionary_set_string(dictionary, name, text);
+		free(text);
+	} else if (type == CFDataGetTypeID()) {
+		xpc_dictionary_set_data(dictionary, name, CFDataGetLength(value) ? CFDataGetBytePtr(value) : (const UInt8 *)"", (size_t)CFDataGetLength(value));
+	} else if (type == CFBooleanGetTypeID()) {
+		xpc_dictionary_set_bool(dictionary, name, CFBooleanGetValue(value));
+	} else if (type == CFNumberGetTypeID()) {
+		int64_t number = 0;
+		CFNumberGetValue(value, kCFNumberSInt64Type, &number);
+		if (keyIsUnsigned(name)) xpc_dictionary_set_uint64(dictionary, name, (uint64_t)number);
+		else xpc_dictionary_set_int64(dictionary, name, number);
+	} else if (type == CFArrayGetTypeID()) {
+		xpc_object_t array = xpc_array_create(NULL, 0);
+		for (CFIndex i = 0; i < CFArrayGetCount(value); ++i) {
+			CFTypeRef element = CFArrayGetValueAtIndex(value, i);
+			char text[CFPB_MAX_FLAVOR_BYTES + 1];
+			if (CFGetTypeID(element) == CFStringGetTypeID() && CFStringGetCString(element, text, sizeof(text), kCFStringEncodingUTF8)) xpc_array_set_string(array, XPC_ARRAY_APPEND, text);
+		}
+		xpc_dictionary_set_value(dictionary, name, array);
+		xpc_release(array);
+	}
+}
+
+// A request of the Mach transport as the XPC dictionary the handler takes
+static xpc_object_t createXPCFromCF(CFDictionaryRef dictionary) {
+	xpc_object_t result = xpc_dictionary_create(NULL, NULL, 0);
+	CFDictionaryApplyFunction(dictionary, addToXPC, result);
+	return result;
+}
+
+// A reply or a push of the handler as the dictionary of the Mach transport
+static CFDictionaryRef createCFFromXPC(xpc_object_t dictionary) {
+	CFMutableDictionaryRef result = CFDictionaryCreateMutable(kCFAllocatorSystemDefault, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+	xpc_dictionary_apply(dictionary, ^bool(const char *key, xpc_object_t value) {
+		CFTypeRef converted = NULL;
+		xpc_type_t type = xpc_get_type(value);
+		if (type == XPC_TYPE_STRING) {
+			converted = CFStringCreateWithCString(kCFAllocatorSystemDefault, xpc_string_get_string_ptr(value), kCFStringEncodingUTF8);
+		} else if (type == XPC_TYPE_DATA) {
+			converted = CFDataCreate(kCFAllocatorSystemDefault, xpc_data_get_bytes_ptr(value), (CFIndex)xpc_data_get_length(value));
+		} else if (type == XPC_TYPE_BOOL) {
+			converted = CFRetain(xpc_bool_get_value(value) ? kCFBooleanTrue : kCFBooleanFalse);
+		} else if (type == XPC_TYPE_INT64 || type == XPC_TYPE_UINT64) {
+			int64_t number = type == XPC_TYPE_INT64 ? xpc_int64_get_value(value) : (int64_t)xpc_uint64_get_value(value);
+			converted = CFNumberCreate(kCFAllocatorSystemDefault, kCFNumberSInt64Type, &number);
+		} else if (type == XPC_TYPE_ARRAY) {
+			CFMutableArrayRef array = CFArrayCreateMutable(kCFAllocatorSystemDefault, 0, &kCFTypeArrayCallBacks);
+			for (size_t i = 0; i < xpc_array_get_count(value); ++i) {
+				const char *text = xpc_array_get_string(value, i);
+				CFStringRef string = text ? CFStringCreateWithCString(kCFAllocatorSystemDefault, text, kCFStringEncodingUTF8) : NULL;
+				if (string != NULL) {
+					CFArrayAppendValue(array, string);
+					CFRelease(string);
+				}
+			}
+			converted = array;
+		}
+		CFStringRef name = CFStringCreateWithCString(kCFAllocatorSystemDefault, key, kCFStringEncodingUTF8);
+		if (name != NULL && converted != NULL) CFDictionarySetValue(result, name, converted);
+		if (name != NULL) CFRelease(name);
+		if (converted != NULL) CFRelease(converted);
+		return true;
+	});
+	return result;
+}
+
+// Sends a push to a client of the Mach transport, with a reply port or without
+static kern_return_t machPush(CFPBClient client, xpc_object_t message, mach_port_t replyPort) {
+	CFDictionaryRef dictionary = createCFFromXPC(message);
+	kern_return_t kr = _CFPBMachSend(((MachPeer *)client)->port, CFPB_MACH_MSGID_PUSH, dictionary, replyPort);
+	CFRelease(dictionary);
+	return kr;
+}
+
+// Asks a client of the Mach transport to keep a promise; done(status) once, on serviceQueue
+static void machAskOwner(CFPBClient owner, xpc_object_t message, void (^done)(CFPasteboardStatus status)) {
+	mach_port_t replyPort = MACH_PORT_NULL;
+	if (mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &replyPort) != KERN_SUCCESS) {
+		done(kCFPasteboardNoProvider);
+		return;
+	}
+	if (machPush(owner, message, replyPort) != MACH_MSG_SUCCESS) {
+		mach_port_mod_refs(mach_task_self(), replyPort, MACH_PORT_RIGHT_RECEIVE, -1);
+		done(kCFPasteboardNoProvider);
+		return;
+	}
+	dispatch_source_t source = dispatch_source_create(DISPATCH_SOURCE_TYPE_MACH_RECV, replyPort, 0, serviceQueue);
+	if (source == NULL) {
+		mach_port_mod_refs(mach_task_self(), replyPort, MACH_PORT_RIGHT_RECEIVE, -1);
+		done(kCFPasteboardNoProvider);
+		return;
+	}
+	__block bool finished = false;
+	void (^finish)(CFPasteboardStatus) = Block_copy(^(CFPasteboardStatus status) {
+		if (finished) return;
+		finished = true;
+		dispatch_source_cancel(source);
+		done(status);
+	});
+	dispatch_source_set_event_handler(source, ^{
+		union {
+			mach_msg_header_t header;
+			uint8_t bytes[1024];
+		} buffer;
+		if (mach_msg(&buffer.header, MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0, sizeof(buffer), replyPort, 0, MACH_PORT_NULL) != MACH_MSG_SUCCESS) return;
+		int64_t status = kCFPasteboardNoProvider;
+		CFDictionaryRef answer = NULL;
+		if (buffer.header.msgh_id == CFPB_MACH_MSGID_PUSH + CFPB_MACH_MSGID_REPLY_OFFSET && _CFPBMachConsume(&buffer.header, &answer, NULL)) {
+			CFNumberRef number = CFDictionaryGetValue(answer, CFSTR(CFPB_KEY_STATUS));
+			if (number != NULL && CFGetTypeID(number) == CFNumberGetTypeID()) CFNumberGetValue(number, kCFNumberSInt64Type, &status);
+			CFRelease(answer);
+		} else if (buffer.header.msgh_id != CFPB_MACH_MSGID_PUSH + CFPB_MACH_MSGID_REPLY_OFFSET) {
+			mach_msg_destroy(&buffer.header);
+		}
+		finish((CFPasteboardStatus)status);
+	});
+	dispatch_source_set_cancel_handler(source, ^{
+		mach_port_mod_refs(mach_task_self(), replyPort, MACH_PORT_RIGHT_RECEIVE, -1);
+		dispatch_release(source);
+	});
+	dispatch_resume(source);
+	// a stuck or dead owner must not hold a reader up for ever
+	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, PROMISE_TIMEOUT_SECONDS * NSEC_PER_SEC), serviceQueue, ^{
+		finish(kCFPasteboardNoProvider);
+		Block_release(finish);
+	});
+}
+
+// The client named by the push port of a request (whose send right it takes), or NULL
+static MachPeer *machPeerFor(mach_port_t port) {
+	if (port == MACH_PORT_NULL) return NULL;
+	if (machPeers == NULL) machPeers = CFDictionaryCreateMutable(kCFAllocatorSystemDefault, 0, NULL, NULL);
+	MachPeer *peer = (MachPeer *)CFDictionaryGetValue(machPeers, (const void *)(uintptr_t)port);
+	if (peer != NULL) {
+		// one send right per client: the name got a reference for this request's right
+		mach_port_deallocate(mach_task_self(), port);
+		return peer;
+	}
+	mach_port_t previous = MACH_PORT_NULL;
+	if (mach_port_request_notification(mach_task_self(), port, MACH_NOTIFY_DEAD_NAME, 0, machNotifyPort, MACH_MSG_TYPE_MAKE_SEND_ONCE, &previous) != KERN_SUCCESS) {
+		// already gone
+		mach_port_deallocate(mach_task_self(), port);
+		return NULL;
+	}
+	if (previous != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), previous);
+	peer = malloc(sizeof(*peer));
+	if (peer == NULL) return NULL;
+	peer->port = port;
+	CFDictionarySetValue(machPeers, (const void *)(uintptr_t)port, peer);
+	return peer;
+}
+
+static void subscribersRemove(CFPBClient client);
+
+static void machPeerGone(mach_port_t name) {
+	MachPeer *peer = machPeers ? (MachPeer *)CFDictionaryGetValue(machPeers, (const void *)(uintptr_t)name) : NULL;
+	if (peer != NULL) {
+		_CFPBStoreClientGone(serviceStore, peer);
+		subscribersRemove(peer);
+		CFDictionaryRemoveValue(machPeers, (const void *)(uintptr_t)name);
+		free(peer);
+	}
+	// the dead name has a reference for the right the service kept and one for the notification
+	mach_port_urefs_t references = 0;
+	if (mach_port_get_refs(mach_task_self(), name, MACH_PORT_RIGHT_DEAD_NAME, &references) == KERN_SUCCESS && references > 0) {
+		mach_port_mod_refs(mach_task_self(), name, MACH_PORT_RIGHT_DEAD_NAME, -(mach_port_delta_t)references);
+	}
+}
+
+static void machHandleRequest(mach_msg_header_t *header) {
+	mach_port_t replyPort = header->msgh_remote_port;
+	mach_msg_id_t msgid = header->msgh_id;
+	CFDictionaryRef dictionary = NULL;
+	mach_port_t port = MACH_PORT_NULL;
+	if (msgid != CFPB_MACH_MSGID_REQUEST) {
+		mach_msg_destroy(header);
+		return;
+	}
+	if (!_CFPBMachConsume(header, &dictionary, &port)) return;
+	MachPeer *peer = machPeerFor(port);
+	xpc_object_t request = createXPCFromCF(dictionary);
+	CFRelease(dictionary);
+	if (peer == NULL) {
+		// a request that does not name its client
+		xpc_object_t reply = statusReply(kCFPasteboardInvalid);
+		CFDictionaryRef answer = createCFFromXPC(reply);
+		_CFPBMachReply(replyPort, msgid, answer);
+		CFRelease(answer);
+		xpc_release(reply);
+		xpc_release(request);
+		return;
+	}
+	_CFPBServiceHandle(serviceStore, peer, request, &serviceHooks, ^(xpc_object_t result) {
+		CFDictionaryRef answer = createCFFromXPC(result);
+		_CFPBMachReply(replyPort, msgid, answer);
+		CFRelease(answer);
+		xpc_release(result);
+	});
+	xpc_release(request);
+}
+
+// Takes every message waiting on the port
+static void machDrain(mach_port_t port, void (^handler)(mach_msg_header_t *message)) {
+	union {
+		mach_msg_header_t header;
+		uint8_t bytes[1024];
+	} buffer;
+	for (;;) {
+		kern_return_t kr = mach_msg(&buffer.header, MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0, sizeof(buffer), port, 0, MACH_PORT_NULL);
+		if (kr == MACH_RCV_TOO_LARGE) continue;
+		if (kr != MACH_MSG_SUCCESS) break;
+		handler(&buffer.header);
+	}
+}
+
+static void machStart(void) {
+	mach_port_t service = MACH_PORT_NULL;
+	if (bootstrap_check_in(bootstrap_port, CFPB_MACH_SERVICE_NAME, &service) != KERN_SUCCESS) return;
+	if (mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &machNotifyPort) != KERN_SUCCESS) return;
+	dispatch_source_t notifications = dispatch_source_create(DISPATCH_SOURCE_TYPE_MACH_RECV, machNotifyPort, 0, serviceQueue);
+	dispatch_source_set_event_handler(notifications, ^{
+		machDrain(machNotifyPort, ^(mach_msg_header_t *message) {
+			if (message->msgh_id == MACH_NOTIFY_DEAD_NAME) machPeerGone(((mach_dead_name_notification_t *)message)->not_port);
+			else mach_msg_destroy(message);
+		});
+	});
+	dispatch_resume(notifications);
+	dispatch_source_t requests = dispatch_source_create(DISPATCH_SOURCE_TYPE_MACH_RECV, service, 0, serviceQueue);
+	dispatch_source_set_event_handler(requests, ^{
+		machDrain(service, ^(mach_msg_header_t *message) {
+			machHandleRequest(message);
+		});
+	});
+	dispatch_resume(requests);
+}
+
+// Forgets a client that is gone as a subscriber
+static void subscribersRemove(CFPBClient client) {
+	if (serviceSubscribers == NULL) return;
+	CFIndex n = CFDictionaryGetCount(serviceSubscribers);
+	const void **sets = malloc((n ? n : 1) * sizeof(void *));
+	if (sets == NULL) return;
+	CFDictionaryGetKeysAndValues(serviceSubscribers, NULL, sets);
+	for (CFIndex i = 0; i < n; ++i) CFSetRemoveValue((CFMutableSetRef)sets[i], client);
+	free(sets);
+}
 
 static void serviceStart(xpc_connection_t listener) {
-	static CFPBServiceHooks hooks;
-	hooks.askOwner = Block_copy(^(CFPBClient owner, CFStringRef name, CFPasteboardItemID item, CFStringRef flavor, void (^done)(CFPasteboardStatus)) {
+	serviceHooks.askOwner = Block_copy(^(CFPBClient owner, CFStringRef name, CFPasteboardItemID item, CFStringRef flavor, void (^done)(CFPasteboardStatus)) {
 		xpc_connection_t ownerConnection = (xpc_connection_t)owner;
 		xpc_object_t message = xpc_dictionary_create(NULL, NULL, 0);
 		xpc_dictionary_set_int64(message, CFPB_KEY_OP, CFPB_OP_PUSH_RESOLVE);
@@ -339,6 +618,11 @@ static void serviceStart(xpc_connection_t listener) {
 		if (CFStringGetCString(name, buffer, sizeof(buffer), kCFStringEncodingUTF8)) xpc_dictionary_set_string(message, CFPB_KEY_NAME, buffer);
 		if (CFStringGetCString(flavor, buffer, sizeof(buffer), kCFStringEncodingUTF8)) xpc_dictionary_set_string(message, CFPB_KEY_FLAVOR, buffer);
 		xpc_dictionary_set_uint64(message, CFPB_KEY_ITEM, item);
+		if (isMachPeer(owner)) {
+			machAskOwner(owner, message, done);
+			xpc_release(message);
+			return;
+		}
 		__block bool finished = false;
 		void (^finish)(CFPasteboardStatus) = ^(CFPasteboardStatus status) {
 			if (!finished) {
@@ -357,16 +641,17 @@ static void serviceStart(xpc_connection_t listener) {
 			finish(kCFPasteboardNoProvider);
 		});
 	});
-	hooks.ownerLost = Block_copy(^(CFPBClient previous, CFStringRef name) {
+	serviceHooks.ownerLost = Block_copy(^(CFPBClient previous, CFStringRef name) {
 		xpc_object_t message = xpc_dictionary_create(NULL, NULL, 0);
 		xpc_dictionary_set_int64(message, CFPB_KEY_OP, CFPB_OP_PUSH_OWNER_LOST);
 		char buffer[CFPB_MAX_NAME_BYTES + 1];
 		if (CFStringGetCString(name, buffer, sizeof(buffer), kCFStringEncodingUTF8)) xpc_dictionary_set_string(message, CFPB_KEY_NAME, buffer);
-		xpc_connection_send_message((xpc_connection_t)previous, message);
+		if (isMachPeer(previous)) machPush(previous, message, MACH_PORT_NULL);
+		else xpc_connection_send_message((xpc_connection_t)previous, message);
 		xpc_release(message);
 	});
 
-	hooks.subscribe = Block_copy(^(CFPBClient client, CFStringRef name) {
+	serviceHooks.subscribe = Block_copy(^(CFPBClient client, CFStringRef name) {
 		if (serviceSubscribers == NULL) serviceSubscribers = CFDictionaryCreateMutable(kCFAllocatorSystemDefault, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
 		CFMutableSetRef set = (CFMutableSetRef)CFDictionaryGetValue(serviceSubscribers, name);
 		if (set == NULL) {
@@ -376,7 +661,7 @@ static void serviceStart(xpc_connection_t listener) {
 		}
 		CFSetAddValue(set, client);
 	});
-	hooks.changed = Block_copy(^(CFPBClient origin, CFStringRef name, uint64_t count, bool host) {
+	serviceHooks.changed = Block_copy(^(CFPBClient origin, CFStringRef name, uint64_t count, bool host) {
 		CFSetRef set = serviceSubscribers ? CFDictionaryGetValue(serviceSubscribers, name) : NULL;
 		if (set == NULL) return;
 		CFIndex n = CFSetGetCount(set);
@@ -392,7 +677,8 @@ static void serviceStart(xpc_connection_t listener) {
 				xpc_dictionary_set_string(message, CFPB_KEY_NAME, buffer);
 				xpc_dictionary_set_uint64(message, CFPB_KEY_COUNT, count);
 				xpc_dictionary_set_bool(message, CFPB_KEY_HOST, host);
-				xpc_connection_send_message((xpc_connection_t)peers[i], message);
+				if (isMachPeer((CFPBClient)peers[i])) machPush((CFPBClient)peers[i], message, MACH_PORT_NULL);
+				else xpc_connection_send_message((xpc_connection_t)peers[i], message);
 				xpc_release(message);
 			}
 		}
@@ -411,7 +697,7 @@ static void serviceStart(xpc_connection_t listener) {
 			if (xpc_get_type(message) == XPC_TYPE_DICTIONARY) {
 				// the answer may be sent after this handler returned (promises), so the request outlives it
 				xpc_retain(message);
-				_CFPBServiceHandle(serviceStore, peer, message, &hooks, ^(xpc_object_t result) {
+				_CFPBServiceHandle(serviceStore, peer, message, &serviceHooks, ^(xpc_object_t result) {
 					xpc_object_t answer = xpc_dictionary_create_reply(message);
 					if (answer == NULL) {
 						xpc_release(result);
@@ -430,15 +716,7 @@ static void serviceStart(xpc_connection_t listener) {
 			} else if (message == XPC_ERROR_CONNECTION_INVALID) {
 				// the client is gone (the connection is invalid for good after this)
 				_CFPBStoreClientGone(serviceStore, peer);
-				if (serviceSubscribers != NULL) {
-					CFIndex n = CFDictionaryGetCount(serviceSubscribers);
-					const void **sets = malloc((n ? n : 1) * sizeof(void *));
-					if (sets != NULL) {
-						CFDictionaryGetKeysAndValues(serviceSubscribers, NULL, sets);
-						for (CFIndex i = 0; i < n; ++i) CFSetRemoveValue((CFMutableSetRef)sets[i], peer);
-						free(sets);
-					}
-				}
+				subscribersRemove(peer);
 				// libxpc may still touch the connection for a reply it was waiting for (a promise the service asked the
 				// peer to keep) when the connection became invalid, and releasing it at once left the service with a
 				// freed object (it crashed). The connection is given up a little later, by when such replies are done.
@@ -464,6 +742,10 @@ void __CFPasteboardRunService(void) {
 	xpc_connection_t listener = xpc_connection_create_mach_service(CFPB_SERVICE_NAME, serviceQueue, XPC_CONNECTION_MACH_SERVICE_LISTENER);
 	if (listener == NULL) exit(1);
 	serviceStart(listener);
+	// and for the clients without XPC
+	dispatch_sync(serviceQueue, ^{
+		machStart();
+	});
 	dispatch_main();
 }
 
