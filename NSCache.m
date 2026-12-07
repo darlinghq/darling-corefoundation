@@ -328,6 +328,8 @@ void didReceiveMemoryWarning (CFNotificationCenterRef center, void * observer, C
     }
 
     _NSCacheObject *cacheObject = nil;
+    BOOL tooDear = NO;
+    id replacedContent = nil;
     _NSCacheObject *newObject = [[_NSCacheObject alloc] initWithObject:obj key:key];
     newObject->_cost = num;
     newObject->_discardable = [obj conformsToProtocol:@protocol(NSDiscardableContent)];
@@ -342,7 +344,7 @@ void didReceiveMemoryWarning (CFNotificationCenterRef center, void * observer, C
         {
             if (cacheObject->_object != obj)
             {
-                [((id<NSDiscardableContent>)cacheObject->_object) discardContentIfPossible];
+                replacedContent = [cacheObject->_object retain];
             }
             [_discardableObjects removeObject:cacheObject];
         }
@@ -362,6 +364,20 @@ void didReceiveMemoryWarning (CFNotificationCenterRef center, void * observer, C
     }
     else
     {
+        tooDear = YES;
+    }
+
+    OSSpinLockUnlock(&_accessLock);
+
+    // the delegate and the content are user code that may use the cache: never call them with the lock held
+    if (replacedContent != nil)
+    {
+        [((id<NSDiscardableContent>)replacedContent) discardContentIfPossible];
+        [replacedContent release];
+    }
+
+    if (tooDear)
+    {
         if (_delegate != nil && _delegateHas.willEvictObject)
         {
             [_delegate cache:self willEvictObject:obj];
@@ -371,8 +387,6 @@ void didReceiveMemoryWarning (CFNotificationCenterRef center, void * observer, C
             [obj discardContentIfPossible];
         }
     }
-
-    OSSpinLockUnlock(&_accessLock);
     [newObject release];
 }
 
@@ -395,24 +409,35 @@ void didReceiveMemoryWarning (CFNotificationCenterRef center, void * observer, C
 
     if (CFDictionaryGetValueIfPresent(_objects,key,(const void **)&cacheObject))
     {
+        [cacheObject retain];
         returnValue = [cacheObject.object retain];
     }
 
+    OSSpinLockUnlock(&_accessLock);
+
+    // isContentDiscarded is user code that may use the cache, so it runs unlocked; the entry is only dropped if it is
+    // still the one that was asked.
     if (cacheObject != nil &&
         _evictsContent &&
         cacheObject->_discardable &&
         [returnValue isContentDiscarded])
     {
-        [_discardableObjects removeObject:cacheObject];
-        _currentCost -= cacheObject->_cost;
-        CFDictionaryRemoveValue(_objects, key);
-        [returnValue release];
+        _NSCacheObject *current = nil;
+
+        OSSpinLockLock(&_accessLock);
+        if (CFDictionaryGetValueIfPresent(_objects,key,(const void **)&current) && current == cacheObject)
+        {
+            [_discardableObjects removeObject:cacheObject];
+            _currentCost -= cacheObject->_cost;
+            CFDictionaryRemoveValue(_objects, key);
+        }
         OSSpinLockUnlock(&_accessLock);
+        [returnValue release];
+        [cacheObject release];
         return nil;
     }
 
-    OSSpinLockUnlock(&_accessLock);
-
+    [cacheObject release];
     return [returnValue autorelease];
 }
 
