@@ -100,6 +100,12 @@ CONST_STRING_DECL(kCFNumberFormatterMaxFractionDigitsKey, "kCFNumberFormatterMax
 CONST_STRING_DECL(kCFNumberFormatterMaxIntegerDigitsKey, "kCFNumberFormatterMaxIntegerDigitsKey");
 CONST_STRING_DECL(kCFNumberFormatterMaxSignificantDigitsKey, "kCFNumberFormatterMaxSignificantDigitsKey");
 CONST_STRING_DECL(kCFNumberFormatterMinFractionDigitsKey, "kCFNumberFormatterMinFractionDigitsKey");
+// QUIRK (inference tier, project rule for undocumented string keys): the only evidence for this key is the export name
+// kCFNumberFormatterMinGroupingDigits, which dyld's collect-missing mode logged while Apple frameworks from the shared
+// cache read it as data (no disassembly). It follows the siblings here: the Key symbol plus the alias in SymbolAliases,
+// and an opaque string equal to its own name. No behaviour is claimed; CFNumberFormatter does not handle it yet.
+// Test: tests/opaque-constants.c
+CONST_STRING_DECL(kCFNumberFormatterMinGroupingDigitsKey, "kCFNumberFormatterMinGroupingDigitsKey");
 CONST_STRING_DECL(kCFNumberFormatterMinIntegerDigitsKey, "kCFNumberFormatterMinIntegerDigitsKey");
 CONST_STRING_DECL(kCFNumberFormatterMinSignificantDigitsKey, "kCFNumberFormatterMinSignificantDigitsKey");
 CONST_STRING_DECL(kCFNumberFormatterMinusSignKey, "kCFNumberFormatterMinusSignKey");
