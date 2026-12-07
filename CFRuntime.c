@@ -1183,7 +1183,17 @@ void __CFInitialize(void) {
         clsArray = objc_lookUpClass("NSArray");
         selAlloc = sel_registerName("alloc");
         selInit = sel_registerName("init");
+#if __OBJC2__
+        // QUIRK: the exported empty dictionary is the never-deallocated shared one (NSConstantCollections.m), not an
+        // ordinary reference-counted dictionary: a client that releases it more often than it retained it cannot free
+        // it. Evidence tier 2: black-box probe on Mac OS X 10.14.4 and macOS 26.7.3 (x86_64), where the shared empty
+        // dictionary ([NSDictionary dictionary], @{}) has retainCount NSUIntegerMax and is unchanged after 2000 extra
+        // releases. Test: tests/empty-collections-never-deallocated.m (__NSDictionary0__).
+        extern struct { Class isa; } __NSDictionary0__struct;
+        __NSDictionary0__ = (id)&__NSDictionary0__struct;
+#else
         __NSDictionary0__ = ((id (*)(id, SEL))objc_msgSend)(((id (*)(id, SEL))objc_msgSend)(clsDict, selAlloc), selInit);
+#endif
         __NSArray0__ = ((id (*)(id, SEL))objc_msgSend)(((id (*)(id, SEL))objc_msgSend)(clsArray, selAlloc), selInit);
 
         __CFInitializing = 0;
