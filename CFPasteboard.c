@@ -1,4 +1,3 @@
-#if !defined(__ppc__) /* the pasteboard (10.13 and later) is built on libdispatch and blocks */
 /*
 This file is part of Darling.
 
@@ -21,15 +20,21 @@ along with Darling.  If not, see <http://www.gnu.org/licenses/>.
 // Client side of CFPasteboard (see CFPasteboard_Private.h). Every operation is one request to a board store, built
 // as a message that the store's handler (CFPasteboardService.c) answers. The store is either the user's pboard
 // service, reached over its Mach service, or an in-process store (only when no service answers); which one a
-// pasteboard uses is decided when it is created. The promise providers are kept here, in the process that made the promises: the service asks the owner
+// pasteboard uses is decided when it is created. Code without XPC (the ppc slice) reaches the service over the plain Mach
+// transport of CFPasteboardMach.h, and has no in-process store. The promise providers are kept here, in the process that made the promises: the service asks the owner
 // to resolve a promise when another process reads it.
 
 #include "CFPasteboardProtocol.h"
 #include "CFOnce.h"
+#include "CFPasteboardMach.h"
 #include <CoreFoundation/CFRuntime.h>
 #include <CoreFoundation/CFDictionary.h>
 #include <CoreFoundation/CFString.h>
+#if CFPB_USE_MACH_TRANSPORT
+#include <servers/bootstrap.h>
+#else
 #include <Block.h>
+#endif
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
@@ -60,31 +65,291 @@ static CFMutableDictionaryRef gProviders;   // name -> ProviderEntry *
 static Boolean gBridgeRegistered;
 static CFPasteboardHostBridgeCallbacks gBridge;
 
+// ---- messages ----
+
+// A request or a reply: an XPC dictionary, or over the Mach transport (CFPasteboardMach.h) a CFDictionary with the
+// same keys
+#if CFPB_USE_MACH_TRANSPORT
+typedef CFMutableDictionaryRef CFPBMessage;
+
+static CFPBMessage msgCreate(void) {
+	return CFDictionaryCreateMutable(kCFAllocatorSystemDefault, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+}
+
+static void msgRelease(CFPBMessage message) {
+	CFRelease(message);
+}
+
+static void msgSet(CFPBMessage message, const char *key, CFTypeRef value) {
+	CFStringRef name = CFStringCreateWithCString(kCFAllocatorSystemDefault, key, kCFStringEncodingUTF8);
+	if (name != NULL && value != NULL) CFDictionarySetValue(message, name, value);
+	if (name != NULL) CFRelease(name);
+	if (value != NULL) CFRelease(value);
+}
+
+static CFTypeRef msgGet(CFPBMessage message, const char *key, CFTypeID type) {
+	CFStringRef name = CFStringCreateWithCString(kCFAllocatorSystemDefault, key, kCFStringEncodingUTF8);
+	CFTypeRef value = name != NULL ? CFDictionaryGetValue(message, name) : NULL;
+	if (name != NULL) CFRelease(name);
+	return value != NULL && CFGetTypeID(value) == type ? value : NULL;
+}
+
+static void msgSetInt(CFPBMessage message, const char *key, int64_t value) {
+	msgSet(message, key, CFNumberCreate(kCFAllocatorSystemDefault, kCFNumberSInt64Type, &value));
+}
+
+// (a property list has signed integers: the service reads the value back as an unsigned one)
+static void msgSetUInt(CFPBMessage message, const char *key, uint64_t value) {
+	msgSetInt(message, key, (int64_t)value);
+}
+
+static void msgSetBool(CFPBMessage message, const char *key, bool value) {
+	msgSet(message, key, CFRetain(value ? kCFBooleanTrue : kCFBooleanFalse));
+}
+
+static void msgSetString(CFPBMessage message, const char *key, const char *value) {
+	msgSet(message, key, CFStringCreateWithCString(kCFAllocatorSystemDefault, value, kCFStringEncodingUTF8));
+}
+
+static void msgSetData(CFPBMessage message, const char *key, const void *bytes, size_t length) {
+	msgSet(message, key, CFDataCreate(kCFAllocatorSystemDefault, bytes, (CFIndex)length));
+}
+
+static int64_t msgGetInt(CFPBMessage message, const char *key) {
+	int64_t value = 0;
+	CFNumberRef number = msgGet(message, key, CFNumberGetTypeID());
+	if (number == NULL || !CFNumberGetValue(number, kCFNumberSInt64Type, &value)) return 0;
+	return value;
+}
+
+static uint64_t msgGetUInt(CFPBMessage message, const char *key) {
+	return (uint64_t)msgGetInt(message, key);
+}
+
+static bool msgGetBool(CFPBMessage message, const char *key) {
+	CFBooleanRef value = msgGet(message, key, CFBooleanGetTypeID());
+	return value != NULL && CFBooleanGetValue(value);
+}
+
+static CFStringRef msgCopyString(CFPBMessage message, const char *key) {
+	CFStringRef value = msgGet(message, key, CFStringGetTypeID());
+	return value != NULL ? CFRetain(value) : NULL;
+}
+
+static CFDataRef msgCopyData(CFPBMessage message, const char *key) {
+	CFDataRef value = msgGet(message, key, CFDataGetTypeID());
+	return value != NULL ? CFRetain(value) : NULL;
+}
+
+static CFArrayRef msgCopyStringArray(CFPBMessage message, const char *key) {
+	CFArrayRef value = msgGet(message, key, CFArrayGetTypeID());
+	CFMutableArrayRef strings = CFArrayCreateMutable(kCFAllocatorSystemDefault, 0, &kCFTypeArrayCallBacks);
+	for (CFIndex i = 0; value != NULL && i < CFArrayGetCount(value); ++i) {
+		CFTypeRef element = CFArrayGetValueAtIndex(value, i);
+		if (CFGetTypeID(element) == CFStringGetTypeID()) CFArrayAppendValue(strings, element);
+	}
+	return strings;
+}
+#else
+typedef xpc_object_t CFPBMessage;
+
+static CFPBMessage msgCreate(void) {
+	return xpc_dictionary_create(NULL, NULL, 0);
+}
+
+static void msgRelease(CFPBMessage message) {
+	xpc_release(message);
+}
+
+#define msgSetInt xpc_dictionary_set_int64
+#define msgSetUInt xpc_dictionary_set_uint64
+#define msgSetBool xpc_dictionary_set_bool
+#define msgSetString xpc_dictionary_set_string
+#define msgSetData xpc_dictionary_set_data
+#define msgGetInt xpc_dictionary_get_int64
+#define msgGetUInt xpc_dictionary_get_uint64
+#define msgGetBool xpc_dictionary_get_bool
+
+static CFStringRef msgCopyString(CFPBMessage message, const char *key) {
+	const char *text = xpc_dictionary_get_string(message, key);
+	return text != NULL ? CFStringCreateWithCString(kCFAllocatorSystemDefault, text, kCFStringEncodingUTF8) : NULL;
+}
+
+static CFDataRef msgCopyData(CFPBMessage message, const char *key) {
+	xpc_object_t value = xpc_dictionary_get_value(message, key);
+	if (value == NULL || xpc_get_type(value) != XPC_TYPE_DATA) return NULL;
+	return CFDataCreate(kCFAllocatorSystemDefault, xpc_data_get_length(value) ? xpc_data_get_bytes_ptr(value) : (const UInt8 *)"", (CFIndex)xpc_data_get_length(value));
+}
+
+static CFArrayRef msgCopyStringArray(CFPBMessage message, const char *key) {
+	xpc_object_t array = xpc_dictionary_get_value(message, key);
+	CFMutableArrayRef strings = CFArrayCreateMutable(kCFAllocatorSystemDefault, 0, &kCFTypeArrayCallBacks);
+	size_t count = array != NULL && xpc_get_type(array) == XPC_TYPE_ARRAY ? xpc_array_get_count(array) : 0;
+	for (size_t i = 0; i < count; ++i) {
+		const char *text = xpc_array_get_string(array, i);
+		CFStringRef string = text ? CFStringCreateWithCString(kCFAllocatorSystemDefault, text, kCFStringEncodingUTF8) : NULL;
+		if (string != NULL) {
+			CFArrayAppendValue(strings, string);
+			CFRelease(string);
+		}
+	}
+	return strings;
+}
+#endif
+
 // ---- backends ----
 
+static int gRemoteState;                 // 0 unknown, 1 reachable, 2 not reachable
+static Boolean nameIsBridged(CFStringRef name);
+// What the service tells this process: a promise to keep (the status is the answer), a generation it lost, a change
+static CFPasteboardStatus pushReceived(int64_t op, CFStringRef name, CFStringRef flavor, uint64_t item, bool host);
 
+#define HELLO_TIMEOUT_SECONDS 5
+
+#if CFPB_USE_MACH_TRANSPORT
+// The Mach transport has no in-process store: without the service there is no pasteboard.
+#define REQUEST_TIMEOUT_MS 30000
+
+static __CFOnceToken gOnce;
+static mach_port_t gServicePort;
+static mach_port_t gPushPort;            // where the service's messages to this process arrive; also names the client
+
+static void lookUpService(void) {
+	mach_port_t port = MACH_PORT_NULL;
+	if (bootstrap_look_up(bootstrap_port, CFPB_MACH_SERVICE_NAME, &port) != KERN_SUCCESS) port = MACH_PORT_NULL;
+	mach_port_t old = gServicePort;
+	gServicePort = port;
+	if (old != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), old);
+}
+
+// Answers the messages of the service, one at a time, on a thread of its own: a provider runs while the process may be
+// waiting for the service itself (a reader in another process asked for the data).
+static void *pushThread(void *unused) {
+	union {
+		mach_msg_header_t header;
+		uint8_t bytes[1024];
+	} buffer;
+	for (;;) {
+		kern_return_t kr = mach_msg(&buffer.header, MACH_RCV_MSG, 0, sizeof(buffer), gPushPort, MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL);
+		if (kr != MACH_MSG_SUCCESS) {
+			if (kr == MACH_RCV_TOO_LARGE || kr == MACH_RCV_INTERRUPTED) continue;
+			break;
+		}
+		if (buffer.header.msgh_id != CFPB_MACH_MSGID_PUSH) {
+			mach_msg_destroy(&buffer.header);
+			continue;
+		}
+		mach_port_t replyPort = buffer.header.msgh_remote_port;
+		mach_msg_id_t id = buffer.header.msgh_id;
+		CFDictionaryRef message = NULL;
+		if (!_CFPBMachConsume(&buffer.header, &message, NULL)) continue;
+		CFStringRef name = msgCopyString((CFPBMessage)message, CFPB_KEY_NAME);
+		CFStringRef flavor = msgCopyString((CFPBMessage)message, CFPB_KEY_FLAVOR);
+		CFPasteboardStatus status = kCFPasteboardInvalid;
+		if (name != NULL) {
+			status = pushReceived(msgGetInt((CFPBMessage)message, CFPB_KEY_OP), name, flavor,
+				msgGetUInt((CFPBMessage)message, CFPB_KEY_ITEM), msgGetBool((CFPBMessage)message, CFPB_KEY_HOST));
+		}
+		if (replyPort != MACH_PORT_NULL) {
+			CFPBMessage answer = msgCreate();
+			msgSetInt(answer, CFPB_KEY_STATUS, status);
+			_CFPBMachReply(replyPort, id, answer);
+			msgRelease(answer);
+		}
+		if (name != NULL) CFRelease(name);
+		if (flavor != NULL) CFRelease(flavor);
+		CFRelease(message);
+	}
+	return NULL;
+}
+
+static void setupOnce(void) {
+	lookUpService();
+	if (mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &gPushPort) != KERN_SUCCESS) {
+		gPushPort = MACH_PORT_NULL;
+		return;
+	}
+	pthread_attr_t attributes;
+	pthread_t thread;
+	pthread_attr_init(&attributes);
+	pthread_attr_setdetachstate(&attributes, PTHREAD_CREATE_DETACHED);
+	if (pthread_create(&thread, &attributes, pushThread, NULL) != 0) {
+		mach_port_mod_refs(mach_task_self(), gPushPort, MACH_PORT_RIGHT_RECEIVE, -1);
+		gPushPort = MACH_PORT_NULL;
+	}
+	pthread_attr_destroy(&attributes);
+}
+
+static void ensureSetup(void) {
+	CF_ONCE_BEGIN(gOnce)
+	setupOnce();
+	CF_ONCE_END(gOnce);
+}
+
+static CFPBMessage callService(CFPBMessage request, int64_t timeoutMs) {
+	return (CFPBMessage)_CFPBMachCall(gServicePort, CFPB_MACH_MSGID_REQUEST, request, gPushPort, MACH_MSG_TYPE_MAKE_SEND, timeoutMs);
+}
+
+static Boolean remoteAvailable(void) {
+	ensureSetup();
+	pthread_mutex_lock(&gLock);
+	if (gRemoteState == 0) {
+		gRemoteState = 2;
+		if (gServicePort != MACH_PORT_NULL && gPushPort != MACH_PORT_NULL) {
+			CFPBMessage hello = msgCreate();
+			msgSetInt(hello, CFPB_KEY_OP, CFPB_OP_HELLO);
+			// a service that is not there, or does not answer, must not hold the process up for ever
+			CFPBMessage answer = callService(hello, HELLO_TIMEOUT_SECONDS * 1000);
+			msgRelease(hello);
+			if (answer != NULL) {
+				if (msgGetInt(answer, CFPB_KEY_STATUS) == kCFPasteboardSuccess) gRemoteState = 1;
+				msgRelease(answer);
+			}
+		}
+	}
+	Boolean available = gRemoteState == 1;
+	pthread_mutex_unlock(&gLock);
+	return available;
+}
+
+// Sends the request to the service and returns the reply (to be released), or NULL if the service does not answer.
+// Consumes the request.
+static CFPBMessage transact(CFPasteboardRef pasteboard, CFPBMessage request) {
+	CFPBMessage reply = NULL;
+	if (pasteboard->remote) {
+		reply = callService(request, REQUEST_TIMEOUT_MS);
+		if (reply == NULL) {
+			// a restarted service has a new port; one retry
+			pthread_mutex_lock(&gLock);
+			lookUpService();
+			pthread_mutex_unlock(&gLock);
+			reply = callService(request, REQUEST_TIMEOUT_MS);
+		}
+	}
+	msgRelease(request);
+	return reply;
+}
+#else
 static __CFOnceToken gOnce;
 static CFPBStore *gLocalStore;
 static int gLocalClientToken;
 static xpc_connection_t gConnection;
 static dispatch_queue_t gQueue;          // events of the connection to the service
 static dispatch_queue_t gProviderQueue;  // where providers run on behalf of the service
-static int gRemoteState;                 // 0 unknown, 1 reachable, 2 not reachable
 static xpc_endpoint_t gEndpoint;         // set by tests: the service to use instead of the Mach service
 
 static void handlePush(xpc_object_t message);
-static Boolean nameIsBridged(CFStringRef name);
 
-static void setupOnce(void *unused) {
+static void ensureSetup(void) {
+	CF_ONCE_BEGIN(gOnce)
 	gLocalStore = _CFPBStoreCreate(1);
 	gQueue = dispatch_queue_create("com.apple.pasteboard.client", DISPATCH_QUEUE_SERIAL);
 	gProviderQueue = dispatch_queue_create("com.apple.pasteboard.client.providers", DISPATCH_QUEUE_CONCURRENT);
+	CF_ONCE_END(gOnce);
 }
 
-#define HELLO_TIMEOUT_SECONDS 5
-
 static Boolean remoteAvailable(void) {
-	dispatch_once_f(&gOnce, NULL, setupOnce);
+	ensureSetup();
 	pthread_mutex_lock(&gLock);
 	if (gRemoteState == 0) {
 		gRemoteState = 2;
@@ -156,27 +421,29 @@ static xpc_object_t transact(CFPasteboardRef pasteboard, xpc_object_t request) {
 	return reply;
 }
 
-static xpc_object_t newRequest(int op, CFStringRef name) {
-	xpc_object_t request = xpc_dictionary_create(NULL, NULL, 0);
-	xpc_dictionary_set_int64(request, CFPB_KEY_OP, op);
+#endif
+
+static CFPBMessage newRequest(int op, CFStringRef name) {
+	CFPBMessage request = msgCreate();
+	msgSetInt(request, CFPB_KEY_OP, op);
 	if (name != NULL) {
 		char buffer[CFPB_MAX_NAME_BYTES + 1];
-		if (CFStringGetCString(name, buffer, sizeof(buffer), kCFStringEncodingUTF8)) xpc_dictionary_set_string(request, CFPB_KEY_NAME, buffer);
+		if (CFStringGetCString(name, buffer, sizeof(buffer), kCFStringEncodingUTF8)) msgSetString(request, CFPB_KEY_NAME, buffer);
 	}
 	return request;
 }
 
-static void setFlavorArg(xpc_object_t request, CFStringRef flavor) {
+static void setFlavorArg(CFPBMessage request, CFStringRef flavor) {
 	char buffer[CFPB_MAX_FLAVOR_BYTES + 1];
-	if (flavor != NULL && CFStringGetCString(flavor, buffer, sizeof(buffer), kCFStringEncodingUTF8)) xpc_dictionary_set_string(request, CFPB_KEY_FLAVOR, buffer);
+	if (flavor != NULL && CFStringGetCString(flavor, buffer, sizeof(buffer), kCFStringEncodingUTF8)) msgSetString(request, CFPB_KEY_FLAVOR, buffer);
 }
 
 // Performs the request and returns the status, with the reply in *out when the caller wants it
-static CFPasteboardStatus perform(CFPasteboardRef pasteboard, xpc_object_t request, xpc_object_t *out) {
-	xpc_object_t reply = transact(pasteboard, request);
+static CFPasteboardStatus perform(CFPasteboardRef pasteboard, CFPBMessage request, CFPBMessage *out) {
+	CFPBMessage reply = transact(pasteboard, request);
 	if (reply == NULL) return kCFPasteboardUnavailable;
-	CFPasteboardStatus status = (CFPasteboardStatus)xpc_dictionary_get_int64(reply, CFPB_KEY_STATUS);
-	if (out != NULL) *out = reply; else xpc_release(reply);
+	CFPasteboardStatus status = (CFPasteboardStatus)msgGetInt(reply, CFPB_KEY_STATUS);
+	if (out != NULL) *out = reply; else msgRelease(reply);
 	return status;
 }
 
@@ -230,6 +497,32 @@ static void notifyBridge(CFPasteboardRef pasteboard) {
 	if (bridge.boardChanged != NULL) bridge.boardChanged(pasteboard->name, pasteboard, bridge.info);
 }
 
+static CFPasteboardStatus pushReceived(int64_t op, CFStringRef name, CFStringRef flavor, uint64_t item, bool host) {
+	if (op == CFPB_OP_PUSH_OWNER_LOST) {
+		generationEnded(name);
+		return kCFPasteboardSuccess;
+	}
+	if (op == CFPB_OP_PUSH_CHANGED) {
+		// another process changed a board this process bridges; imports from the host are not exported back
+		if (!host && nameIsBridged(name)) {
+			CFPasteboardRef pasteboard = CFPasteboardCreate(kCFAllocatorSystemDefault, name);
+			if (pasteboard != NULL) {
+				notifyBridge(pasteboard);
+				CFRelease(pasteboard);
+			}
+		}
+		return kCFPasteboardSuccess;
+	}
+	if (op != CFPB_OP_PUSH_RESOLVE) return kCFPasteboardInvalid;
+	CFPasteboardStatus status = kCFPasteboardNoProvider;
+	ProviderEntry entry;
+	if (flavor != NULL && providerEntryCopy(name, &entry) && entry.callbacks.provide != NULL) {
+		status = entry.callbacks.provide(entry.pasteboard, item, flavor, entry.info);
+	}
+	return status;
+}
+
+#if !CFPB_USE_MACH_TRANSPORT
 // Runs on a provider queue: the service asks this process to supply a promised flavor, or tells it its generation ended
 static void handlePush(xpc_object_t message) {
 	int64_t op = xpc_dictionary_get_int64(message, CFPB_KEY_OP);
@@ -250,28 +543,10 @@ static void handlePush(xpc_object_t message) {
 			xpc_release(message);
 			return;
 		}
-		if (op == CFPB_OP_PUSH_OWNER_LOST) {
-			generationEnded(name);
-		} else if (op == CFPB_OP_PUSH_CHANGED) {
-			// another process changed a board this process bridges; imports from the host are not exported back
-			if (!xpc_dictionary_get_bool(message, CFPB_KEY_HOST) && nameIsBridged(name)) {
-				CFPasteboardRef pasteboard = CFPasteboardCreate(kCFAllocatorSystemDefault, name);
-				if (pasteboard != NULL) {
-					notifyBridge(pasteboard);
-					CFRelease(pasteboard);
-				}
-			}
-		} else {
-			CFPasteboardStatus status = kCFPasteboardNoProvider;
-			const char *flavorText = xpc_dictionary_get_string(message, CFPB_KEY_FLAVOR);
-			ProviderEntry entry;
-			if (flavorText != NULL && providerEntryCopy(name, &entry) && entry.callbacks.provide != NULL) {
-				CFStringRef flavor = CFStringCreateWithCString(kCFAllocatorSystemDefault, flavorText, kCFStringEncodingUTF8);
-				if (flavor != NULL) {
-					status = entry.callbacks.provide(entry.pasteboard, xpc_dictionary_get_uint64(message, CFPB_KEY_ITEM), flavor, entry.info);
-					CFRelease(flavor);
-				}
-			}
+		CFStringRef flavor = msgCopyString(message, CFPB_KEY_FLAVOR);
+		CFPasteboardStatus status = pushReceived(op, name, flavor, xpc_dictionary_get_uint64(message, CFPB_KEY_ITEM),
+			xpc_dictionary_get_bool(message, CFPB_KEY_HOST));
+		if (op == CFPB_OP_PUSH_RESOLVE) {
 			xpc_object_t answer = xpc_dictionary_create_reply(message);
 			if (answer != NULL) {
 				xpc_dictionary_set_int64(answer, CFPB_KEY_STATUS, status);
@@ -279,10 +554,12 @@ static void handlePush(xpc_object_t message) {
 				xpc_release(answer);
 			}
 		}
+		if (flavor != NULL) CFRelease(flavor);
 		CFRelease(name);
 		xpc_release(message);
 	});
 }
+#endif
 
 // ---- the object ----
 
@@ -310,7 +587,9 @@ static void registerClass(void *unused) {
 
 CFTypeID CFPasteboardGetTypeID(void) {
 	static __CFOnceToken once;
-	dispatch_once_f(&once, NULL, registerClass);
+	CF_ONCE_BEGIN(once)
+	registerClass(NULL);
+	CF_ONCE_END(once);
 	return gTypeID;
 }
 
@@ -338,7 +617,7 @@ CFPasteboardRef CFPasteboardCreate(CFAllocatorRef allocator, CFStringRef name) {
 	Boolean remote = remoteAvailable();
 	CFPasteboardRef pasteboard = pasteboardAllocate(allocator, name, remote, bridged);
 	if (pasteboard == NULL) return NULL;
-	dispatch_once_f(&gOnce, NULL, setupOnce);
+	ensureSetup();
 	if (perform(pasteboard, newRequest(CFPB_OP_OPEN, name), NULL) != kCFPasteboardSuccess) {
 		CFRelease(pasteboard);
 		return NULL;
@@ -352,14 +631,13 @@ CFPasteboardRef CFPasteboardCreateUnique(CFAllocatorRef allocator) {
 	Boolean remote = remoteAvailable();
 	CFPasteboardRef pasteboard = pasteboardAllocate(allocator, CFSTR(""), remote, false);
 	if (pasteboard == NULL) return NULL;
-	xpc_object_t reply = NULL;
+	CFPBMessage reply = NULL;
 	if (perform(pasteboard, newRequest(CFPB_OP_UNIQUE, NULL), &reply) != kCFPasteboardSuccess) {
 		CFRelease(pasteboard);
 		return NULL;
 	}
-	const char *text = xpc_dictionary_get_string(reply, CFPB_KEY_NAME_RESULT);
-	CFStringRef name = text ? CFStringCreateWithCString(kCFAllocatorSystemDefault, text, kCFStringEncodingUTF8) : NULL;
-	xpc_release(reply);
+	CFStringRef name = msgCopyString(reply, CFPB_KEY_NAME_RESULT);
+	msgRelease(reply);
 	if (name == NULL) {
 		CFRelease(pasteboard);
 		return NULL;
@@ -379,20 +657,20 @@ CFStringRef CFPasteboardCopyName(CFPasteboardRef pasteboard) {
 }
 
 CFIndex CFPasteboardGetChangeCount(CFPasteboardRef pasteboard) {
-	xpc_object_t reply = NULL;
+	CFPBMessage reply = NULL;
 	if (perform(pasteboard, newRequest(CFPB_OP_INFO, pasteboard->name), &reply) != kCFPasteboardSuccess) return 0;
-	CFIndex count = (CFIndex)xpc_dictionary_get_uint64(reply, CFPB_KEY_COUNT);
-	xpc_release(reply);
+	CFIndex count = (CFIndex)msgGetUInt(reply, CFPB_KEY_COUNT);
+	msgRelease(reply);
 	return count;
 }
 
 static CFIndex beginGeneration(CFPasteboardRef pasteboard, Boolean notify, Boolean host) {
-	xpc_object_t reply = NULL;
-	xpc_object_t request = newRequest(CFPB_OP_BEGIN, pasteboard->name);
-	if (host) xpc_dictionary_set_bool(request, CFPB_KEY_HOST, true);
+	CFPBMessage reply = NULL;
+	CFPBMessage request = newRequest(CFPB_OP_BEGIN, pasteboard->name);
+	if (host) msgSetBool(request, CFPB_KEY_HOST, true);
 	if (perform(pasteboard, request, &reply) != kCFPasteboardSuccess) return 0;
-	CFIndex count = (CFIndex)xpc_dictionary_get_uint64(reply, CFPB_KEY_COUNT);
-	xpc_release(reply);
+	CFIndex count = (CFIndex)msgGetUInt(reply, CFPB_KEY_COUNT);
+	msgRelease(reply);
 	// whatever this process promised for the board in the earlier generation is void now
 	generationEnded(pasteboard->name);
 	if (notify) notifyBridge(pasteboard);
@@ -404,70 +682,59 @@ CFIndex CFPasteboardBeginGeneration(CFPasteboardRef pasteboard) {
 }
 
 CFPasteboardStatus CFPasteboardGetItemCount(CFPasteboardRef pasteboard, CFIndex *count) {
-	xpc_object_t reply = NULL;
+	CFPBMessage reply = NULL;
 	CFPasteboardStatus status = perform(pasteboard, newRequest(CFPB_OP_INFO, pasteboard->name), &reply);
 	if (status == kCFPasteboardSuccess) {
-		*count = (CFIndex)xpc_dictionary_get_int64(reply, CFPB_KEY_ITEMS);
-		xpc_release(reply);
+		*count = (CFIndex)msgGetInt(reply, CFPB_KEY_ITEMS);
+		msgRelease(reply);
 	}
 	return status;
 }
 
 CFPasteboardStatus CFPasteboardGetItemAtIndex(CFPasteboardRef pasteboard, CFIndex index, CFPasteboardItemID *item) {
-	xpc_object_t request = newRequest(CFPB_OP_ITEM_AT, pasteboard->name);
-	xpc_dictionary_set_int64(request, CFPB_KEY_INDEX, index);
-	xpc_object_t reply = NULL;
+	CFPBMessage request = newRequest(CFPB_OP_ITEM_AT, pasteboard->name);
+	msgSetInt(request, CFPB_KEY_INDEX, index);
+	CFPBMessage reply = NULL;
 	CFPasteboardStatus status = perform(pasteboard, request, &reply);
 	if (status == kCFPasteboardSuccess) {
-		*item = xpc_dictionary_get_uint64(reply, CFPB_KEY_ITEM);
-		xpc_release(reply);
+		*item = msgGetUInt(reply, CFPB_KEY_ITEM);
+		msgRelease(reply);
 	}
 	return status;
 }
 
 CFPasteboardStatus CFPasteboardAddItem(CFPasteboardRef pasteboard, CFPasteboardItemID *item) {
-	xpc_object_t reply = NULL;
+	CFPBMessage reply = NULL;
 	CFPasteboardStatus status = perform(pasteboard, newRequest(CFPB_OP_ADD_ITEM, pasteboard->name), &reply);
 	if (status == kCFPasteboardSuccess) {
-		*item = xpc_dictionary_get_uint64(reply, CFPB_KEY_ITEM);
-		xpc_release(reply);
+		*item = msgGetUInt(reply, CFPB_KEY_ITEM);
+		msgRelease(reply);
 		notifyBridge(pasteboard);
 	}
 	return status;
 }
 
 CFPasteboardStatus CFPasteboardCopyFlavorsForItem(CFPasteboardRef pasteboard, CFPasteboardItemID item, CFArrayRef *flavors) {
-	xpc_object_t request = newRequest(CFPB_OP_FLAVORS, pasteboard->name);
-	xpc_dictionary_set_uint64(request, CFPB_KEY_ITEM, item);
-	xpc_object_t reply = NULL;
+	CFPBMessage request = newRequest(CFPB_OP_FLAVORS, pasteboard->name);
+	msgSetUInt(request, CFPB_KEY_ITEM, item);
+	CFPBMessage reply = NULL;
 	CFPasteboardStatus status = perform(pasteboard, request, &reply);
 	if (status != kCFPasteboardSuccess) return status;
-	xpc_object_t array = xpc_dictionary_get_value(reply, CFPB_KEY_FLAVORS);
-	CFMutableArrayRef types = CFArrayCreateMutable(kCFAllocatorSystemDefault, 0, &kCFTypeArrayCallBacks);
-	size_t count = array != NULL && xpc_get_type(array) == XPC_TYPE_ARRAY ? xpc_array_get_count(array) : 0;
-	for (size_t i = 0; i < count; ++i) {
-		const char *text = xpc_array_get_string(array, i);
-		CFStringRef type = text ? CFStringCreateWithCString(kCFAllocatorSystemDefault, text, kCFStringEncodingUTF8) : NULL;
-		if (type != NULL) {
-			CFArrayAppendValue(types, type);
-			CFRelease(type);
-		}
-	}
-	xpc_release(reply);
-	*flavors = types;
+	*flavors = msgCopyStringArray(reply, CFPB_KEY_FLAVORS);
+	msgRelease(reply);
 	return kCFPasteboardSuccess;
 }
 
 static CFPasteboardStatus flavorInfo(CFPasteboardRef pasteboard, CFPasteboardItemID item, CFStringRef flavor, CFPasteboardFlavorFlags *flags, Boolean *promised) {
-	xpc_object_t request = newRequest(CFPB_OP_FLAVOR_INFO, pasteboard->name);
-	xpc_dictionary_set_uint64(request, CFPB_KEY_ITEM, item);
+	CFPBMessage request = newRequest(CFPB_OP_FLAVOR_INFO, pasteboard->name);
+	msgSetUInt(request, CFPB_KEY_ITEM, item);
 	setFlavorArg(request, flavor);
-	xpc_object_t reply = NULL;
+	CFPBMessage reply = NULL;
 	CFPasteboardStatus status = perform(pasteboard, request, &reply);
 	if (status == kCFPasteboardSuccess) {
-		if (flags != NULL) *flags = (CFPasteboardFlavorFlags)xpc_dictionary_get_uint64(reply, CFPB_KEY_FLAGS);
-		if (promised != NULL) *promised = xpc_dictionary_get_bool(reply, CFPB_KEY_PROMISED);
-		xpc_release(reply);
+		if (flags != NULL) *flags = (CFPasteboardFlavorFlags)msgGetUInt(reply, CFPB_KEY_FLAGS);
+		if (promised != NULL) *promised = msgGetBool(reply, CFPB_KEY_PROMISED);
+		msgRelease(reply);
 	}
 	return status;
 }
@@ -498,22 +765,18 @@ static void promiseKept(CFPasteboardRef pasteboard, Boolean promisesLeft) {
 }
 
 static CFPasteboardStatus copyData(CFPasteboardRef pasteboard, CFPasteboardItemID item, CFStringRef flavor, Boolean resolve, CFDataRef *data, Boolean *self) {
-	xpc_object_t request = newRequest(CFPB_OP_DATA, pasteboard->name);
-	xpc_dictionary_set_uint64(request, CFPB_KEY_ITEM, item);
-	xpc_dictionary_set_bool(request, CFPB_KEY_RESOLVE, resolve);
+	CFPBMessage request = newRequest(CFPB_OP_DATA, pasteboard->name);
+	msgSetUInt(request, CFPB_KEY_ITEM, item);
+	msgSetBool(request, CFPB_KEY_RESOLVE, resolve);
 	setFlavorArg(request, flavor);
-	xpc_object_t reply = NULL;
+	CFPBMessage reply = NULL;
 	CFPasteboardStatus status = perform(pasteboard, request, &reply);
 	*data = NULL;
 	*self = false;
 	if (status != kCFPasteboardSuccess) return status;
-	xpc_object_t value = xpc_dictionary_get_value(reply, CFPB_KEY_DATA);
-	if (value != NULL && xpc_get_type(value) == XPC_TYPE_DATA) {
-		*data = CFDataCreate(kCFAllocatorSystemDefault, xpc_data_get_length(value) ? xpc_data_get_bytes_ptr(value) : (const UInt8 *)"", (CFIndex)xpc_data_get_length(value));
-	} else {
-		*self = xpc_dictionary_get_bool(reply, CFPB_KEY_SELF);
-	}
-	xpc_release(reply);
+	*data = msgCopyData(reply, CFPB_KEY_DATA);
+	if (*data == NULL) *self = msgGetBool(reply, CFPB_KEY_SELF);
+	msgRelease(reply);
 	return kCFPasteboardSuccess;
 }
 
@@ -533,19 +796,19 @@ CFPasteboardStatus CFPasteboardCopyData(CFPasteboardRef pasteboard, CFPasteboard
 }
 
 static CFPasteboardStatus setFlavor(CFPasteboardRef pasteboard, CFPasteboardItemID item, CFStringRef flavor, CFDataRef data, CFPasteboardFlavorFlags flags, Boolean promised, Boolean host, uint64_t *changeCount, Boolean *promisesLeft) {
-	xpc_object_t request = newRequest(CFPB_OP_SET, pasteboard->name);
-	if (host) xpc_dictionary_set_bool(request, CFPB_KEY_HOST, true);
-	xpc_dictionary_set_uint64(request, CFPB_KEY_ITEM, item);
-	xpc_dictionary_set_uint64(request, CFPB_KEY_FLAGS, flags);
-	xpc_dictionary_set_bool(request, CFPB_KEY_PROMISED, promised);
+	CFPBMessage request = newRequest(CFPB_OP_SET, pasteboard->name);
+	if (host) msgSetBool(request, CFPB_KEY_HOST, true);
+	msgSetUInt(request, CFPB_KEY_ITEM, item);
+	msgSetUInt(request, CFPB_KEY_FLAGS, flags);
+	msgSetBool(request, CFPB_KEY_PROMISED, promised);
 	setFlavorArg(request, flavor);
-	if (data != NULL) xpc_dictionary_set_data(request, CFPB_KEY_DATA, CFDataGetLength(data) ? CFDataGetBytePtr(data) : (const void *)"", (size_t)CFDataGetLength(data));
-	xpc_object_t reply = NULL;
+	if (data != NULL) msgSetData(request, CFPB_KEY_DATA, CFDataGetLength(data) ? CFDataGetBytePtr(data) : (const void *)"", (size_t)CFDataGetLength(data));
+	CFPBMessage reply = NULL;
 	CFPasteboardStatus status = perform(pasteboard, request, &reply);
 	if (status == kCFPasteboardSuccess) {
-		*changeCount = xpc_dictionary_get_uint64(reply, CFPB_KEY_COUNT);
-		*promisesLeft = xpc_dictionary_get_int64(reply, CFPB_KEY_LEFT) != 0;
-		xpc_release(reply);
+		*changeCount = msgGetUInt(reply, CFPB_KEY_COUNT);
+		*promisesLeft = msgGetInt(reply, CFPB_KEY_LEFT) != 0;
+		msgRelease(reply);
 	}
 	return status;
 }
@@ -631,31 +894,28 @@ CFPasteboardStatus CFPasteboardResolveAllPromisedData(CFPasteboardRef pasteboard
 }
 
 CFPasteboardStatus CFPasteboardSetPasteLocation(CFPasteboardRef pasteboard, CFURLRef location) {
-	xpc_object_t request = newRequest(CFPB_OP_SET_LOCATION, pasteboard->name);
+	CFPBMessage request = newRequest(CFPB_OP_SET_LOCATION, pasteboard->name);
 	char buffer[8193];
 	CFStringRef text = location ? CFURLGetString(location) : NULL;
 	if (text == NULL || !CFStringGetCString(text, buffer, sizeof(buffer), kCFStringEncodingUTF8)) {
-		xpc_release(request);
+		msgRelease(request);
 		return kCFPasteboardInvalid;
 	}
-	xpc_dictionary_set_string(request, CFPB_KEY_LOCATION, buffer);
+	msgSetString(request, CFPB_KEY_LOCATION, buffer);
 	return perform(pasteboard, request, NULL);
 }
 
 CFPasteboardStatus CFPasteboardCopyPasteLocation(CFPasteboardRef pasteboard, CFURLRef *location) {
-	xpc_object_t reply = NULL;
+	CFPBMessage reply = NULL;
 	CFPasteboardStatus status = perform(pasteboard, newRequest(CFPB_OP_GET_LOCATION, pasteboard->name), &reply);
 	if (status != kCFPasteboardSuccess) return status;
-	const char *text = xpc_dictionary_get_string(reply, CFPB_KEY_LOCATION);
+	CFStringRef string = msgCopyString(reply, CFPB_KEY_LOCATION);
 	*location = NULL;
-	if (text != NULL) {
-		CFStringRef string = CFStringCreateWithCString(kCFAllocatorSystemDefault, text, kCFStringEncodingUTF8);
-		if (string != NULL) {
-			*location = CFURLCreateWithString(kCFAllocatorSystemDefault, string, NULL);
-			CFRelease(string);
-		}
+	if (string != NULL) {
+		*location = CFURLCreateWithString(kCFAllocatorSystemDefault, string, NULL);
+		CFRelease(string);
 	}
-	xpc_release(reply);
+	msgRelease(reply);
 	return kCFPasteboardSuccess;
 }
 
@@ -716,9 +976,10 @@ CFIndex CFPasteboardHostBridgeReplaceContents(CFStringRef name, CFArrayRef items
 	return count;
 }
 
+#if !CFPB_USE_MACH_TRANSPORT
 void __CFPasteboardAdoptServiceEndpoint(xpc_endpoint_t endpoint) {
 	pthread_mutex_lock(&gLock);
 	if (gEndpoint == NULL && gRemoteState == 0) gEndpoint = xpc_retain(endpoint);
 	pthread_mutex_unlock(&gLock);
 }
-#endif /* !defined(__ppc__) */
+#endif
