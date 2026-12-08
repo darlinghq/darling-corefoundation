@@ -4976,6 +4976,9 @@ CFURLCreateFromFSRef (CFAllocatorRef alloc, const FSRefPtr fsRef)
     Boolean isDir = false;
     static OSStatus (*FSRefMakePath_ptr)(const struct FSRef *ref, UInt8 *path, UInt32 pathBufferSize) = NULL;
 
+    if (!fsRef)
+        return NULL;
+
     if (!FSRefMakePath_ptr)
     {
         void* lib = dlopen("/System/Library/Frameworks/CoreServices.framework/CoreServices", RTLD_GLOBAL);
@@ -4988,13 +4991,13 @@ CFURLCreateFromFSRef (CFAllocatorRef alloc, const FSRefPtr fsRef)
             return NULL;
     }
 
-    if (FSRefMakePath_ptr(fsRef, (uint8_t*) path, sizeof(path)))
+    if (FSRefMakePath_ptr(fsRef, (uint8_t*) path, sizeof(path)) != 0)
         return NULL;
 
-    if (stat(path, &st))
+    if (lstat(path, &st) == 0)
         isDir = S_ISDIR(st.st_mode);
 
-    return CFURLCreateFromFileSystemRepresentation(alloc,path, strlen(path), isDir);
+    return CFURLCreateFromFileSystemRepresentation(alloc, (const UInt8 *)path, strlen(path), isDir);
 }
 
 Boolean CFURLGetFSRef(CFURLRef urlref, FSRefPtr fsref)
