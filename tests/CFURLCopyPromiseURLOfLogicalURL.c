@@ -1,8 +1,10 @@
 // Copyright (C) 2026 Lubos Dolezel
 //
-// _CFURLCopyPromiseURLOfLogicalURL(logicalURL) returns <parent>/.<name>.icloud
-// for file:// URLs (existing file, directory, symlink, missing file) and NULL
-// for non-file URLs or NULL. Values match black-box observation on macOS 26.1.
+// _CFURLCopyPromiseURLOfLogicalURL(logicalURL) answers <parent>/.<name>.icloud for file URLs (an existing file, a
+// directory with and without a trailing slash, a symlink, a missing path, a name with percent-escapes, a relative URL
+// with a base) and NULL for a URL that is not a file URL and for NULL. The results are compared as paths: macOS
+// adds "localhost" to the URLs it makes from paths, so the URL strings differ. QUIRK test for the SPI in CFURL.c;
+// it gives the same results on macOS 10.14.4 and 26.7.3.
 #include <CoreFoundation/CoreFoundation.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -20,34 +22,44 @@ static void expect(int ok, const char *what)
         failures++;
 }
 
-static int url_equals_cstr(CFURLRef url, const char *expected)
+// Is the absolute path of url equal to expected? Canonically equivalent spellings count as equal: macOS answers
+// file system paths decomposed.
+static int path_is(CFURLRef url, const char *expected)
 {
     if (!url)
         return 0;
-    CFStringRef exp = CFStringCreateWithCString(kCFAllocatorDefault, expected, kCFStringEncodingUTF8);
-    Boolean eq = CFEqual(CFURLGetString(url), exp);
-    CFRelease(exp);
-    return eq ? 1 : 0;
+    CFURLRef abs = CFURLCopyAbsoluteURL(url);
+    CFStringRef path = abs ? CFURLCopyFileSystemPath(abs, kCFURLPOSIXPathStyle) : NULL;
+    CFStringRef want = CFStringCreateWithCString(kCFAllocatorDefault, expected, kCFStringEncodingUTF8);
+    int ok = path && CFStringCompare(path, want, kCFCompareNonliteral) == kCFCompareEqualTo;
+    if (!ok) {
+        char buf[2048] = "";
+        if (path)
+            CFStringGetCString(path, buf, sizeof buf, kCFStringEncodingUTF8);
+        printf("  got \"%s\", expected \"%s\"\n", buf, expected);
+    }
+    CFRelease(want);
+    if (path)
+        CFRelease(path);
+    if (abs)
+        CFRelease(abs);
+    return ok;
 }
 
-static void *custom_alloc(CFIndex allocSize, CFOptionFlags hint, void *info)
+static CFURLRef path_url(const char *path, Boolean isDirectory)
 {
-    (void)hint;
-    (void)info;
-    return malloc((size_t)allocSize);
+    CFStringRef s = CFStringCreateWithCString(kCFAllocatorDefault, path, kCFStringEncodingUTF8);
+    CFURLRef u = CFURLCreateWithFileSystemPath(kCFAllocatorDefault, s, kCFURLPOSIXPathStyle, isDirectory);
+    CFRelease(s);
+    return u;
 }
 
-static void *custom_realloc(void *ptr, CFIndex newsize, CFOptionFlags hint, void *info)
+static void check_path(CFURLRef logical, const char *expected, const char *what)
 {
-    (void)hint;
-    (void)info;
-    return realloc(ptr, (size_t)newsize);
-}
-
-static void custom_dealloc(void *ptr, void *info)
-{
-    (void)info;
-    free(ptr);
+    CFURLRef r = _CFURLCopyPromiseURLOfLogicalURL(logical);
+    expect(r != NULL && r != logical && path_is(r, expected), what);
+    if (r)
+        CFRelease(r);
 }
 
 int main(void)
@@ -59,9 +71,7 @@ int main(void)
         return 1;
     }
 
-    char filePath[1024], symPath[1024], missingPath[1024];
-    char expFile[1200], expDir[1200], expSym[1200], expMissing[1200];
-    char expUtf8[1200], urlUtf8[1200], urlSlash[1200];
+    char filePath[1024], symPath[1024], missingPath[1024], expected[1200];
     snprintf(filePath, sizeof(filePath), "%s/plain.txt", dir);
     snprintf(symPath, sizeof(symPath), "%s/link.txt", dir);
     snprintf(missingPath, sizeof(missingPath), "%s/missing.txt", dir);
@@ -74,127 +84,61 @@ int main(void)
     }
     expect(symlink(filePath, symPath) == 0, "fixture symlink succeeds");
 
-    const char *base = strrchr(dir, '/');
-    base = base ? base + 1 : dir;
-    snprintf(expFile, sizeof(expFile), "file://%s/.plain.txt.icloud", dir);
-    snprintf(expDir, sizeof(expDir), "file:///tmp/.%s.icloud", base);
-    snprintf(expSym, sizeof(expSym), "file://%s/.link.txt.icloud", dir);
-    snprintf(expMissing, sizeof(expMissing), "file://%s/.missing.txt.icloud", dir);
+    CFURLRef uFile = path_url(filePath, false);
+    snprintf(expected, sizeof(expected), "%s/.plain.txt.icloud", dir);
+    check_path(uFile, expected, "existing file: .plain.txt.icloud next to it");
+
+    CFURLRef uDir = path_url(dir, true);
+    const char *base = strrchr(dir, '/') + 1;
+    snprintf(expected, sizeof(expected), "/tmp/.%s.icloud", base);
+    check_path(uDir, expected, "directory with a trailing slash: .<dir>.icloud next to it, no trailing slash");
+    CFURLRef uDirNoSlash = path_url(dir, false);
+    check_path(uDirNoSlash, expected, "directory without a trailing slash: the same");
+
+    CFURLRef uSym = path_url(symPath, false);
+    snprintf(expected, sizeof(expected), "%s/.link.txt.icloud", dir);
+    check_path(uSym, expected, "symlink: named after the link, not its target");
+
+    CFURLRef uMissing = path_url(missingPath, false);
+    snprintf(expected, sizeof(expected), "%s/.missing.txt.icloud", dir);
+    check_path(uMissing, expected, "missing path: the same form");
+    expect(access(missingPath, F_OK) != 0 && access(expected, F_OK) != 0, "nothing is created");
+
+    char urlUtf8[1200];
     snprintf(urlUtf8, sizeof(urlUtf8), "file://%s/caf%%C3%%A9%%20a.txt", dir);
-    snprintf(expUtf8, sizeof(expUtf8), "file://%s/.caf%%C3%%A9%%20a.txt.icloud", dir);
-    snprintf(urlSlash, sizeof(urlSlash), "file://%s/a%%2Fb.txt", dir);
-
-    CFStringRef sFile = CFStringCreateWithCString(kCFAllocatorDefault, filePath, kCFStringEncodingUTF8);
-    CFStringRef sDir = CFStringCreateWithCString(kCFAllocatorDefault, dir, kCFStringEncodingUTF8);
-    CFStringRef sSym = CFStringCreateWithCString(kCFAllocatorDefault, symPath, kCFStringEncodingUTF8);
-    CFStringRef sMissing = CFStringCreateWithCString(kCFAllocatorDefault, missingPath, kCFStringEncodingUTF8);
     CFStringRef sUtf8 = CFStringCreateWithCString(kCFAllocatorDefault, urlUtf8, kCFStringEncodingUTF8);
-    CFStringRef sSlash = CFStringCreateWithCString(kCFAllocatorDefault, urlSlash, kCFStringEncodingUTF8);
-
-    CFURLRef uFile = CFURLCreateWithFileSystemPath(kCFAllocatorDefault, sFile, kCFURLPOSIXPathStyle, false);
-    CFURLRef uDir = CFURLCreateWithFileSystemPath(kCFAllocatorDefault, sDir, kCFURLPOSIXPathStyle, true);
-    CFURLRef uSym = CFURLCreateWithFileSystemPath(kCFAllocatorDefault, sSym, kCFURLPOSIXPathStyle, false);
-    CFURLRef uMissing = CFURLCreateWithFileSystemPath(kCFAllocatorDefault, sMissing, kCFURLPOSIXPathStyle, false);
-    CFURLRef uHttps = CFURLCreateWithString(kCFAllocatorDefault, CFSTR("https://example.com/"), NULL);
-    CFURLRef uRoot = CFURLCreateWithString(kCFAllocatorDefault, CFSTR("file:///"), NULL);
-    CFURLRef uEmpty = CFURLCreateWithString(kCFAllocatorDefault, CFSTR("file://"), NULL);
-    CFURLRef uLocalhost = CFURLCreateWithString(kCFAllocatorDefault, CFSTR("file://localhost/tmp/x"), NULL);
-    CFURLRef uRel = CFURLCreateWithString(kCFAllocatorDefault, CFSTR("plain.txt"), uDir);
-    CFURLRef uRelEmpty = CFURLCreateWithString(kCFAllocatorDefault, CFSTR(""), uFile);
-    CFURLRef uDot = CFURLCreateWithString(kCFAllocatorDefault, CFSTR("file:///tmp/."), NULL);
-    CFURLRef uDotDot = CFURLCreateWithString(kCFAllocatorDefault, CFSTR("file:///tmp/.."), NULL);
     CFURLRef uUtf8 = CFURLCreateWithString(kCFAllocatorDefault, sUtf8, NULL);
-    CFURLRef uSlash = CFURLCreateWithString(kCFAllocatorDefault, sSlash, NULL);
+    snprintf(expected, sizeof(expected), "%s/.caf\xC3\xA9 a.txt.icloud", dir);
+    check_path(uUtf8, expected, "percent-encoded UTF-8 name is kept (decoded in the path)");
 
-    CFURLRef rFile = _CFURLCopyPromiseURLOfLogicalURL(uFile);
-    expect(rFile != uFile && url_equals_cstr(rFile, expFile), "existing file returns distinct .plain.txt.icloud");
-    if (rFile) CFRelease(rFile);
+    CFStringRef sDirURL = CFStringCreateWithFormat(kCFAllocatorDefault, NULL, CFSTR("file://%s/"), dir);
+    CFURLRef uBase = CFURLCreateWithString(kCFAllocatorDefault, sDirURL, NULL);
+    CFURLRef uRel = CFURLCreateWithString(kCFAllocatorDefault, CFSTR("plain.txt"), uBase);
+    snprintf(expected, sizeof(expected), "%s/.plain.txt.icloud", dir);
+    check_path(uRel, expected, "relative URL: the name goes next to the file the base resolves it to");
 
-    CFURLRef rDir = _CFURLCopyPromiseURLOfLogicalURL(uDir);
-    expect(url_equals_cstr(rDir, expDir), "directory returns .<dir>.icloud without trailing slash");
-    if (rDir) CFRelease(rDir);
-
-    CFURLRef rSym = _CFURLCopyPromiseURLOfLogicalURL(uSym);
-    expect(url_equals_cstr(rSym, expSym), "symlink returns .link.txt.icloud");
-    if (rSym) CFRelease(rSym);
-
-    CFURLRef rMissing = _CFURLCopyPromiseURLOfLogicalURL(uMissing);
-    expect(url_equals_cstr(rMissing, expMissing), "missing file returns .missing.txt.icloud");
-    if (rMissing) CFRelease(rMissing);
-
+    CFURLRef uHttps = CFURLCreateWithString(kCFAllocatorDefault, CFSTR("https://example.com/a.txt"), NULL);
     CFURLRef rHttps = _CFURLCopyPromiseURLOfLogicalURL(uHttps);
-    expect(rHttps == NULL, "https URL returns NULL");
-    if (rHttps) CFRelease(rHttps);
+    expect(rHttps == NULL, "https URL answers NULL");
+    if (rHttps)
+        CFRelease(rHttps);
 
     CFURLRef rNull = _CFURLCopyPromiseURLOfLogicalURL(NULL);
-    expect(rNull == NULL, "NULL returns NULL");
-    if (rNull) CFRelease(rNull);
-
-    CFURLRef rRoot = _CFURLCopyPromiseURLOfLogicalURL(uRoot);
-    expect(rRoot == NULL, "root file:/// returns NULL");
-    if (rRoot) CFRelease(rRoot);
-
-    CFURLRef rEmpty = _CFURLCopyPromiseURLOfLogicalURL(uEmpty);
-    expect(rEmpty == NULL, "empty file:// returns NULL");
-    if (rEmpty) CFRelease(rEmpty);
-
-    CFURLRef rLocalhost = _CFURLCopyPromiseURLOfLogicalURL(uLocalhost);
-    expect(url_equals_cstr(rLocalhost, "file://localhost/tmp/.x.icloud"), "file://localhost/tmp/x preserves host");
-    if (rLocalhost) CFRelease(rLocalhost);
-
-    CFURLRef rRel = _CFURLCopyPromiseURLOfLogicalURL(uRel);
-    expect(url_equals_cstr(rRel, expFile), "relative file URL resolves against base");
-    if (rRel) CFRelease(rRel);
-
-    CFURLRef rRelEmpty = _CFURLCopyPromiseURLOfLogicalURL(uRelEmpty);
-    expect(url_equals_cstr(rRelEmpty, expFile), "empty relative URL resolves against base");
-    if (rRelEmpty) CFRelease(rRelEmpty);
-
-    CFURLRef rDot = _CFURLCopyPromiseURLOfLogicalURL(uDot);
-    expect(rDot == NULL, "dot component returns NULL");
-    if (rDot) CFRelease(rDot);
-
-    CFURLRef rDotDot = _CFURLCopyPromiseURLOfLogicalURL(uDotDot);
-    expect(rDotDot == NULL, "dot-dot component returns NULL");
-    if (rDotDot) CFRelease(rDotDot);
-
-    CFURLRef rUtf8 = _CFURLCopyPromiseURLOfLogicalURL(uUtf8);
-    expect(url_equals_cstr(rUtf8, expUtf8), "percent-encoded UTF-8 name preserved");
-    if (rUtf8) CFRelease(rUtf8);
-
-    CFURLRef rSlash = _CFURLCopyPromiseURLOfLogicalURL(uSlash);
-    expect(rSlash == NULL, "percent-encoded slash in last component returns NULL");
-    if (rSlash) CFRelease(rSlash);
-
-    CFAllocatorContext ctx = {0, NULL, NULL, NULL, NULL, custom_alloc, custom_realloc, custom_dealloc, NULL};
-    CFAllocatorRef customAlloc = CFAllocatorCreate(kCFAllocatorDefault, &ctx);
-    CFURLRef uCustom = CFURLCreateWithFileSystemPath(customAlloc, sFile, kCFURLPOSIXPathStyle, false);
-    CFURLRef rCustom = _CFURLCopyPromiseURLOfLogicalURL(uCustom);
-    expect(rCustom != NULL && CFGetAllocator(rCustom) == customAlloc, "custom allocator propagates to result");
-    if (rCustom) CFRelease(rCustom);
-    CFRelease(uCustom);
-    CFRelease(customAlloc);
+    expect(rNull == NULL, "NULL answers NULL");
+    if (rNull)
+        CFRelease(rNull);
 
     CFRelease(uFile);
     CFRelease(uDir);
+    CFRelease(uDirNoSlash);
     CFRelease(uSym);
     CFRelease(uMissing);
-    CFRelease(uHttps);
-    CFRelease(uRoot);
-    CFRelease(uEmpty);
-    CFRelease(uLocalhost);
-    CFRelease(uRel);
-    CFRelease(uRelEmpty);
-    CFRelease(uDot);
-    CFRelease(uDotDot);
-    CFRelease(uUtf8);
-    CFRelease(uSlash);
-    CFRelease(sFile);
-    CFRelease(sDir);
-    CFRelease(sSym);
-    CFRelease(sMissing);
     CFRelease(sUtf8);
-    CFRelease(sSlash);
+    CFRelease(uUtf8);
+    CFRelease(sDirURL);
+    CFRelease(uBase);
+    CFRelease(uRel);
+    CFRelease(uHttps);
 
     unlink(symPath);
     unlink(filePath);

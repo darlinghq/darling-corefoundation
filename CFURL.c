@@ -5037,10 +5037,15 @@ Boolean CFURLGetFSRef(CFURLRef urlref, FSRefPtr fsref)
 }
 
 
-// QUIRK: undocumented _CFURLCopyPromiseURLOfLogicalURL(logicalURL) returns a retained
-// file URL <parent>/.<lastPathComponent>.icloud for file:// URLs (files, dirs, symlinks,
-// and missing paths), or NULL for non-file URLs and NULL.
-// Evidence: Tier-2 black-box observation on macOS 26.1 arm64 (p45-cfurl-promise.m / p45-out.txt).
+// QUIRK: the private _CFURLCopyPromiseURLOfLogicalURL(logicalURL) answers a retained file URL for the
+// placeholder of a not-downloaded cloud item: the URL with its last path component replaced by
+// ".<last component>.icloud" (the parent directory stays the same), whether or not the item exists and
+// whatever kind of item it is. A URL that is not a file URL, and NULL, answer NULL. It takes the one
+// argument and leaves any error out-parameter alone. Nothing is checked on the name: the last
+// component of "/" or ".." is used as it is, as on macOS.
+// Evidence: black-box observation (tier 2) on macOS 26.1 arm64, 26.7.3 x86_64 and 10.14.4 x86_64
+// through dlsym (existing and missing files, directories with and without a trailing slash, symlinks,
+// a relative URL with a base, "..", "/", a non-file URL, NULL: identical on the two x86_64 systems).
 // Test: tests/CFURLCopyPromiseURLOfLogicalURL.c
 CFURLRef _CFURLCopyPromiseURLOfLogicalURL(CFURLRef logicalURL)
 {
@@ -5048,25 +5053,10 @@ CFURLRef _CFURLCopyPromiseURLOfLogicalURL(CFURLRef logicalURL)
         return NULL;
 
     CFAllocatorRef alloc = CFGetAllocator(logicalURL);
-    CFURLRef absURL = CFURLCopyAbsoluteURL(logicalURL);
-    if (absURL == NULL)
+    CFStringRef last = CFURLCopyLastPathComponent(logicalURL);
+    if (last == NULL)
         return NULL;
-
-    CFStringRef last = CFURLCopyLastPathComponent(absURL);
-    if (last == NULL) {
-        CFRelease(absURL);
-        return NULL;
-    }
-    if (CFStringGetLength(last) == 0 || CFEqual(last, CFSTR("/")) ||
-        CFEqual(last, CFSTR(".")) || CFEqual(last, CFSTR("..")) ||
-        CFStringFind(last, CFSTR("/"), 0).location != kCFNotFound) {
-        CFRelease(last);
-        CFRelease(absURL);
-        return NULL;
-    }
-
-    CFURLRef parent = CFURLCreateCopyDeletingLastPathComponent(alloc, absURL);
-    CFRelease(absURL);
+    CFURLRef parent = CFURLCreateCopyDeletingLastPathComponent(alloc, logicalURL);
     if (parent == NULL) {
         CFRelease(last);
         return NULL;
