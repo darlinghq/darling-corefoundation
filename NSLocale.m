@@ -53,6 +53,7 @@ NSString *const NSPersianCalendar = @"persian";
 NSString *const NSIndianCalendar = @"indian";
 NSString *const NSISO8601Calendar = @"iso8601";
 
+NSString *const NSLocaleCalendarIdentifier = @"calendar";
 NSString *const NSLocaleCalendarIdentifierKey = @"calendar";
 NSString *const NSLocaleCalendarKey = @"kCFLocaleCalendarKey";
 NSString *const NSLocaleCollationIdentifierKey = @"collation";
@@ -69,6 +70,14 @@ NSString *const NSLocaleMeasurementSystemKey = @"kCFLocaleMeasurementSystemKey";
 NSString *const NSLocaleScriptCodeKey = @"kCFLocaleScriptCodeKey";
 NSString *const NSLocaleUsesMetricSystemKey = @"kCFLocaleUsesMetricSystemKey";
 NSString *const NSLocaleVariantCodeKey = @"kCFLocaleVariantCodeKey";
+
+// QUIRK: public NSDateFormatter keys that macOS exports from CoreFoundation, with the name of the matching CFDateFormatter
+// key as the value. Not documented. Evidence (tier 2): black-box observation on macOS 26.7.3 (symbol image and value
+// read through dlsym). Test: darling-foundation tests/nsopaque-string-constants.m
+NSString *const NSDateFormatterPatternCharacterKey = @"kCFDateFormatterPatternCharacterKey";
+NSString *const NSDateFormatterPatternLiteralKey = @"kCFDateFormatterPatternLiteralKey";
+NSString *const NSDateFormatterPatternRangeKey = @"kCFDateFormatterPatternRangeKey";
+NSString *const NSDateFormatterPatternStringKey = @"kCFDateFormatterPatternStringKey";
 
 @implementation NSLocale
 

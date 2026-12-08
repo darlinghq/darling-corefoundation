@@ -126,6 +126,7 @@ NSString *const NSURLVolumeNameKey = @"NSURLVolumeNameKey";
 NSString *const NSURLVolumeLocalizedNameKey = @"NSURLVolumeLocalizedNameKey";
 NSString *const NSURLIsUbiquitousItemKey = @"NSURLIsUbiquitousItemKey";
 NSString *const NSURLUbiquitousItemHasUnresolvedConflictsKey = @"NSURLUbiquitousItemHasUnresolvedConflictsKey";
+NSString *const NSURLUbiquitousSharedItemOwnerNameKey = @"NSURLUbiquitousSharedItemOwnerNameKey";
 NSString *const NSURLUbiquitousItemIsDownloadedKey = @"NSURLUbiquitousItemIsDownloadedKey";
 NSString *const NSURLUbiquitousItemIsDownloadingKey = @"NSURLUbiquitousItemIsDownloadingKey";
 NSString *const NSURLUbiquitousItemIsUploadedKey = @"NSURLUbiquitousItemIsUploadedKey";
