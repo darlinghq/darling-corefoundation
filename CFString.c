@@ -6066,6 +6066,8 @@ CONST_STRING_DECL(_kCFStringFormatMetadataSpecifierRangeLengthInFormatStringKey,
 CONST_STRING_DECL(_kCFStringFormatMetadataReplacementRangeLocationKey, "ReplacementLocation")
 CONST_STRING_DECL(_kCFStringFormatMetadataReplacementRangeLengthKey, "ReplacementLength")
 CONST_STRING_DECL(_kCFStringFormatMetadataArgumentObjectKey, "Object")
+// swift-corelibs-foundation Sources/CoreFoundation/CFString.c:58 (tag swift-6.3.3-RELEASE, Apache-2.0)
+CONST_STRING_DECL(_kCFStringFormatMetadataArgumentNumberKey, "Number")
 
 static void __CFStringFormatSetIndex(CFMutableDictionaryRef dict, CFStringRef key, CFIndex value) {
     CFNumberRef number = CFNumberCreate(kCFAllocatorSystemDefault, kCFNumberCFIndexType, &value);

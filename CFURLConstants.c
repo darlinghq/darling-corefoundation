@@ -172,3 +172,42 @@ const CFStringRef _kCFURLVolumeRefNumKey = CFSTR("_NSURLVolumeRefNumKey");
 const CFStringRef _kCFURLVolumeUUIDStringKey = CFSTR("NSURLVolumeUUIDStringKey");
 const CFStringRef _kCFURLVolumeiDiskUserNameKey = CFSTR("_NSURLVolumeiDiskUserNameKey");
 const CFStringRef _kCFURLWriterBundleIdentifierKey = CFSTR("_NSURLWriterBundleIdentifierKey");
+
+// Constants that Apple frameworks served from the shared cache bind at load time as data imports. The open-source ones
+// below use the value of the swift-corelibs-foundation definition: Sources/CoreFoundation/CFURL.c at tag
+// swift-6.3.3-RELEASE (Apache-2.0), kCFURLKeysOfUnsetValuesKey line 5310, kCFURLApplicationIsScriptableKey line 5380,
+// kCFURLFileProtectionNone/Complete/CompleteUnlessOpen/CompleteUntilFirstUserAuthentication lines 5430-5433 (all inside
+// #if DEPLOYMENT_RUNTIME_SWIFT there, so not built here).
+// Test: tests/open-source-constants.c
+const CFStringRef kCFURLKeysOfUnsetValuesKey = CFSTR("NSURLKeysOfUnsetValuesKey");
+const CFStringRef kCFURLApplicationIsScriptableKey = CFSTR("NSURLApplicationIsScriptableKey");
+const CFStringRef kCFURLFileProtectionNone = CFSTR("NSURLFileProtectionNone");
+const CFStringRef kCFURLFileProtectionComplete = CFSTR("NSURLFileProtectionComplete");
+const CFStringRef kCFURLFileProtectionCompleteUnlessOpen = CFSTR("NSURLFileProtectionCompleteUnlessOpen");
+const CFStringRef kCFURLFileProtectionCompleteUntilFirstUserAuthentication = CFSTR("NSURLFileProtectionCompleteUntilFirstUserAuthentication");
+
+// QUIRK (inference tier, project rule for undocumented string keys): the name and type of each constant below are
+// declared in open source (swift-corelibs-foundation Sources/CoreFoundation/include/CFURLPriv.h at tag
+// swift-6.3.3-RELEASE: lines 240 and 244 for _kCFURLApplicationArchitecturesKey and _kCFURLApplicationSupportedRegionsKey,
+// lines 842-848 for the bookmark keys), but no open-source file defines its value. The string is the constant's own
+// name, not a claim about Apple's value, and no behaviour is claimed for it.
+// Test: tests/opaque-constants.c
+const CFStringRef _kCFURLApplicationArchitecturesKey = CFSTR("_kCFURLApplicationArchitecturesKey");
+const CFStringRef _kCFURLApplicationSupportedRegionsKey = CFSTR("_kCFURLApplicationSupportedRegionsKey");
+const CFStringRef kCFURLBookmarkOriginalPathKey = CFSTR("kCFURLBookmarkOriginalPathKey");
+const CFStringRef kCFURLBookmarkOriginalRelativePathKey = CFSTR("kCFURLBookmarkOriginalRelativePathKey");
+const CFStringRef kCFURLBookmarkOriginalRelativePathComponentsArrayKey = CFSTR("kCFURLBookmarkOriginalRelativePathComponentsArrayKey");
+const CFStringRef kCFURLBookmarkOriginalVolumeNameKey = CFSTR("kCFURLBookmarkOriginalVolumeNameKey");
+const CFStringRef kCFURLBookmarkFileProviderStringKey = CFSTR("kCFURLBookmarkFileProviderStringKey");
+const CFStringRef _kCFURLBookmarkURLStringKey = CFSTR("_kCFURLBookmarkURLStringKey");
+
+// QUIRK (inference tier, project rule for undocumented string keys): opaque string constants with no public or
+// open-source declaration. The only evidence is each export name, which dyld's collect-missing mode logged while Apple
+// frameworks from the shared cache read them as data (no disassembly). Each is a
+// notification-object name or a provider-type value of the same family as the constants defined next to it, so it is a
+// CFString; the string is the constant's own name, not a claim about Apple's value, and no behaviour is claimed.
+// Test: tests/opaque-constants.c
+const CFStringRef kCFManagedPreferencesMCXObjectName = CFSTR("kCFManagedPreferencesMCXObjectName");
+const CFStringRef kCFPreferencesWebServicesProviderTypeImageSearch = CFSTR("kCFPreferencesWebServicesProviderTypeImageSearch");
+const CFStringRef kCFPreferencesWebServicesProviderTypeMap = CFSTR("kCFPreferencesWebServicesProviderTypeMap");
+const CFStringRef kCFPreferencesWebServicesProviderTypeWebSearch = CFSTR("kCFPreferencesWebServicesProviderTypeWebSearch");
