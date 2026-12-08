@@ -576,6 +576,10 @@ CFArrayRef _CFURLCreateDisplayPathComponentsArray(CFURLRef url, CFErrorRef *erro
 CF_EXPORT
 Boolean _CFURLIsFileURL(CFURLRef url) CF_AVAILABLE(10_6, 4_0);
 
+/* Returns the iCloud promise URL (<parent>/.<name>.icloud) for a file URL, or NULL. */
+CF_EXPORT
+CFURLRef _CFURLCopyPromiseURLOfLogicalURL(CFURLRef logicalURL);
+
 /* Deprecated and scheduled for removal in 10.10/8.0 - Use the public API CFURLIsFileReferenceURL() */
 CF_EXPORT
 Boolean _CFURLIsFileReferenceURL(CFURLRef url) CF_DEPRECATED(10_6, 10_9, 4_0, 7_0);

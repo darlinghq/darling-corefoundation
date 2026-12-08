@@ -5036,3 +5036,51 @@ Boolean CFURLGetFSRef(CFURLRef urlref, FSRefPtr fsref)
     return rv;
 }
 
+
+// QUIRK: undocumented _CFURLCopyPromiseURLOfLogicalURL(logicalURL) returns a retained
+// file URL <parent>/.<lastPathComponent>.icloud for file:// URLs (files, dirs, symlinks,
+// and missing paths), or NULL for non-file URLs and NULL.
+// Evidence: Tier-2 black-box observation on macOS 26.1 arm64 (p45-cfurl-promise.m / p45-out.txt).
+// Test: tests/CFURLCopyPromiseURLOfLogicalURL.c
+CFURLRef _CFURLCopyPromiseURLOfLogicalURL(CFURLRef logicalURL)
+{
+    if (logicalURL == NULL || !_CFURLIsFileURL(logicalURL))
+        return NULL;
+
+    CFAllocatorRef alloc = CFGetAllocator(logicalURL);
+    CFURLRef absURL = CFURLCopyAbsoluteURL(logicalURL);
+    if (absURL == NULL)
+        return NULL;
+
+    CFStringRef last = CFURLCopyLastPathComponent(absURL);
+    if (last == NULL) {
+        CFRelease(absURL);
+        return NULL;
+    }
+    if (CFStringGetLength(last) == 0 || CFEqual(last, CFSTR("/")) ||
+        CFEqual(last, CFSTR(".")) || CFEqual(last, CFSTR("..")) ||
+        CFStringFind(last, CFSTR("/"), 0).location != kCFNotFound) {
+        CFRelease(last);
+        CFRelease(absURL);
+        return NULL;
+    }
+
+    CFURLRef parent = CFURLCreateCopyDeletingLastPathComponent(alloc, absURL);
+    CFRelease(absURL);
+    if (parent == NULL) {
+        CFRelease(last);
+        return NULL;
+    }
+
+    CFStringRef promiseName = CFStringCreateWithFormat(alloc, NULL, CFSTR(".%@.icloud"), last);
+    CFRelease(last);
+    if (promiseName == NULL) {
+        CFRelease(parent);
+        return NULL;
+    }
+
+    CFURLRef promiseURL = CFURLCreateCopyAppendingPathComponent(alloc, parent, promiseName, false);
+    CFRelease(promiseName);
+    CFRelease(parent);
+    return promiseURL;
+}
