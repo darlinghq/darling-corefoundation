@@ -23,6 +23,7 @@ typedef struct __CFAttributedString
     __CFRunArrayItem    **_attributes;
     CFIndex             _runArrayCount;
     Boolean             _isMutable;
+    Boolean             _stringIsMutable; // _string is a mutable string that only this object has made
 } __CFAttributedString;
 
 static void mergeIntoDictionary(const void* key, const void* value, void* context) {
@@ -422,6 +423,7 @@ CFAttributedStringRef CFAttributedStringCreate(CFAllocatorRef alloc, CFStringRef
     newObj->_attributes = NULL;
     newObj->_runArrayCount = 0;
     newObj->_isMutable = false;
+    newObj->_stringIsMutable = false;
     _CFAttributedStringCreateAttributes(alloc, newObj, attributes, CFStringGetLength(str));
     return (CFAttributedStringRef)newObj;
 }
@@ -575,11 +577,23 @@ CFTypeRef CFAttributedStringGetAttributeAndLongestEffectiveRange(CFAttributedStr
     return retVal;
 }
 
+// The string of a mutable attributed string is a mutable string of its own from the start, which the replacements change
+// in place: CFAttributedStringGetString returns it, and a caller may keep it while the attributed string changes (the
+// documented behaviour is that it is the live backing store), so it must not be replaced by another string and released.
+static void __CFAttributedStringMakeMutable(__CFAttributedString *ptr)
+{
+    CFMutableStringRef str = CFStringCreateMutableCopy(NULL, 0, ptr->_string);
+    CFRelease(ptr->_string);
+    ptr->_string = str;
+    ptr->_stringIsMutable = true;
+    ptr->_isMutable = true;
+}
+
 CFMutableAttributedStringRef CFAttributedStringCreateMutableCopy(CFAllocatorRef alloc, CFIndex maxLength, CFAttributedStringRef aStr)
 {
     CFMutableAttributedStringRef retVal = (CFMutableAttributedStringRef)CFAttributedStringCreate(alloc, CFAttributedStringGetString(aStr), NULL);
     _CFRunArrayCopy((__CFAttributedString *)retVal, (__CFAttributedString *)aStr);
-    ((__CFAttributedString *)retVal)->_isMutable = true;
+    __CFAttributedStringMakeMutable((__CFAttributedString *)retVal);
     return retVal;
 }
 
@@ -588,7 +602,7 @@ CFMutableAttributedStringRef CFAttributedStringCreateMutable(CFAllocatorRef allo
     // iOS also seems to ignore the maxLength parameter - it's passed to CFStringCreateMutable, but at most is used as
     // a hint - not as an absolute limit as implied by docs.
     CFMutableAttributedStringRef retVal = (CFMutableAttributedStringRef)CFAttributedStringCreate(alloc, CFSTR(""), NULL);
-    ((__CFAttributedString *)retVal)->_isMutable = true;
+    __CFAttributedStringMakeMutable((__CFAttributedString *)retVal);
     return retVal;
 }
 
@@ -598,10 +612,14 @@ void CFAttributedStringReplaceString(CFMutableAttributedStringRef aStr, CFRange 
     CFIndex adding = CFStringGetLength(replacement);
     __CFAttributedString *ptr = (struct __CFAttributedString *)aStr;
     CFIndex oldLength = CFStringGetLength(ptr->_string);
-    CFMutableStringRef str = CFStringCreateMutableCopy(NULL, 0, ptr->_string);
-    CFStringReplace(str, range, replacement);
-    CFRelease(ptr->_string);
-    ptr->_string = str;
+    if (!ptr->_stringIsMutable)
+    {
+        CFMutableStringRef copy = CFStringCreateMutableCopy(NULL, 0, ptr->_string);
+        CFRelease(ptr->_string);
+        ptr->_string = copy;
+        ptr->_stringIsMutable = true;
+    }
+    CFStringReplace((CFMutableStringRef)ptr->_string, range, replacement);
 
     if (oldLength == 0)
     {
@@ -753,7 +771,12 @@ void CFAttributedStringEndEditing(CFMutableAttributedStringRef aStr)
 
 void _CFAttributedStringSetMutable(CFAttributedStringRef aStr, Boolean isMutable)
 {
-    ((__CFAttributedString *)aStr)->_isMutable = isMutable;
+    __CFAttributedString *ptr = (__CFAttributedString *)aStr;
+    if (isMutable && !ptr->_stringIsMutable)
+    {
+        __CFAttributedStringMakeMutable(ptr);
+    }
+    ptr->_isMutable = isMutable;
 }
 
 Boolean _CFAttributedStringIsMutable(CFAttributedStringRef aStr)
