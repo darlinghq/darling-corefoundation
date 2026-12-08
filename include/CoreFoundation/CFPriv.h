@@ -281,6 +281,12 @@ CF_EXPORT Boolean _CFExecutableLinkedOnOrAfter(CFSystemVersion version);
    CFBundleShortVersionString below the version (see CFAppVersionCheck.c). */
 CF_EXPORT Boolean _CFAppVersionCheckLessThan(CFStringRef bundleID, int linkedOnAnOlderSystemThan, double versionNumberLessThan);
 
+/* True when the running application has the bundle identifier; the second argument is never read. */
+CF_EXPORT Boolean _CFAppVersionCheck(CFStringRef bundleID, void *secondArgument, int thirdArgument);
+
+/* _CFAppVersionCheckLessThan without the linked-on argument. */
+CF_EXPORT Boolean _CFAppVersionLessThan(CFStringRef bundleID, double versionNumberLessThan);
+
 
 typedef CF_ENUM(CFIndex, CFStringCharacterClusterType) {
     kCFStringGraphemeCluster = 1, /* Unicode Grapheme Cluster */
