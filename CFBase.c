@@ -720,6 +720,22 @@ void CFAllocatorDeallocate(CFAllocatorRef allocator, void *ptr) {
     }
 }
 
+// QUIRK: frameworks from the system cache import CFAllocatorAllocateTyped and CFAllocatorReallocateTyped from CoreFoundation;
+// both do what CFAllocatorAllocate and CFAllocatorReallocate do, and the type descriptor is ignored because the allocator
+// callbacks of this CoreFoundation have no descriptor parameter. Evidence (inference tier, owner review needed): the names come
+// from the loader's diagnostic for a missing function; for CFAllocatorAllocateTyped one run-time sample in a Darling guest shows
+// a framework calling it with a pointer, 24, a 64-bit value and 0 (read as allocator, size, descriptor, hint: the size position
+// is clear, the descriptor and hint split and the allocator pointer are inferences); no call of CFAllocatorReallocateTyped
+// was observed, its parameters follow the same pattern by analogy. Affected OS versions: unknown. Test: tests/cf-allocator-typed.c.
+// The declarations are in CFInternal.h because the public headers (swift-corelibs-foundation) have none.
+void *CFAllocatorAllocateTyped(CFAllocatorRef allocator, CFIndex size, uint64_t descriptor, CFOptionFlags hint) {
+    return CFAllocatorAllocate(allocator, size, hint);
+}
+
+void *CFAllocatorReallocateTyped(CFAllocatorRef allocator, void *ptr, CFIndex newsize, uint64_t descriptor, CFOptionFlags hint) {
+    return CFAllocatorReallocate(allocator, ptr, newsize, hint);
+}
+
 CFIndex CFAllocatorGetPreferredSizeForSize(CFAllocatorRef allocator, CFIndex size, CFOptionFlags hint) {
     CFAllocatorPreferredSizeCallBack prefFunc;
     CFIndex newsize = 0;

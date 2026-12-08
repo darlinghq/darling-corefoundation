@@ -111,6 +111,10 @@ CF_EXTERN_C_BEGIN
 
 #include <CoreFoundation/ForFoundationOnly.h>
 
+// Typed allocation: the type descriptor is a 64-bit value chosen by the caller (see the QUIRK note in CFBase.c).
+CF_EXPORT void *CFAllocatorAllocateTyped(CFAllocatorRef allocator, CFIndex size, uint64_t descriptor, CFOptionFlags hint);
+CF_EXPORT void *CFAllocatorReallocateTyped(CFAllocatorRef allocator, void *ptr, CFIndex newsize, uint64_t descriptor, CFOptionFlags hint);
+
 CF_EXPORT const char *_CFProcessName(void);
 CF_EXPORT CFStringRef _CFProcessNameString(void);
 CF_PRIVATE CFStringRef _CFPreferencesCurrentApplicationName(void);
