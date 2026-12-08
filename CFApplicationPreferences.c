@@ -45,6 +45,8 @@ static void updateDictRep(_CFApplicationPreferences *self);
 static void _CFApplicationPreferencesSetSearchList(_CFApplicationPreferences *self, CFArrayRef newSearchList);
 Boolean _CFApplicationPreferencesContainsDomainNoLock(_CFApplicationPreferences *self, CFPreferencesDomainRef domain);
 static CFTypeRef _CFApplicationPreferencesCreateValueForKey2(_CFApplicationPreferences *self, CFStringRef defaultName);
+static void __CFApplicationPreferencesAttachRegistrationDomain(_CFApplicationPreferences *self);
+static CFPreferencesDomainRef __CFRegistrationDomainIfExists(void); // see the end of the file
 
 // Right now, nothing is getting destroyed pretty much ever.  We probably don't want this to be the case, but it's very tricky - domains live in the cache as well as a given application's preferences, and since they're not CFTypes, there's no reference count.  Also, it's not clear we ever want domains destroyed.  When they're synchronized, they clear their internal state (to force reading from the disk again), so they're not very big.... REW, 12/17/98
 
@@ -275,11 +277,21 @@ static CFMutableDictionaryRef computeDictRep(_CFApplicationPreferences *self, Bo
     dictRep = CFDictionaryCreateMutable(alloc, 0, &kCFTypeDictionaryKeyCallBacks, & kCFTypeDictionaryValueCallBacks);
     _CFDictionarySetCapacity(dictRep, 260);	// avoid lots of rehashing
     
+    // The registration domain has the lowest priority wherever it sits in the list: it goes in first
+    CFPreferencesDomainRef registration = __CFRegistrationDomainIfExists(); // takes only __CFRegistrationDomainLock, which no code holds while it takes the preferences lock
+    if (registration && CFArrayContainsValue(searchList, CFRangeMake(0, cnt), registration)) {
+        subdomainDict = _CFPreferencesDomainDeepCopyDictionary(registration);
+        if (subdomainDict) {
+            CFDictionaryApplyFunction(subdomainDict, __addKeysAndValues, dictRep);
+            CFRelease(subdomainDict);
+        }
+    }
+
     // For each subdomain triplet in the domain, iterate over dictionaries, adding them if necessary to the dictRep
     for (idx = cnt; idx--;) {
         CFPreferencesDomainRef domain = (CFPreferencesDomainRef)CFArrayGetValueAtIndex(searchList, idx);
 
-        if (!domain) continue;
+        if (!domain || domain == registration) continue;
 
         subdomainDict = _CFPreferencesDomainDeepCopyDictionary(domain);
         if (subdomainDict) {
@@ -432,6 +444,7 @@ void _CFApplicationPreferencesSetStandardSearchList(_CFApplicationPreferences *a
 
     _CFApplicationPreferencesSetSearchList(appPreferences, search);
     CFRelease(search);
+    __CFApplicationPreferencesAttachRegistrationDomain(appPreferences);
 }
 #undef ADD_DOMAIN
 
@@ -681,4 +694,106 @@ CFDictionaryRef _CFPrefsCopyAppDictionary(_CFApplicationPreferences *prefs) {
     }
     __CFUnlock(&__CFApplicationPreferencesLock);
     return retVal;
+}
+
+
+// The registration domain: default values registered for the current application. Every preferences
+// object of the current application has it in its search list, and computeDictRep applies it before
+// all other domains, so it has the lowest priority wherever it sits in the list. It is kept in memory
+// only and is never written to disk.
+static CFLock_t __CFRegistrationDomainLock = CFLockInit; // Locks __CFRegistrationDomain only; innermost lock: nothing is taken while it is held, so it may be taken under __CFApplicationPreferencesLock
+static CFPreferencesDomainRef __CFRegistrationDomain = NULL; // created once, never released; read under __CFRegistrationDomainLock
+
+static Boolean __CFAppNameIsCurrentApplication(CFStringRef appName, CFStringRef currentName) {
+    return appName && (appName == kCFPreferencesCurrentApplication || CFEqual(appName, kCFPreferencesCurrentApplication) || CFEqual(appName, currentName));
+}
+
+static CFPreferencesDomainRef __CFRegistrationDomainIfExists(void) {
+    __CFLock(&__CFRegistrationDomainLock);
+    CFPreferencesDomainRef domain = __CFRegistrationDomain;
+    __CFUnlock(&__CFRegistrationDomainLock);
+    return domain;
+}
+
+// A preferences object created after something was registered
+static void __CFApplicationPreferencesAttachRegistrationDomain(_CFApplicationPreferences *self) {
+    CFPreferencesDomainRef domain = __CFRegistrationDomainIfExists();
+    if (!domain || !__CFAppNameIsCurrentApplication(self->_appName, _CFPreferencesCurrentApplicationName())) return;
+    __CFLock(&__CFApplicationPreferencesLock);
+    if (!_CFApplicationPreferencesContainsDomainNoLock(self, domain)) {
+        CFArrayAppendValue(self->_search, domain);
+        updateDictRep(self);
+    }
+    __CFUnlock(&__CFApplicationPreferencesLock);
+}
+
+typedef struct {
+    CFPreferencesDomainRef domain;
+    CFStringRef currentName;
+} __CFAttachRegistrationContext;
+
+static void __CFAttachRegistrationDomainToApp(const void *appName, const void *value, void *context) {
+    __CFAttachRegistrationContext *ctx = (__CFAttachRegistrationContext *)context;
+    _CFApplicationPreferences *self = (_CFApplicationPreferences *)value;
+    if (!__CFAppNameIsCurrentApplication((CFStringRef)appName, ctx->currentName)) return;
+    if (!_CFApplicationPreferencesContainsDomainNoLock(self, ctx->domain)) CFArrayAppendValue(self->_search, ctx->domain);
+    updateDictRep(self);
+}
+
+// Copies the defaults whose key is a string (the keys of a preferences domain are strings, and so is
+// everything a reader of the application's state expects) into a dictionary of our own, so that no
+// code of the caller (a bridged dictionary, the description of a key) runs under the preferences lock.
+static void __CFCollectDefaultValue(const void *key, const void *value, void *context) {
+    if (CFGetTypeID(key) != CFStringGetTypeID()) {
+        CFLog(kCFLogLevelError, CFSTR("_CFXPreferencesRegisterDefaultValues: ignoring a key that is not a CFString: %@"), key);
+        return;
+    }
+    CFDictionarySetValue((CFMutableDictionaryRef)context, key, value);
+}
+
+static void __CFRegisterDefaultValue(const void *key, const void *value, void *context) {
+    _CFPreferencesDomainSet((CFPreferencesDomainRef)context, (CFStringRef)key, (CFTypeRef)value);
+}
+
+// QUIRK: _CFXPreferencesRegisterDefaultValues(CFDictionaryRef defaults) registers the dictionary's
+// entries as default values of the current application: CFPreferencesCopyAppValue and the other
+// reads of its preferences return a registered value for a key that has no value set in any other
+// domain, and every set value wins over it. Registering again adds keys and replaces the value of
+// a key registered before. The values are kept in memory only. This is the effect of the public
+// -[NSUserDefaults registerDefaults:] (the registration domain, lowest priority); the name has no
+// open-source declaration, nor documentation.
+// Evidence (tier: inference, needs maintainer approval): a system graphics framework's code that
+// decides how its device objects are wrapped, run in the guest, calls this symbol once, with an
+// immutable CFDictionary of one entry (METAL_DEVICE_WRAPPER_TYPE = 0, a key in the style of an
+// environment variable) as the first argument; whether it passes more arguments is not known and
+// none is used. The name says "register default values" and the dictionary is a set of defaults.
+// Without the symbol the call reaches a CoreFoundation that was never initialised and crashes.
+// Test: tests/cfprefs-register-default-values.c.
+CF_EXPORT void _CFXPreferencesRegisterDefaultValues(CFDictionaryRef defaults) {
+    if (!defaults) return;
+    if (CFGetTypeID(defaults) != CFDictionaryGetTypeID()) {
+        CFLog(kCFLogLevelError, CFSTR("_CFXPreferencesRegisterDefaultValues: ignoring an argument that is not a CFDictionary: %@"), defaults);
+        return;
+    }
+
+    CFMutableDictionaryRef strings = CFDictionaryCreateMutable(kCFAllocatorSystemDefault, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    CFDictionaryApplyFunction(defaults, __CFCollectDefaultValue, strings);
+
+    CFStringRef currentName = _CFPreferencesCurrentApplicationName();
+    __CFLock(&__CFRegistrationDomainLock);
+    if (!__CFRegistrationDomain) __CFRegistrationDomain = _CFPreferencesDomainCreate(NULL, &__kCFVolatileDomainCallBacks);
+    CFPreferencesDomainRef domain = __CFRegistrationDomain;
+    __CFUnlock(&__CFRegistrationDomainLock);
+    if (!domain) {
+        CFRelease(strings);
+        return;
+    }
+
+    // A volatile domain has no lock of its own: writes and the reads of computeDictRep share the preferences lock
+    __CFAttachRegistrationContext context = { domain, currentName };
+    __CFLock(&__CFApplicationPreferencesLock);
+    CFDictionaryApplyFunction(strings, __CFRegisterDefaultValue, domain);
+    if (__CFStandardUserPreferences) CFDictionaryApplyFunction(__CFStandardUserPreferences, __CFAttachRegistrationDomainToApp, &context);
+    __CFUnlock(&__CFApplicationPreferencesLock);
+    CFRelease(strings);
 }

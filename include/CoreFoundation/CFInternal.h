@@ -113,6 +113,7 @@ CF_EXTERN_C_BEGIN
 
 CF_EXPORT const char *_CFProcessName(void);
 CF_EXPORT CFStringRef _CFProcessNameString(void);
+CF_PRIVATE CFStringRef _CFPreferencesCurrentApplicationName(void);
 
 CF_EXPORT Boolean _CFGetCurrentDirectory(char *path, int maxlen);
 
