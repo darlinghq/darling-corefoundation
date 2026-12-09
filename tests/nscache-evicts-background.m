@@ -33,10 +33,21 @@ int main(void) {
               "missing evictsObjectsWhenApplicationEntersBackground");
         CHECK([cache respondsToSelector:@selector(setEvictsObjectsWhenApplicationEntersBackground:)],
               "missing setEvictsObjectsWhenApplicationEntersBackground:");
-        CHECK([cache evictsObjectsWhenApplicationEntersBackground] == YES,
-              "default evictsObjectsWhenApplicationEntersBackground should be YES");
+        // macOS 10.14.4 and 26.7.3: the property defaults to NO and nothing is evicted.
+        CHECK([cache evictsObjectsWhenApplicationEntersBackground] == NO,
+              "default evictsObjectsWhenApplicationEntersBackground should be NO");
+        [cache setObject:@"val0" forKey:@"k0"];
+        CFNotificationCenterPostNotification(CFNotificationCenterGetLocalCenter(),
+            CFSTR("UIApplicationDidEnterBackgroundNotification"), NULL, NULL, true);
+        [[NSNotificationCenter defaultCenter]
+            postNotificationName:@"UIApplicationDidEnterBackgroundNotification"
+                          object:nil];
+        CHECK([[cache objectForKey:@"k0"] isEqualToString:@"val0"],
+              "background notifications should not evict by default");
+        [cache removeAllObjects];
 
-        // 1. Default YES evicts on CFNotificationCenter background notification
+        // 1. YES evicts on a CFNotificationCenter background notification
+        [cache setEvictsObjectsWhenApplicationEntersBackground:YES];
         [cache setObject:@"val1" forKey:@"k1"];
         CHECK([[cache objectForKey:@"k1"] isEqualToString:@"val1"], "value should be cached");
         CFNotificationCenterPostNotification(CFNotificationCenterGetLocalCenter(),
@@ -80,6 +91,8 @@ int main(void) {
         NSCache *cache2 = [[NSCache alloc] init];
         EvictVictimDelegate *del = [[EvictVictimDelegate alloc] init];
         del.cacheToRelease = cache2;
+        [cache1 setEvictsObjectsWhenApplicationEntersBackground:YES];
+        [cache2 setEvictsObjectsWhenApplicationEntersBackground:YES];
         [cache1 setDelegate:del];
         [cache1 setObject:@"v1" forKey:@"a"];
         [cache2 setObject:@"v2" forKey:@"b"];

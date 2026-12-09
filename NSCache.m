@@ -209,7 +209,8 @@ static const char kNSCacheEvictsOnBackgroundKey;
 {
     CFBooleanRef value = (CFBooleanRef)objc_getAssociatedObject(self, &kNSCacheEvictsOnBackgroundKey);
     if (value == NULL) {
-        return YES;
+        // Unset reads as NO on macOS 10.14.4 and 26.7.3.
+        return NO;
     }
     return CFBooleanGetValue(value) ? YES : NO;
 }
