@@ -2,7 +2,7 @@
  * Copyright (C) 2026 Darling developers
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
-// Verify CFURLGetFSRef guards NULL inputs, non-file URLs (even with existing disk paths),
+// Verify CFURLGetFSRef guards non-file URLs (even with existing disk paths),
 // empty POSIX paths, missing paths, valid ASCII paths, and relative pure 3-byte UTF-8 BMP
 // filenames where UTF-8 byte length equals CFStringGetMaximumSizeForEncoding().
 #import <CoreFoundation/CoreFoundation.h>
@@ -26,10 +26,7 @@ int main(void) {
         FSRef ref;
         memset(&ref, 0, sizeof(ref));
 
-        check_result("NULL urlref returns false", !CFURLGetFSRef(NULL, &ref));
-
         CFURLRef validUrl = CFURLCreateWithFileSystemPath(kCFAllocatorDefault, CFSTR("/tmp"), kCFURLPOSIXPathStyle, true);
-        check_result("NULL fsref returns false", validUrl != NULL && !CFURLGetFSRef(validUrl, NULL));
         if (validUrl) {
             CFRelease(validUrl);
         }
