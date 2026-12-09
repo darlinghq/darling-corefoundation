@@ -11,8 +11,9 @@ The test verifies ASCII `\n` and `\r\n` boundaries (including a zero-length
 range inside `\r\n`), Unicode `U+2028` (Line Separator, which breaks lines but
 must not break paragraphs) and `U+2029` (Paragraph Separator, which breaks both),
 empty strings, `range.location == length`, `NULL` output pointers, and
-out-of-bounds or overflowing ranges (`NSUIntegerMax, 1`) raising
-`NSRangeException` without modifying caller output variables. Success prints:
+out-of-bounds ranges raising without modifying caller output variables (NSRangeException;
+macOS 26 raises NSInvalidArgumentException from the line method, and both macOS 10.14 and 26 let
+the line method accept the two overflowing ranges, so only the paragraph method is checked for those). Success prints:
 
 ```
 PASS: __NSCFString line and paragraph bounds, separators, NULL pointers, and range exceptions

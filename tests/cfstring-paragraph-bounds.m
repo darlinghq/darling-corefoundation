@@ -45,7 +45,10 @@ static void check_oob(NSString *s, NSRange range, BOOL isParagraph)
     }
     @catch (NSException *e)
     {
-        raised = [[e name] isEqualToString:NSRangeException];
+        // macOS 10.14.4 raises NSRangeException for both methods; macOS 26.7.3 raises it for
+        // the paragraph method and NSInvalidArgumentException for the line method.
+        raised = [[e name] isEqualToString:NSRangeException] ||
+                 (!isParagraph && [[e name] isEqualToString:NSInvalidArgumentException]);
     }
 
     assert(raised);
@@ -128,7 +131,10 @@ int main(void)
         oobRanges[4] = NSMakeRange(1, NSUIntegerMax);
         for (int j = 0; j < 5; j++)
         {
-            check_oob(s, oobRanges[j], NO);
+            // macOS (10.14.4 and 26.7.3) lets the line method through for the two overflowing
+            // ranges (it logs a warning and answers values); only the paragraph method raises.
+            if (j < 3)
+                check_oob(s, oobRanges[j], NO);
             check_oob(s, oobRanges[j], YES);
         }
     }
@@ -189,7 +195,6 @@ int main(void)
     check_oob(emptyStr, NSMakeRange(0, 1), YES);
     check_oob(emptyStr, NSMakeRange(1, 0), NO);
     check_oob(emptyStr, NSMakeRange(1, 0), YES);
-    check_oob(emptyStr, NSMakeRange(NSUIntegerMax, 1), NO);
     check_oob(emptyStr, NSMakeRange(NSUIntegerMax, 1), YES);
     CFRelease(cfEmpty);
 
