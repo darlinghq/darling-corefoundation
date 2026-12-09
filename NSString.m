@@ -237,9 +237,42 @@ static inline void mutateError(id self, SEL _cmd, int err) {
     return (id)CFStringCreateCopy(kCFAllocatorDefault, (CFStringRef)self);
 }
 
+static inline void __NSCFStringGetBounds(__NSCFString *self, SEL _cmd, NSUInteger *startPtr, NSUInteger *endPtr, NSUInteger *contentsEndPtr, NSRange range, void (*boundsFn)(CFStringRef, CFRange, CFIndex *, CFIndex *, CFIndex *))
+{
+    CFIndex len = _CFStringGetLength2((CFStringRef)self);
+    if (range.location > (NSUInteger)len || range.length > (NSUInteger)len - range.location)
+    {
+        NSSTRING_RANGEERROR(range, len);
+        return;
+    }
+
+    CFIndex start = 0;
+    CFIndex end = 0;
+    CFIndex contentsEnd = 0;
+    boundsFn((CFStringRef)self, CFRangeMake((CFIndex)range.location, (CFIndex)range.length), startPtr ? &start : NULL, endPtr ? &end : NULL, contentsEndPtr ? &contentsEnd : NULL);
+
+    if (startPtr)
+    {
+        *startPtr = (NSUInteger)start;
+    }
+    if (endPtr)
+    {
+        *endPtr = (NSUInteger)end;
+    }
+    if (contentsEndPtr)
+    {
+        *contentsEndPtr = (NSUInteger)contentsEnd;
+    }
+}
+
 - (void)getLineStart:(NSUInteger *)startPtr end:(NSUInteger *)lineEndPtr contentsEnd:(NSUInteger *)contentsEndPtr forRange:(NSRange)range
 {
-    CFStringGetLineBounds((CFStringRef)self, CFRangeMake(range.location, range.length), (CFIndex *)startPtr, (CFIndex *)lineEndPtr, (CFIndex *)contentsEndPtr);
+    __NSCFStringGetBounds(self, _cmd, startPtr, lineEndPtr, contentsEndPtr, range, CFStringGetLineBounds);
+}
+
+- (void)getParagraphStart:(NSUInteger *)startPtr end:(NSUInteger *)parEndPtr contentsEnd:(NSUInteger *)contentsEndPtr forRange:(NSRange)range
+{
+    __NSCFStringGetBounds(self, _cmd, startPtr, parEndPtr, contentsEndPtr, range, CFStringGetParagraphBounds);
 }
 
 - (BOOL)hasSuffix:(NSString *)prefix
