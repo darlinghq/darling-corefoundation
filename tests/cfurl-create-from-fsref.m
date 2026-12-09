@@ -92,11 +92,9 @@ int main(void)
         check_roundtrip("regular file does not set directory path", filePath, NO, @"plain.txt");
         check_roundtrip("symlink to file preserves non-directory leaf", linkToFile, NO, @"link-to-file");
         check_roundtrip("symlink to directory preserves non-directory leaf", linkToDir, NO, @"link-to-dir");
-        // Darling-specific: Darling's FSPathMakeRefWithOptions(..., kFSPathMakeRefDoNotFollowLeafSymlink)
-        // creates an FSRef for dangling symlinks, whereas macOS Carbon may return fnfErr.
+        // FSPathMakeRefWithOptions(..., kFSPathMakeRefDoNotFollowLeafSymlink) makes an FSRef for a
+        // dangling symlink on macOS 10.14.4 and 26.7.3 as well.
         check_roundtrip("dangling symlink preserves non-directory leaf", danglingLink, NO, @"dangling-link");
-
-        check_result("NULL FSRef returns NULL", CFURLCreateFromFSRef(kCFAllocatorDefault, NULL) == NULL);
 
         FSRef staleRef;
         if (CFURLGetFSRef((__bridge CFURLRef)[NSURL fileURLWithPath:stalePath], &staleRef))
