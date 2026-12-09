@@ -4967,6 +4967,21 @@ CFURLRef CFURLCreateFileReferenceURL(CFAllocatorRef alloc, CFURLRef url, CFError
 #include <CoreServices/FileManager.h>
 #include <sys/stat.h>
 #include <dlfcn.h>
+#include <pthread.h>
+
+static OSStatus (*FSRefMakePath_ptr)(const struct FSRef *ref, UInt8 *path, UInt32 pathBufferSize) = NULL;
+static OSStatus (*FSPathMakeRef_ptr)(const UInt8 *path, struct FSRef *ref, Boolean *isDirectory) = NULL;
+static pthread_once_t sCoreServicesFSRefOnce = PTHREAD_ONCE_INIT;
+
+static void initCoreServicesFSRef(void)
+{
+    void *lib = dlopen("/System/Library/Frameworks/CoreServices.framework/CoreServices", RTLD_GLOBAL);
+    if (!lib)
+        return;
+
+    *((void **)&FSRefMakePath_ptr) = dlsym(lib, "FSRefMakePath");
+    *((void **)&FSPathMakeRef_ptr) = dlsym(lib, "FSPathMakeRef");
+}
 
 CFURLRef
 CFURLCreateFromFSRef (CFAllocatorRef alloc, const FSRefPtr fsRef)
@@ -4974,22 +4989,13 @@ CFURLCreateFromFSRef (CFAllocatorRef alloc, const FSRefPtr fsRef)
     char path[4096];
     struct stat st;
     Boolean isDir = false;
-    static OSStatus (*FSRefMakePath_ptr)(const struct FSRef *ref, UInt8 *path, UInt32 pathBufferSize) = NULL;
 
     if (!fsRef)
         return NULL;
 
+    pthread_once(&sCoreServicesFSRefOnce, initCoreServicesFSRef);
     if (!FSRefMakePath_ptr)
-    {
-        void* lib = dlopen("/System/Library/Frameworks/CoreServices.framework/CoreServices", RTLD_GLOBAL);
-        if (!lib)
-            return NULL;
-
-        *((void**) &FSRefMakePath_ptr) = dlsym(lib, "FSRefMakePath");
-
-        if (!FSRefMakePath_ptr)
-            return NULL;
-    }
+        return NULL;
 
     if (FSRefMakePath_ptr(fsRef, (uint8_t*) path, sizeof(path)) != 0)
         return NULL;
@@ -5006,7 +5012,6 @@ Boolean CFURLGetFSRef(CFURLRef urlref, FSRefPtr fsref)
     CFIndex len;
     CFStringRef sref;
     Boolean rv;
-    static OSStatus (*FSPathMakeRef_ptr)(const UInt8 *path, struct FSRef *ref, Boolean *isDirectory);
 
     if (!urlref || !fsref || !_CFURLIsFileURL(urlref))
         return false;
@@ -5015,21 +5020,11 @@ Boolean CFURLGetFSRef(CFURLRef urlref, FSRefPtr fsref)
     if (!sref)
         return false;
 
+    pthread_once(&sCoreServicesFSRefOnce, initCoreServicesFSRef);
     if (!FSPathMakeRef_ptr)
     {
-        void* lib = dlopen("/System/Library/Frameworks/CoreServices.framework/CoreServices", RTLD_GLOBAL);
-        if (!lib)
-        {
-            CFRelease(sref);
-            return false;
-        }
-
-        *((void**) &FSPathMakeRef_ptr) = dlsym(lib, "FSPathMakeRef");
-        if (!FSPathMakeRef_ptr)
-        {
-            CFRelease(sref);
-            return false;
-        }
+        CFRelease(sref);
+        return false;
     }
 
     len = CFStringGetMaximumSizeForEncoding(CFStringGetLength(sref), kCFStringEncodingUTF8);
