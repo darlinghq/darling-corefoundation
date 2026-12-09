@@ -5001,10 +5001,14 @@ Boolean CFURLGetFSRef(CFURLRef urlref, FSRefPtr fsref)
 {
     char* buf;
     CFIndex len;
-    CFStringRef sref = CFURLCopyFileSystemPath(urlref, kCFURLPOSIXPathStyle);
+    CFStringRef sref;
     Boolean rv;
     static OSStatus (*FSPathMakeRef_ptr)(const UInt8 *path, struct FSRef *ref, Boolean *isDirectory);
 
+    if (!urlref || !fsref || !_CFURLIsFileURL(urlref))
+        return false;
+
+    sref = CFURLCopyFileSystemPath(urlref, kCFURLPOSIXPathStyle);
     if (!sref)
         return false;
 
@@ -5012,19 +5016,36 @@ Boolean CFURLGetFSRef(CFURLRef urlref, FSRefPtr fsref)
     {
         void* lib = dlopen("/System/Library/Frameworks/CoreServices.framework/CoreServices", RTLD_GLOBAL);
         if (!lib)
+        {
+            CFRelease(sref);
             return false;
+        }
 
         *((void**) &FSPathMakeRef_ptr) = dlsym(lib, "FSPathMakeRef");
         if (!FSPathMakeRef_ptr)
+        {
+            CFRelease(sref);
             return false;
+        }
     }
 
     len = CFStringGetMaximumSizeForEncoding(CFStringGetLength(sref), kCFStringEncodingUTF8);
-    buf = malloc(len + 1);
+    if (len < 0)
+    {
+        CFRelease(sref);
+        return false;
+    }
+    buf = malloc((size_t)len + 1);
+    if (!buf)
+    {
+        CFRelease(sref);
+        return false;
+    }
 
-    if (!CFStringGetCString(sref, buf, len, kCFStringEncodingUTF8))
+    if (!CFStringGetCString(sref, buf, len + 1, kCFStringEncodingUTF8))
     {
         free(buf);
+        CFRelease(sref);
         return false;
     }
 
