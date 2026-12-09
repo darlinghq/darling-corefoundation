@@ -5010,9 +5010,13 @@ Boolean CFURLGetFSRef(CFURLRef urlref, FSRefPtr fsref)
 {
     char* buf;
     CFIndex len;
-    CFStringRef sref = CFURLCopyFileSystemPath(urlref, kCFURLPOSIXPathStyle);
+    CFStringRef sref;
     Boolean rv;
 
+    if (!urlref || !fsref || !_CFURLIsFileURL(urlref))
+        return false;
+
+    sref = CFURLCopyFileSystemPath(urlref, kCFURLPOSIXPathStyle);
     if (!sref)
         return false;
 
@@ -5024,12 +5028,22 @@ Boolean CFURLGetFSRef(CFURLRef urlref, FSRefPtr fsref)
     }
 
     len = CFStringGetMaximumSizeForEncoding(CFStringGetLength(sref), kCFStringEncodingUTF8);
-    buf = malloc(len + 1);
-
-    if (!CFStringGetCString(sref, buf, len, kCFStringEncodingUTF8))
+    if (len < 0)
     {
         CFRelease(sref);
+        return false;
+    }
+    buf = malloc((size_t)len + 1);
+    if (!buf)
+    {
+        CFRelease(sref);
+        return false;
+    }
+
+    if (!CFStringGetCString(sref, buf, len + 1, kCFStringEncodingUTF8))
+    {
         free(buf);
+        CFRelease(sref);
         return false;
     }
 
