@@ -10,6 +10,13 @@
 #import <CoreFoundation/CFNotificationCenter.h>
 #import <Foundation/Foundation.h>
 #import <libkern/OSAtomic.h>
+#import <objc/runtime.h>
+#include <pthread.h>
+#include <stdlib.h>
+
+extern id objc_storeWeak(id *location, id newObj);
+extern void objc_destroyWeak(id *location);
+extern id objc_loadWeakRetained(id *location);
 
 @interface _NSCacheObject : NSObject {
 @public
@@ -62,6 +69,16 @@
 
 
 void didReceiveMemoryWarning (CFNotificationCenterRef center, void * observer, CFStringRef name, const void * object, CFDictionaryRef userInfo); // defined below, used by -init
+static void didEnterBackground(CFNotificationCenterRef center, void *observer, CFStringRef name, const void *object, CFDictionaryRef userInfo);
+
+static pthread_mutex_t sLiveCachesLock = PTHREAD_MUTEX_INITIALIZER;
+static CFMutableDictionaryRef sLiveCaches = NULL;
+
+@interface NSCache ()
+- (BOOL)evictsObjectsWhenApplicationEntersBackground;
+- (void)setEvictsObjectsWhenApplicationEntersBackground:(BOOL)evicts;
+- (void)_didEnterBackgroundNotification:(NSNotification *)note;
+@end
 
 @implementation NSCache
 
@@ -81,14 +98,64 @@ void didReceiveMemoryWarning (CFNotificationCenterRef center, void * observer, C
         _discardableObjects = [[NSMutableSet alloc] init];
         _objects = CFDictionaryCreateMutable(NULL, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
         _delegateHas.willEvictObject = 0;
+        id *weakSlot = (id *)calloc(1, sizeof(id));
+        if (weakSlot != NULL) {
+            objc_storeWeak(weakSlot, self);
+            BOOL inserted = NO;
+            pthread_mutex_lock(&sLiveCachesLock);
+            if (sLiveCaches == NULL) {
+                CFDictionaryKeyCallBacks keyCB = {0, NULL, NULL, NULL, NULL, NULL};
+                CFDictionaryValueCallBacks valCB = {0, NULL, NULL, NULL, NULL};
+                sLiveCaches = CFDictionaryCreateMutable(kCFAllocatorDefault, 0, &keyCB, &valCB);
+            }
+            if (sLiveCaches != NULL) {
+                CFDictionarySetValue(sLiveCaches, self, weakSlot);
+                inserted = YES;
+            }
+            pthread_mutex_unlock(&sLiveCachesLock);
+            if (!inserted) {
+                objc_destroyWeak(weakSlot);
+                free(weakSlot);
+            }
+        }
         CFNotificationCenterAddObserver(CFNotificationCenterGetLocalCenter(), self, &didReceiveMemoryWarning, CFSTR("UIApplicationDidReceiveMemoryWarningNotification"), NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
+        CFNotificationCenterAddObserver(CFNotificationCenterGetLocalCenter(), self, &didEnterBackground, CFSTR("UIApplicationDidEnterBackgroundNotification"), NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
+        Class ncClass = objc_lookUpClass("NSNotificationCenter");
+        if (ncClass != Nil) {
+            id defaultCenter = [ncClass performSelector:@selector(defaultCenter)];
+            [defaultCenter addObserver:self
+                              selector:@selector(_didEnterBackgroundNotification:)
+                                  name:@"UIApplicationDidEnterBackgroundNotification"
+                                object:nil];
+        }
     }
 
     return self;
 }
 
 - (void)dealloc {
+    id *weakSlot = NULL;
+    pthread_mutex_lock(&sLiveCachesLock);
+    if (sLiveCaches != NULL) {
+        weakSlot = (id *)CFDictionaryGetValue(sLiveCaches, self);
+        if (weakSlot != NULL) {
+            CFDictionaryRemoveValue(sLiveCaches, self);
+        }
+    }
+    pthread_mutex_unlock(&sLiveCachesLock);
+    if (weakSlot != NULL) {
+        objc_destroyWeak(weakSlot);
+        free(weakSlot);
+    }
+    Class ncClass = objc_lookUpClass("NSNotificationCenter");
+    if (ncClass != Nil) {
+        id defaultCenter = [ncClass performSelector:@selector(defaultCenter)];
+        [defaultCenter removeObserver:self
+                                 name:@"UIApplicationDidEnterBackgroundNotification"
+                               object:nil];
+    }
     CFNotificationCenterRemoveObserver(CFNotificationCenterGetLocalCenter(), self, CFSTR("UIApplicationDidReceiveMemoryWarningNotification"), NULL);
+    CFNotificationCenterRemoveObserver(CFNotificationCenterGetLocalCenter(), self, CFSTR("UIApplicationDidEnterBackgroundNotification"), NULL);
     [_discardableObjects release];
     _discardableObjects = nil;
     CFRelease(_objects);
@@ -130,6 +197,24 @@ void didReceiveMemoryWarning (CFNotificationCenterRef center, void * observer, C
     return _evictsContent;
 }
 
+static const char kNSCacheEvictsOnBackgroundKey;
+
+- (void)setEvictsObjectsWhenApplicationEntersBackground:(BOOL)evicts
+{
+    objc_setAssociatedObject(self, &kNSCacheEvictsOnBackgroundKey,
+        (id)(evicts ? kCFBooleanTrue : kCFBooleanFalse), OBJC_ASSOCIATION_ASSIGN);
+}
+
+- (BOOL)evictsObjectsWhenApplicationEntersBackground
+{
+    CFBooleanRef value = (CFBooleanRef)objc_getAssociatedObject(self, &kNSCacheEvictsOnBackgroundKey);
+    if (value == NULL) {
+        // Unset reads as NO on macOS 10.14.4 and 26.7.3.
+        return NO;
+    }
+    return CFBooleanGetValue(value) ? YES : NO;
+}
+
 - (void)setDelegate:(id)delegate
 {
     _delegate = delegate;
@@ -163,6 +248,36 @@ void didReceiveMemoryWarning (CFNotificationCenterRef center, void * observer, C
 void didReceiveMemoryWarning (CFNotificationCenterRef center, void * observer, CFStringRef name, const void * object, CFDictionaryRef userInfo) 
 {
     [((NSCache *)observer) removeAllObjects];
+}
+
+static void didEnterBackground(CFNotificationCenterRef center, void *observer, CFStringRef name, const void *object, CFDictionaryRef userInfo)
+{
+    (void)center;
+    (void)name;
+    (void)object;
+    (void)userInfo;
+    NSCache *cache = nil;
+    pthread_mutex_lock(&sLiveCachesLock);
+    id *weakSlot = (sLiveCaches != NULL) ? (id *)CFDictionaryGetValue(sLiveCaches, observer) : NULL;
+    if (weakSlot != NULL) {
+        cache = (NSCache *)objc_loadWeakRetained(weakSlot);
+    }
+    pthread_mutex_unlock(&sLiveCachesLock);
+
+    if (cache != nil) {
+        if ([cache evictsObjectsWhenApplicationEntersBackground]) {
+            [cache removeAllObjects];
+        }
+        [cache release];
+    }
+}
+
+- (void)_didEnterBackgroundNotification:(NSNotification *)note
+{
+    (void)note;
+    if ([self evictsObjectsWhenApplicationEntersBackground]) {
+        [self removeAllObjects];
+    }
 }
 
 - (void)_trimIfNecessaryWithIncomingKey:(id)incomingKey ofCost:(NSUInteger)incomingCost
