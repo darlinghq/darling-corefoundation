@@ -10,17 +10,23 @@
 static int fails;
 #define CHECK(c, ...) do { if (!(c)) { fails++; fprintf(stderr, "FAIL line %d: ", __LINE__); fprintf(stderr, __VA_ARGS__); fprintf(stderr, "\n"); } } while (0)
 
-@interface EvictVictimDelegate : NSObject <NSCacheDelegate>
-@property (nonatomic, assign) NSCache *cacheToRelease;
+// Explicit ivar and accessors: the 32-bit (fragile) Objective-C ABI does not synthesize properties.
+@interface EvictVictimDelegate : NSObject <NSCacheDelegate> {
+    NSCache *_cacheToRelease;
+}
+- (NSCache *)cacheToRelease;
+- (void)setCacheToRelease:(NSCache *)cache;
 @end
 
 @implementation EvictVictimDelegate
+- (NSCache *)cacheToRelease { return _cacheToRelease; }
+- (void)setCacheToRelease:(NSCache *)cache { _cacheToRelease = cache; }
 - (void)cache:(NSCache *)cache willEvictObject:(id)obj {
     (void)cache;
     (void)obj;
-    if (self.cacheToRelease != nil) {
-        NSCache *victim = self.cacheToRelease;
-        self.cacheToRelease = nil;
+    if ([self cacheToRelease] != nil) {
+        NSCache *victim = [self cacheToRelease];
+        [self setCacheToRelease:nil];
         [victim release];
     }
 }
@@ -90,7 +96,7 @@ int main(void) {
         NSCache *cache1 = [[NSCache alloc] init];
         NSCache *cache2 = [[NSCache alloc] init];
         EvictVictimDelegate *del = [[EvictVictimDelegate alloc] init];
-        del.cacheToRelease = cache2;
+        [del setCacheToRelease:cache2];
         [cache1 setEvictsObjectsWhenApplicationEntersBackground:YES];
         [cache2 setEvictsObjectsWhenApplicationEntersBackground:YES];
         [cache1 setDelegate:del];
@@ -101,9 +107,9 @@ int main(void) {
             CFSTR("UIApplicationDidEnterBackgroundNotification"), NULL, NULL, true);
         CHECK([cache1 objectForKey:@"a"] == nil, "cache1 should be evicted");
 
-        if (del.cacheToRelease != nil) {
-            [del.cacheToRelease release];
-            del.cacheToRelease = nil;
+        if ([del cacheToRelease] != nil) {
+            [[del cacheToRelease] release];
+            [del setCacheToRelease:nil];
         }
         [cache1 setDelegate:nil];
         [del release];
