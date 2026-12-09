@@ -4990,17 +4990,20 @@ CFURLCreateFromFSRef (CFAllocatorRef alloc, const FSRefPtr fsRef)
     struct stat st;
     Boolean isDir = false;
 
+    if (!fsRef)
+        return NULL;
+
     pthread_once(&sCoreServicesFSRefOnce, initCoreServicesFSRef);
     if (!FSRefMakePath_ptr)
         return NULL;
 
-    if (FSRefMakePath_ptr(fsRef, (uint8_t*) path, sizeof(path)))
+    if (FSRefMakePath_ptr(fsRef, (uint8_t*) path, sizeof(path)) != 0)
         return NULL;
 
-    if (stat(path, &st))
+    if (lstat(path, &st) == 0)
         isDir = S_ISDIR(st.st_mode);
 
-    return CFURLCreateFromFileSystemRepresentation(alloc,path, strlen(path), isDir);
+    return CFURLCreateFromFileSystemRepresentation(alloc, (const UInt8 *)path, strlen(path), isDir);
 }
 
 Boolean CFURLGetFSRef(CFURLRef urlref, FSRefPtr fsref)
