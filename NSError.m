@@ -35,7 +35,13 @@ CF_PRIVATE NSString *const NSCocoaErrorDomain = @"NSCocoaErrorDomain";
 CF_PRIVATE NSString *const NSPOSIXErrorDomain = @"NSPOSIXErrorDomain";
 CF_PRIVATE NSString *const NSOSStatusErrorDomain = @"NSOSStatusErrorDomain";
 CF_PRIVATE NSString *const NSMachErrorDomain = @"NSMachErrorDomain";
-CF_PRIVATE NSString *const NSLocalizedDescriptionKey = @"NSLocalizedDescription";
+// QUIRK: NSLocalizedDescriptionKey is also exported by CoreFoundation, as well as by Foundation.
+// A framework built for macOS (CoreSimulator, shipped in Xcode.app) records the symbol as imported from
+// CoreFoundation, and fails to load here ("Symbol not found: _NSLocalizedDescriptionKey, expected in
+// CoreFoundation") when CoreFoundation does not export it. Evidence: black-box observation of the load
+// failure on Darling, tier 2; the other NSError.h constants were not observed and stay private here.
+// The string has the same value as Foundation's constant. Test: CFErrorLocalizedDescriptionKeyExport
+NSString *const NSLocalizedDescriptionKey = @"NSLocalizedDescription";
 CF_PRIVATE NSString *const NSLocalizedFailureReasonErrorKey = @"NSLocalizedFailureReason";
 CF_PRIVATE NSString *const NSLocalizedRecoverySuggestionErrorKey = @"NSLocalizedRecoverySuggestion";
 CF_PRIVATE NSString *const NSLocalizedRecoveryOptionsErrorKey = @"NSLocalizedRecoveryOptions";
