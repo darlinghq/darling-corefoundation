@@ -931,7 +931,7 @@ void __CFInitialize(void) {
     if (!__CFInitialized && !__CFInitializing) {
         __CFInitializing = 1;
 
-#ifdef __i386__
+#if defined(__i386__) || defined(__ppc__) // the legacy Objective-C ABI: exceptions go through the functions of FoundationExceptions.m
     __exceptionInit();
 #endif
 
