@@ -1176,9 +1176,19 @@ SINGLETON_RR()
     }
 }
 
+// QUIRK: the enumerator of a mutable array visits the objects the array had when the enumerator was made, and raises
+// nothing when the array changes meanwhile; only fast enumeration (for ... in) raises for a mutated collection.
+// Not documented (the documentation only says that changing a collection while enumerating it is unsafe).
+// Evidence: black-box observation (tier 2) on macOS 10.14.4 (x86_64 and i386): removing the current object, appending,
+// inserting at the front and replacing the first object while a forward enumerator is in use visits all four objects of
+// the array of four objects and raises no exception.
+// Test: test_quirk_enumerator_of_mutable_collections_is_a_snapshot (tests/src/foundation_enumerator_mutation.m)
 - (NSEnumerator *)objectEnumerator
 {
-    return [[[__NSFastEnumerationEnumerator alloc] initWithObject:self] autorelease];
+    NSArray *snapshot = [self isKindOfClass:[NSMutableArray class]] ? [[NSArray alloc] initWithArray:self] : [self retain];
+    NSEnumerator *enumerator = [[[__NSFastEnumerationEnumerator alloc] initWithObject:snapshot] autorelease];
+    [snapshot release];
+    return enumerator;
 }
 
 - (NSEnumerator *)reverseObjectEnumerator
