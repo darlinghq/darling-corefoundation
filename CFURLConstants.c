@@ -126,6 +126,72 @@ const CFStringRef _kCFURLFinderInfoKey = CFSTR("_NSURLFinderInfoKey");
 const CFStringRef _kCFURLGroupIDKey = CFSTR("_NSURLGroupIDKey");
 const CFStringRef _kCFURLInodeNumberKey = CFSTR("_NSURLInodeNumberKey");
 const CFStringRef _kCFURLIsApplicationKey = CFSTR("_NSURLIsApplicationKey");
+// QUIRK: _kCFURLApplicationHasSupportedFormatKey is not in Apple's public SDK headers; only its name and meaning come from an
+// open-source declaration (swift-corelibs-foundation CFURLPriv.h:141, Apache-2.0, Swift 6.3.3 toolchain: "the item is an
+// application that can be executed on the current system", CFBoolean). Cache code reads the constant; its string is this
+// file's own naming, not a claim about Apple's value. Like the other application keys here, no value is computed for it.
+// Test: tests/url-application-has-supported-format-key.c
+const CFStringRef _kCFURLApplicationHasSupportedFormatKey = CFSTR("_NSURLApplicationHasSupportedFormatKey");
+
+// QUIRK: the private URL resource keys below are not in Apple's public SDK headers (the two kCFURLThumbnail* and the two
+// kCFURLUbiquitousSharedItem* ones are declared in include/CoreFoundation/CFURLPriv.h but were never defined before this change);
+// cache code of other frameworks reads them. Only
+// their names and meanings come from open-source declarations: swift-corelibs-foundation CFURLPriv.h (Apache-2.0, Swift
+// 6.3.3 toolchain, usr/lib/swift/CoreFoundation/CFURLPriv.h, lines 84, 87, 90, 93, 99, 102, 105, 108, 111, 114, 117, 120, 123, 126, 132, 135, 138, 174, 206, 230, 233, 236, 247, 250, 253, 256, 260, 261, 262, 263, 266, 269, 272, 275, 278, 361, 364, 373, 376, 379, 382, 385, 388, 391, 394, 403, 406, 431, 433, 439, 440, 445).
+// Their strings follow this file's own naming, not a claim about Apple's values; no value is computed for them yet.
+// Test: tests/url-private-resource-keys.c
+const CFStringRef _kCFURLApplicationDeviceManagementPolicyKey = CFSTR("_NSURLApplicationDeviceManagementPolicyKey");
+const CFStringRef _kCFURLApplicationIsAppletKey = CFSTR("_NSURLApplicationIsAppletKey");
+const CFStringRef _kCFURLApplicationIsBetaKey = CFSTR("_NSURLApplicationIsBetaKey");
+const CFStringRef _kCFURLApplicationIsPlaceholderKey = CFSTR("_NSURLApplicationIsPlaceholderKey");
+const CFStringRef _kCFURLApplicationPrefersExternalGPUKey = CFSTR("_NSURLApplicationPrefersExternalGPUKey");
+const CFStringRef _kCFURLApplicationPrefersSafeApertureAppFullScreenCompatibilityKey = CFSTR("_NSURLApplicationPrefersSafeApertureAppFullScreenCompatibilityKey");
+const CFStringRef _kCFURLApplicationPrefersSafeApertureSystemFullScreenCompatibilityKey = CFSTR("_NSURLApplicationPrefersSafeApertureSystemFullScreenCompatibilityKey");
+const CFStringRef _kCFURLApplicationPrefersSafeApertureWindowedCompatibilityKey = CFSTR("_NSURLApplicationPrefersSafeApertureWindowedCompatibilityKey");
+const CFStringRef _kCFURLArchitecturesValidOnCurrentSystemKey = CFSTR("_NSURLArchitecturesValidOnCurrentSystemKey");
+const CFStringRef _kCFURLCanSetApplicationPrefersExternalGPUKey = CFSTR("_NSURLCanSetApplicationPrefersExternalGPUKey");
+const CFStringRef _kCFURLCanSetApplicationPrefersSafeApertureWindowedCompatibilityKey = CFSTR("_NSURLCanSetApplicationPrefersSafeApertureWindowedCompatibilityKey");
+const CFStringRef _kCFURLCanSetStrongBindingKey = CFSTR("_NSURLCanSetStrongBindingKey");
+const CFStringRef _kCFURLCloudDocsPlaceholderDictionaryKey = CFSTR("_NSURLCloudDocsPlaceholderDictionaryKey");
+const CFStringRef _kCFURLCloudDocsPlaceholderLogicalNameKey = CFSTR("_NSURLCloudDocsPlaceholderLogicalNameKey");
+const CFStringRef _kCFURLContentTypeKey = CFSTR("_NSURLContentTypeKey");
+const CFStringRef _kCFURLDeviceRefNumKey = CFSTR("_NSURLDeviceRefNumKey");
+const CFStringRef _kCFURLFaultLogicalFileIsHiddenKey = CFSTR("_NSURLFaultLogicalFileIsHiddenKey");
+const CFStringRef _kCFURLFileFlagsKey = CFSTR("_NSURLFileFlagsKey");
+const CFStringRef _kCFURLGenerationCountKey = CFSTR("_NSURLGenerationCountKey");
+const CFStringRef _kCFURLHFSTypeCodeKey = CFSTR("_NSURLHFSTypeCodeKey");
+const CFStringRef _kCFURLIsExcludedFromCloudBackupKey = CFSTR("_NSURLIsExcludedFromCloudBackupKey");
+const CFStringRef _kCFURLIsExcludedFromUnencryptedBackupKey = CFSTR("_NSURLIsExcludedFromUnencryptedBackupKey");
+const CFStringRef _kCFURLIsRestrictedKey = CFSTR("_NSURLIsRestrictedKey");
+const CFStringRef _kCFURLIsSystemAppendKey = CFSTR("_NSURLIsSystemAppendKey");
+const CFStringRef _kCFURLIsSystemArchivedKey = CFSTR("_NSURLIsSystemArchivedKey");
+const CFStringRef _kCFURLIsSystemDatalessFaultKey = CFSTR("_NSURLIsSystemDatalessFaultKey");
+const CFStringRef _kCFURLIsSystemFirmlinkKey = CFSTR("_NSURLIsSystemFirmlinkKey");
+const CFStringRef _kCFURLIsSystemNoUnlinkKey = CFSTR("_NSURLIsSystemNoUnlinkKey");
+const CFStringRef _kCFURLIsUserAppendKey = CFSTR("_NSURLIsUserAppendKey");
+const CFStringRef _kCFURLIsUserDataVaultKey = CFSTR("_NSURLIsUserDataVaultKey");
+const CFStringRef _kCFURLIsUserNoDumpKey = CFSTR("_NSURLIsUserNoDumpKey");
+const CFStringRef _kCFURLIsUserOpaqueKey = CFSTR("_NSURLIsUserOpaqueKey");
+const CFStringRef _kCFURLIsUserTrackedKey = CFSTR("_NSURLIsUserTrackedKey");
+const CFStringRef _kCFURLLocalizedNameComponentsKey = CFSTR("_NSURLLocalizedNameComponentsKey");
+const CFStringRef _kCFURLLocalizedNameWithExtensionsHiddenDictionaryKey = CFSTR("_NSURLLocalizedNameWithExtensionsHiddenDictionaryKey");
+const CFStringRef _kCFURLPromisePhysicalURLKey = CFSTR("_NSURLPromisePhysicalURLKey");
+const CFStringRef _kCFURLStrongBindingKey = CFSTR("_NSURLStrongBindingKey");
+const CFStringRef kCFURLThumbnailDictionaryKey = CFSTR("NSURLThumbnailDictionaryKey");
+const CFStringRef kCFURLThumbnailKey = CFSTR("NSURLThumbnailKey");
+const CFStringRef _kCFURLTypeBindingKey = CFSTR("_NSURLTypeBindingKey");
+const CFStringRef kCFURLUbiquitousSharedItemPermissionsKey = CFSTR("NSURLUbiquitousSharedItemPermissionsKey");
+const CFStringRef kCFURLUbiquitousSharedItemRoleKey = CFSTR("NSURLUbiquitousSharedItemRoleKey");
+const CFStringRef _kCFURLVolumeDeviceIDKey = CFSTR("_NSURLVolumeDeviceIDKey");
+const CFStringRef _kCFURLVolumeIsAirportKey = CFSTR("_NSURLVolumeIsAirportKey");
+const CFStringRef _kCFURLVolumeIsBDVideoKey = CFSTR("_NSURLVolumeIsBDVideoKey");
+const CFStringRef _kCFURLVolumeIsDVDVideoKey = CFSTR("_NSURLVolumeIsDVDVideoKey");
+const CFStringRef _kCFURLVolumeIsMobileTimeMachineKey = CFSTR("_NSURLVolumeIsMobileTimeMachineKey");
+const CFStringRef _kCFURLVolumeIsNetworkOpticalKey = CFSTR("_NSURLVolumeIsNetworkOpticalKey");
+const CFStringRef _kCFURLVolumeIsTimeMachineKey = CFSTR("_NSURLVolumeIsTimeMachineKey");
+const CFStringRef _kCFURLVolumeIsVideoDiskKey = CFSTR("_NSURLVolumeIsVideoDiskKey");
+const CFStringRef _kCFURLVolumeOpenFolderURLKey = CFSTR("_NSURLVolumeOpenFolderURLKey");
+const CFStringRef _kCFURLVolumeQuarantinePropertiesKey = CFSTR("_NSURLVolumeQuarantinePropertiesKey");
 const CFStringRef _kCFURLIsCompressedKey = CFSTR("_NSURLIsCompressedKey");
 const CFStringRef _kCFURLIsExecutableKey = CFSTR("NSURLIsExecutableKey");
 const CFStringRef _kCFURLIsReadableKey = CFSTR("NSURLIsReadableKey");
