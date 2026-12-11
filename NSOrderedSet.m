@@ -1066,9 +1066,17 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
     return [self objectAtIndex:idx];
 }
 
+// QUIRK: as for NSArray, the enumerator of a mutable ordered set visits the objects the set had when the enumerator was
+// made and raises nothing when the set changes meanwhile (fast enumeration still raises).
+// Evidence: black-box observation (tier 2) on macOS 10.14.4 (x86_64): removing the current object and appending while
+// the enumerator is in use visits all four objects of the set of four objects and raises no exception.
+// Test: test_quirk_enumerator_of_mutable_collections_is_a_snapshot (tests/src/foundation_enumerator_mutation.m)
 - (NSEnumerator *)objectEnumerator
 {
-    return [[[__NSFastEnumerationEnumerator alloc] initWithObject:self] autorelease];
+    NSOrderedSet *snapshot = [self isKindOfClass:[NSMutableOrderedSet class]] ? [[NSOrderedSet alloc] initWithOrderedSet:self] : [self retain];
+    NSEnumerator *enumerator = [[[__NSFastEnumerationEnumerator alloc] initWithObject:snapshot] autorelease];
+    [snapshot release];
+    return enumerator;
 }
 
 - (NSEnumerator *)reverseObjectEnumerator
