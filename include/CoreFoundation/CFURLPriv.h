@@ -100,6 +100,51 @@ CF_EXPORT const CFStringRef _kCFURLIsCompressedKey CF_AVAILABLE(10_6, 4_0);
 
 CF_EXPORT const CFStringRef _kCFURLIsApplicationKey CF_AVAILABLE(10_6, 4_0);
     /* True if resource is an application (CFBoolean) */
+CF_EXPORT const CFStringRef _kCFURLApplicationHasSupportedFormatKey CF_AVAILABLE(10_11, NA);
+// declared in swift-corelibs-foundation CFURLPriv.h; see the QUIRK note in CFURLConstants.c
+CF_EXPORT const CFStringRef _kCFURLApplicationDeviceManagementPolicyKey;
+CF_EXPORT const CFStringRef _kCFURLApplicationIsAppletKey;
+CF_EXPORT const CFStringRef _kCFURLApplicationIsBetaKey;
+CF_EXPORT const CFStringRef _kCFURLApplicationIsPlaceholderKey;
+CF_EXPORT const CFStringRef _kCFURLApplicationPrefersExternalGPUKey;
+CF_EXPORT const CFStringRef _kCFURLApplicationPrefersSafeApertureAppFullScreenCompatibilityKey;
+CF_EXPORT const CFStringRef _kCFURLApplicationPrefersSafeApertureSystemFullScreenCompatibilityKey;
+CF_EXPORT const CFStringRef _kCFURLApplicationPrefersSafeApertureWindowedCompatibilityKey;
+CF_EXPORT const CFStringRef _kCFURLArchitecturesValidOnCurrentSystemKey;
+CF_EXPORT const CFStringRef _kCFURLCanSetApplicationPrefersExternalGPUKey;
+CF_EXPORT const CFStringRef _kCFURLCanSetApplicationPrefersSafeApertureWindowedCompatibilityKey;
+CF_EXPORT const CFStringRef _kCFURLCanSetStrongBindingKey;
+CF_EXPORT const CFStringRef _kCFURLContentTypeKey;
+CF_EXPORT const CFStringRef _kCFURLDeviceRefNumKey;
+CF_EXPORT const CFStringRef _kCFURLFaultLogicalFileIsHiddenKey;
+CF_EXPORT const CFStringRef _kCFURLFileFlagsKey;
+CF_EXPORT const CFStringRef _kCFURLGenerationCountKey;
+CF_EXPORT const CFStringRef _kCFURLHFSTypeCodeKey;
+CF_EXPORT const CFStringRef _kCFURLIsExcludedFromCloudBackupKey;
+CF_EXPORT const CFStringRef _kCFURLIsExcludedFromUnencryptedBackupKey;
+CF_EXPORT const CFStringRef _kCFURLIsRestrictedKey;
+CF_EXPORT const CFStringRef _kCFURLIsSystemAppendKey;
+CF_EXPORT const CFStringRef _kCFURLIsSystemArchivedKey;
+CF_EXPORT const CFStringRef _kCFURLIsSystemDatalessFaultKey;
+CF_EXPORT const CFStringRef _kCFURLIsSystemFirmlinkKey;
+CF_EXPORT const CFStringRef _kCFURLIsSystemNoUnlinkKey;
+CF_EXPORT const CFStringRef _kCFURLIsUserAppendKey;
+CF_EXPORT const CFStringRef _kCFURLIsUserDataVaultKey;
+CF_EXPORT const CFStringRef _kCFURLIsUserNoDumpKey;
+CF_EXPORT const CFStringRef _kCFURLIsUserOpaqueKey;
+CF_EXPORT const CFStringRef _kCFURLIsUserTrackedKey;
+CF_EXPORT const CFStringRef _kCFURLLocalizedNameComponentsKey;
+CF_EXPORT const CFStringRef _kCFURLLocalizedNameWithExtensionsHiddenDictionaryKey;
+CF_EXPORT const CFStringRef _kCFURLPromisePhysicalURLKey;
+CF_EXPORT const CFStringRef _kCFURLStrongBindingKey;
+CF_EXPORT const CFStringRef _kCFURLVolumeDeviceIDKey;
+CF_EXPORT const CFStringRef _kCFURLVolumeIsAirportKey;
+CF_EXPORT const CFStringRef _kCFURLVolumeIsBDVideoKey;
+CF_EXPORT const CFStringRef _kCFURLVolumeIsDVDVideoKey;
+CF_EXPORT const CFStringRef _kCFURLVolumeIsMobileTimeMachineKey;
+CF_EXPORT const CFStringRef _kCFURLVolumeIsNetworkOpticalKey;
+CF_EXPORT const CFStringRef _kCFURLVolumeIsTimeMachineKey;
+CF_EXPORT const CFStringRef _kCFURLVolumeIsVideoDiskKey;
 
 CF_EXPORT const CFStringRef _kCFURLCanSetHiddenExtensionKey CF_AVAILABLE(10_6, 4_0);
     /* True if the filename extension can be hidden or unhidden (CFBoolean) */
