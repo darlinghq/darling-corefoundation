@@ -109,6 +109,25 @@ NSString *const NSDateFormatterPatternStringKey = @"kCFDateFormatterPatternStrin
     return [(NSString *)CFLocaleCreateLocaleIdentifierFromWindowsLocaleCode(kCFAllocatorDefault, lcid) autorelease];
 }
 
+// QUIRK (private selector, inference tier): behaviour inferred from the name and public CFLocale semantics (no Apple binary inspection).
+// The canonical language code of a BCP 47 tag or locale identifier (canonicalization maps e.g. iw to he, no to nb); nil for nil.
++ (NSString *)baseLanguageFromLanguage:(NSString *)language
+{
+    if (!language) {
+        return nil;
+    }
+    CFStringRef canonical = CFLocaleCreateCanonicalLocaleIdentifierFromString(kCFAllocatorDefault, (CFStringRef)language);
+    CFDictionaryRef components = CFLocaleCreateComponentsFromLocaleIdentifier(kCFAllocatorDefault, canonical ? canonical : (CFStringRef)language);
+    if (canonical) {
+        CFRelease(canonical);
+    }
+    NSString *base = [[(NSDictionary *)components objectForKey:(NSString *)kCFLocaleLanguageCode] retain];
+    if (components) {
+        CFRelease(components);
+    }
+    return [base autorelease];
+}
+
 + (NSString *)canonicalLanguageIdentifierFromString:(NSString *)string
 {
     return [(NSString *)CFLocaleCreateCanonicalLanguageIdentifierFromString(kCFAllocatorDefault, (CFStringRef)string) autorelease];
