@@ -211,3 +211,29 @@ const CFStringRef kCFManagedPreferencesMCXObjectName = CFSTR("kCFManagedPreferen
 const CFStringRef kCFPreferencesWebServicesProviderTypeImageSearch = CFSTR("kCFPreferencesWebServicesProviderTypeImageSearch");
 const CFStringRef kCFPreferencesWebServicesProviderTypeMap = CFSTR("kCFPreferencesWebServicesProviderTypeMap");
 const CFStringRef kCFPreferencesWebServicesProviderTypeWebSearch = CFSTR("kCFPreferencesWebServicesProviderTypeWebSearch");
+
+// QUIRK (inference tier): opaque constants with no public or open-source declaration. The
+// only evidence is each export name, listed in the public SDK text stub CoreFoundation.tbd of Xcode's MacOSX.sdk (no
+// binary was read). They exist so that cache code reading one of them gets this CoreFoundation's string instead of
+// Apple's object: existence only, no behaviour is claimed, and each string is the constant's own name, not a claim
+// about Apple's value.
+// Test: tests/opaque-runtime-observed-constants.c
+const CFStringRef kCFManagedPreferencesMCXNotificationName = CFSTR("kCFManagedPreferencesMCXNotificationName");
+const CFStringRef kCFPreferencesDidChangeNotificationName = CFSTR("kCFPreferencesDidChangeNotificationName");
+const CFStringRef kCFPreferencesWebServicesProviderChangedNotificationName = CFSTR("kCFPreferencesWebServicesProviderChangedNotificationName");
+const CFStringRef kCFServiceControllerServicesChangedNotification = CFSTR("kCFServiceControllerServicesChangedNotification");
+const CFStringRef _kCFStringFormatMetadataAddedIsolatesKey = CFSTR("_kCFStringFormatMetadataAddedIsolatesKey");
+const CFStringRef kCFStringFormatValueTypeKey = CFSTR("kCFStringFormatValueTypeKey");
+const CFStringRef _kCFSystemVersionShortVersionStringKey = CFSTR("_kCFSystemVersionShortVersionStringKey");
+const CFStringRef _kCFURLApplicationIsIdentifiedGameKey = CFSTR("_kCFURLApplicationIsIdentifiedGameKey");
+const CFStringRef _kCFURLApplicationPrefersGameModeDisabledKey = CFSTR("_kCFURLApplicationPrefersGameModeDisabledKey");
+const CFStringRef _kCFURLCanSetApplicationIsIdentifiedGameKey = CFSTR("_kCFURLCanSetApplicationIsIdentifiedGameKey");
+const CFStringRef _kCFURLCanSetApplicationPrefersGameModeDisabledKey = CFSTR("_kCFURLCanSetApplicationPrefersGameModeDisabledKey");
+const CFStringRef _kCFURLDirectoryHasVisibleContentKey = CFSTR("_kCFURLDirectoryHasVisibleContentKey");
+const CFStringRef _kCFURLIconEmojiKey = CFSTR("_kCFURLIconEmojiKey");
+const CFStringRef _kCFURLIconSymbolNameKey = CFSTR("_kCFURLIconSymbolNameKey");
+const CFStringRef _kCFURLTagColorIndexKey = CFSTR("_kCFURLTagColorIndexKey");
+const CFStringRef _kCFURLVolumeIsIgnoringOwnershipKey = CFSTR("_kCFURLVolumeIsIgnoringOwnershipKey");
+const CFStringRef kCFUserNotificationHelpAnchorKey = CFSTR("kCFUserNotificationHelpAnchorKey");
+const CFStringRef kCFUserNotificationHelpBookKey = CFSTR("kCFUserNotificationHelpBookKey");
+const CFStringRef kCFWebServicesProviderIdentifierKey = CFSTR("kCFWebServicesProviderIdentifierKey");
