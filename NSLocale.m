@@ -162,10 +162,11 @@ static CFStringRef copyLanguageAndScript(CFStringRef identifier, CFStringRef *la
         if (region.location == kCFNotFound && CFStringCompare((CFStringRef)language, code, kCFCompareCaseInsensitive) != kCFCompareEqualTo) {
             shown = (CFStringRef)language;
         }
-        base = script ? [NSString stringWithFormat:@"%@-%@", (NSString *)shown, (NSString *)script] : [NSString stringWithString:(NSString *)shown];
+        CFStringRef joined = script ? CFStringCreateWithFormat(kCFAllocatorDefault, NULL, CFSTR("%@-%@"), shown, script) : CFStringCreateCopy(kCFAllocatorDefault, shown);
+        base = [(NSString *)joined autorelease];
         CFRelease(code);
     } else {
-        base = [NSString stringWithString:language];
+        base = [(NSString *)CFStringCreateCopy(kCFAllocatorDefault, (CFStringRef)language) autorelease];
     }
     if (script) {
         CFRelease(script);
@@ -213,7 +214,7 @@ static CFStringRef copyLanguageAndScript(CFStringRef identifier, CFStringRef *la
     }
 
     for (NSString *wanted in preferred) {
-        if (![wanted isKindOfClass:[NSString class]]) {
+        if (CFGetTypeID((CFTypeRef)wanted) != CFStringGetTypeID()) {
             continue;
         }
         CFStringRef wantedCode = NULL;
@@ -226,7 +227,10 @@ static CFStringRef copyLanguageAndScript(CFStringRef identifier, CFStringRef *la
         }
 
         NSString *best = nil;
-        CFArrayRef ranked = CFBundleCopyLocalizationsForPreferences((CFArrayRef)available, (CFArrayRef)[NSArray arrayWithObject:wanted]);
+        const void *single[1] = { wanted };
+        CFArrayRef one = CFArrayCreate(kCFAllocatorDefault, single, 1, &kCFTypeArrayCallBacks);
+        CFArrayRef ranked = CFBundleCopyLocalizationsForPreferences((CFArrayRef)available, one);
+        CFRelease(one);
         if (ranked && CFArrayGetCount(ranked) > 0) {
             // the ranking falls back to an entry of another language when none fits: that is no match
             NSString *entry = (NSString *)CFArrayGetValueAtIndex(ranked, 0);
