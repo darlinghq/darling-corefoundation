@@ -138,23 +138,25 @@ const CFStringRef _kCFURLApplicationHasSupportedFormatKey = CFSTR("_NSURLApplica
 // cache code of other frameworks reads them. Only
 // their names and meanings come from open-source declarations: swift-corelibs-foundation CFURLPriv.h (Apache-2.0, Swift
 // 6.3.3 toolchain, usr/lib/swift/CoreFoundation/CFURLPriv.h, lines 84, 87, 90, 93, 99, 102, 105, 108, 111, 114, 117, 120, 123, 126, 132, 135, 138, 174, 206, 230, 233, 236, 247, 250, 253, 256, 260, 261, 262, 263, 266, 269, 272, 275, 278, 361, 364, 373, 376, 379, 382, 385, 388, 391, 394, 403, 406, 431, 433, 439, 440, 445).
-// Their strings follow this file's own naming, not a claim about Apple's values; no value is computed for them yet.
+// Their strings are the values the constants hold on macOS 26.7.3, read through dlsym there (black-box observation, evidence
+// tier 2): almost all follow this file's _NSURL...Key naming, four Safe Aperture keys abbreviate Compatibility to Compat, and
+// _kCFURLContentTypeKey holds the public NSURLContentTypeKey string. No value is computed for them yet.
 // Test: tests/url-private-resource-keys.c
 const CFStringRef _kCFURLApplicationDeviceManagementPolicyKey = CFSTR("_NSURLApplicationDeviceManagementPolicyKey");
 const CFStringRef _kCFURLApplicationIsAppletKey = CFSTR("_NSURLApplicationIsAppletKey");
 const CFStringRef _kCFURLApplicationIsBetaKey = CFSTR("_NSURLApplicationIsBetaKey");
 const CFStringRef _kCFURLApplicationIsPlaceholderKey = CFSTR("_NSURLApplicationIsPlaceholderKey");
 const CFStringRef _kCFURLApplicationPrefersExternalGPUKey = CFSTR("_NSURLApplicationPrefersExternalGPUKey");
-const CFStringRef _kCFURLApplicationPrefersSafeApertureAppFullScreenCompatibilityKey = CFSTR("_NSURLApplicationPrefersSafeApertureAppFullScreenCompatibilityKey");
-const CFStringRef _kCFURLApplicationPrefersSafeApertureSystemFullScreenCompatibilityKey = CFSTR("_NSURLApplicationPrefersSafeApertureSystemFullScreenCompatibilityKey");
-const CFStringRef _kCFURLApplicationPrefersSafeApertureWindowedCompatibilityKey = CFSTR("_NSURLApplicationPrefersSafeApertureWindowedCompatibilityKey");
+const CFStringRef _kCFURLApplicationPrefersSafeApertureAppFullScreenCompatibilityKey = CFSTR("_NSURLApplicationPrefersSafeApertureAppFullScreenCompatKey");
+const CFStringRef _kCFURLApplicationPrefersSafeApertureSystemFullScreenCompatibilityKey = CFSTR("_NSURLApplicationPrefersSafeApertureSystemFullScreenCompatKey");
+const CFStringRef _kCFURLApplicationPrefersSafeApertureWindowedCompatibilityKey = CFSTR("_NSURLApplicationPrefersSafeApertureWindowedCompatKey");
 const CFStringRef _kCFURLArchitecturesValidOnCurrentSystemKey = CFSTR("_NSURLArchitecturesValidOnCurrentSystemKey");
 const CFStringRef _kCFURLCanSetApplicationPrefersExternalGPUKey = CFSTR("_NSURLCanSetApplicationPrefersExternalGPUKey");
-const CFStringRef _kCFURLCanSetApplicationPrefersSafeApertureWindowedCompatibilityKey = CFSTR("_NSURLCanSetApplicationPrefersSafeApertureWindowedCompatibilityKey");
+const CFStringRef _kCFURLCanSetApplicationPrefersSafeApertureWindowedCompatibilityKey = CFSTR("_NSURLCanSetApplicationPrefersSafeApertureWindowedCompatKey");
 const CFStringRef _kCFURLCanSetStrongBindingKey = CFSTR("_NSURLCanSetStrongBindingKey");
 const CFStringRef _kCFURLCloudDocsPlaceholderDictionaryKey = CFSTR("_NSURLCloudDocsPlaceholderDictionaryKey");
 const CFStringRef _kCFURLCloudDocsPlaceholderLogicalNameKey = CFSTR("_NSURLCloudDocsPlaceholderLogicalNameKey");
-const CFStringRef _kCFURLContentTypeKey = CFSTR("_NSURLContentTypeKey");
+const CFStringRef _kCFURLContentTypeKey = CFSTR("NSURLContentTypeKey");
 const CFStringRef _kCFURLDeviceRefNumKey = CFSTR("_NSURLDeviceRefNumKey");
 const CFStringRef _kCFURLFaultLogicalFileIsHiddenKey = CFSTR("_NSURLFaultLogicalFileIsHiddenKey");
 const CFStringRef _kCFURLFileFlagsKey = CFSTR("_NSURLFileFlagsKey");

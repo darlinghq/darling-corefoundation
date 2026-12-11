@@ -1,6 +1,6 @@
 // Run linked against the candidate CoreFoundation runtime.
 // QUIRK test for the private URL resource keys defined in CFURLConstants.c (see the QUIRK note there): each exists, is a
-// non-empty string, and all are distinct.
+// non-empty string equal to the value the key holds on macOS 26.7.3 (read through dlsym there), and all are distinct.
 #include <CoreFoundation/CoreFoundation.h>
 #include <assert.h>
 #include <stdio.h>
@@ -59,68 +59,77 @@ extern const CFStringRef _kCFURLVolumeOpenFolderURLKey;
 extern const CFStringRef _kCFURLVolumeQuarantinePropertiesKey;
 
 int main(void) {
-    const CFStringRef keys[] = {
-        _kCFURLApplicationDeviceManagementPolicyKey,
-        _kCFURLApplicationIsAppletKey,
-        _kCFURLApplicationIsBetaKey,
-        _kCFURLApplicationIsPlaceholderKey,
-        _kCFURLApplicationPrefersExternalGPUKey,
-        _kCFURLApplicationPrefersSafeApertureAppFullScreenCompatibilityKey,
-        _kCFURLApplicationPrefersSafeApertureSystemFullScreenCompatibilityKey,
-        _kCFURLApplicationPrefersSafeApertureWindowedCompatibilityKey,
-        _kCFURLArchitecturesValidOnCurrentSystemKey,
-        _kCFURLCanSetApplicationPrefersExternalGPUKey,
-        _kCFURLCanSetApplicationPrefersSafeApertureWindowedCompatibilityKey,
-        _kCFURLCanSetStrongBindingKey,
-        _kCFURLCloudDocsPlaceholderDictionaryKey,
-        _kCFURLCloudDocsPlaceholderLogicalNameKey,
-        _kCFURLContentTypeKey,
-        _kCFURLDeviceRefNumKey,
-        _kCFURLFaultLogicalFileIsHiddenKey,
-        _kCFURLFileFlagsKey,
-        _kCFURLGenerationCountKey,
-        _kCFURLHFSTypeCodeKey,
-        _kCFURLIsExcludedFromCloudBackupKey,
-        _kCFURLIsExcludedFromUnencryptedBackupKey,
-        _kCFURLIsRestrictedKey,
-        _kCFURLIsSystemAppendKey,
-        _kCFURLIsSystemArchivedKey,
-        _kCFURLIsSystemDatalessFaultKey,
-        _kCFURLIsSystemFirmlinkKey,
-        _kCFURLIsSystemNoUnlinkKey,
-        _kCFURLIsUserAppendKey,
-        _kCFURLIsUserDataVaultKey,
-        _kCFURLIsUserNoDumpKey,
-        _kCFURLIsUserOpaqueKey,
-        _kCFURLIsUserTrackedKey,
-        _kCFURLLocalizedNameComponentsKey,
-        _kCFURLLocalizedNameWithExtensionsHiddenDictionaryKey,
-        _kCFURLPromisePhysicalURLKey,
-        _kCFURLStrongBindingKey,
-        kCFURLThumbnailDictionaryKey,
-        kCFURLThumbnailKey,
-        _kCFURLTypeBindingKey,
-        kCFURLUbiquitousSharedItemPermissionsKey,
-        kCFURLUbiquitousSharedItemRoleKey,
-        _kCFURLVolumeDeviceIDKey,
-        _kCFURLVolumeIsAirportKey,
-        _kCFURLVolumeIsBDVideoKey,
-        _kCFURLVolumeIsDVDVideoKey,
-        _kCFURLVolumeIsMobileTimeMachineKey,
-        _kCFURLVolumeIsNetworkOpticalKey,
-        _kCFURLVolumeIsTimeMachineKey,
-        _kCFURLVolumeIsVideoDiskKey,
-        _kCFURLVolumeOpenFolderURLKey,
-        _kCFURLVolumeQuarantinePropertiesKey,
+    const struct { CFStringRef constant; const char *value; } keys[] = {
+        { _kCFURLApplicationDeviceManagementPolicyKey, "_NSURLApplicationDeviceManagementPolicyKey" },
+        { _kCFURLApplicationIsAppletKey, "_NSURLApplicationIsAppletKey" },
+        { _kCFURLApplicationIsBetaKey, "_NSURLApplicationIsBetaKey" },
+        { _kCFURLApplicationIsPlaceholderKey, "_NSURLApplicationIsPlaceholderKey" },
+        { _kCFURLApplicationPrefersExternalGPUKey, "_NSURLApplicationPrefersExternalGPUKey" },
+        { _kCFURLApplicationPrefersSafeApertureAppFullScreenCompatibilityKey, "_NSURLApplicationPrefersSafeApertureAppFullScreenCompatKey" },
+        { _kCFURLApplicationPrefersSafeApertureSystemFullScreenCompatibilityKey, "_NSURLApplicationPrefersSafeApertureSystemFullScreenCompatKey" },
+        { _kCFURLApplicationPrefersSafeApertureWindowedCompatibilityKey, "_NSURLApplicationPrefersSafeApertureWindowedCompatKey" },
+        { _kCFURLArchitecturesValidOnCurrentSystemKey, "_NSURLArchitecturesValidOnCurrentSystemKey" },
+        { _kCFURLCanSetApplicationPrefersExternalGPUKey, "_NSURLCanSetApplicationPrefersExternalGPUKey" },
+        { _kCFURLCanSetApplicationPrefersSafeApertureWindowedCompatibilityKey, "_NSURLCanSetApplicationPrefersSafeApertureWindowedCompatKey" },
+        { _kCFURLCanSetStrongBindingKey, "_NSURLCanSetStrongBindingKey" },
+        { _kCFURLCloudDocsPlaceholderDictionaryKey, "_NSURLCloudDocsPlaceholderDictionaryKey" },
+        { _kCFURLCloudDocsPlaceholderLogicalNameKey, "_NSURLCloudDocsPlaceholderLogicalNameKey" },
+        { _kCFURLContentTypeKey, "NSURLContentTypeKey" },
+        { _kCFURLDeviceRefNumKey, "_NSURLDeviceRefNumKey" },
+        { _kCFURLFaultLogicalFileIsHiddenKey, "_NSURLFaultLogicalFileIsHiddenKey" },
+        { _kCFURLFileFlagsKey, "_NSURLFileFlagsKey" },
+        { _kCFURLGenerationCountKey, "_NSURLGenerationCountKey" },
+        { _kCFURLHFSTypeCodeKey, "_NSURLHFSTypeCodeKey" },
+        { _kCFURLIsExcludedFromCloudBackupKey, "_NSURLIsExcludedFromCloudBackupKey" },
+        { _kCFURLIsExcludedFromUnencryptedBackupKey, "_NSURLIsExcludedFromUnencryptedBackupKey" },
+        { _kCFURLIsRestrictedKey, "_NSURLIsRestrictedKey" },
+        { _kCFURLIsSystemAppendKey, "_NSURLIsSystemAppendKey" },
+        { _kCFURLIsSystemArchivedKey, "_NSURLIsSystemArchivedKey" },
+        { _kCFURLIsSystemDatalessFaultKey, "_NSURLIsSystemDatalessFaultKey" },
+        { _kCFURLIsSystemFirmlinkKey, "_NSURLIsSystemFirmlinkKey" },
+        { _kCFURLIsSystemNoUnlinkKey, "_NSURLIsSystemNoUnlinkKey" },
+        { _kCFURLIsUserAppendKey, "_NSURLIsUserAppendKey" },
+        { _kCFURLIsUserDataVaultKey, "_NSURLIsUserDataVaultKey" },
+        { _kCFURLIsUserNoDumpKey, "_NSURLIsUserNoDumpKey" },
+        { _kCFURLIsUserOpaqueKey, "_NSURLIsUserOpaqueKey" },
+        { _kCFURLIsUserTrackedKey, "_NSURLIsUserTrackedKey" },
+        { _kCFURLLocalizedNameComponentsKey, "_NSURLLocalizedNameComponentsKey" },
+        { _kCFURLLocalizedNameWithExtensionsHiddenDictionaryKey, "_NSURLLocalizedNameWithExtensionsHiddenDictionaryKey" },
+        { _kCFURLPromisePhysicalURLKey, "_NSURLPromisePhysicalURLKey" },
+        { _kCFURLStrongBindingKey, "_NSURLStrongBindingKey" },
+        { kCFURLThumbnailDictionaryKey, "NSURLThumbnailDictionaryKey" },
+        { kCFURLThumbnailKey, "NSURLThumbnailKey" },
+        { _kCFURLTypeBindingKey, "_NSURLTypeBindingKey" },
+        { kCFURLUbiquitousSharedItemPermissionsKey, "NSURLUbiquitousSharedItemPermissionsKey" },
+        { kCFURLUbiquitousSharedItemRoleKey, "NSURLUbiquitousSharedItemRoleKey" },
+        { _kCFURLVolumeDeviceIDKey, "_NSURLVolumeDeviceIDKey" },
+        { _kCFURLVolumeIsAirportKey, "_NSURLVolumeIsAirportKey" },
+        { _kCFURLVolumeIsBDVideoKey, "_NSURLVolumeIsBDVideoKey" },
+        { _kCFURLVolumeIsDVDVideoKey, "_NSURLVolumeIsDVDVideoKey" },
+        { _kCFURLVolumeIsMobileTimeMachineKey, "_NSURLVolumeIsMobileTimeMachineKey" },
+        { _kCFURLVolumeIsNetworkOpticalKey, "_NSURLVolumeIsNetworkOpticalKey" },
+        { _kCFURLVolumeIsTimeMachineKey, "_NSURLVolumeIsTimeMachineKey" },
+        { _kCFURLVolumeIsVideoDiskKey, "_NSURLVolumeIsVideoDiskKey" },
+        { _kCFURLVolumeOpenFolderURLKey, "_NSURLVolumeOpenFolderURLKey" },
+        { _kCFURLVolumeQuarantinePropertiesKey, "_NSURLVolumeQuarantinePropertiesKey" },
     };
     const size_t count = sizeof(keys) / sizeof(keys[0]);
     CFMutableSetRef seen = CFSetCreateMutable(kCFAllocatorDefault, 0, &kCFTypeSetCallBacks);
     for (size_t i = 0; i < count; i++) {
-        assert(keys[i] != NULL && CFGetTypeID(keys[i]) == CFStringGetTypeID() && CFStringGetLength(keys[i]) > 0);
-        assert(!CFSetContainsValue(seen, keys[i]));
-        CFSetAddValue(seen, keys[i]);
+        CFStringRef key = keys[i].constant;
+        assert(key != NULL && CFGetTypeID(key) == CFStringGetTypeID() && CFStringGetLength(key) > 0);
+        CFStringRef expected = CFStringCreateWithCString(kCFAllocatorDefault, keys[i].value, kCFStringEncodingUTF8);
+        if (!CFEqual(key, expected)) {
+            char buffer[256];
+            CFStringGetCString(key, buffer, sizeof(buffer), kCFStringEncodingUTF8);
+            fprintf(stderr, "FAIL: key %zu is \"%s\", expected \"%s\"\n", i, buffer, keys[i].value);
+            return 1;
+        }
+        CFRelease(expected);
+        assert(!CFSetContainsValue(seen, key));
+        CFSetAddValue(seen, key);
     }
     CFRelease(seen);
-    printf("PASS: %zu private URL resource keys exist and are distinct strings\n", count);
+    printf("PASS: %zu private URL resource keys exist, are distinct strings and hold the observed values\n", count);
     return 0;
 }
