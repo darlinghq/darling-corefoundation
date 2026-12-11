@@ -14,6 +14,8 @@
 #import <Foundation/NSCoder.h>
 #import <Foundation/NSException.h>
 #import <Foundation/NSString.h>
+#import <CoreFoundation/CFBundle.h>
+#import <CoreFoundation/CFLocale.h>
 #import "NSObjectInternal.h"
 #import "ForFoundationOnly.h"
 
@@ -130,6 +132,23 @@ NSString *const NSDateFormatterPatternStringKey = @"kCFDateFormatterPatternStrin
 + (NSArray *)preferredLanguages
 {
     return [(NSArray *)CFLocaleCopyPreferredLanguages() autorelease];
+}
+
+// QUIRK (private selector, inference tier): the name is observed at run time, the behaviour is inferred from the public API.
+// The most preferred entry of `available` for the preferred-language list, as CFBundleCopyLocalizationsForPreferences ranks them
+// (the same ranking +[NSBundle preferredLocalizationsFromArray:forPreferences:] returns); nil preferences are passed through
+// (CFBundle then uses the user's languages); nil when `available` is empty. forUsage: and options: have no public meaning and are ignored.
++ (NSString *)mostPreferredLanguageOf:(NSArray *)available withPreferredLanguages:(NSArray *)preferred forUsage:(NSUInteger)usage options:(NSUInteger)options
+{
+    if ([available count] == 0) {
+        return nil;
+    }
+    CFArrayRef ranked = CFBundleCopyLocalizationsForPreferences((CFArrayRef)available, (CFArrayRef)preferred);
+    NSString *best = [(NSArray *)ranked count] > 0 ? [[(NSArray *)ranked objectAtIndex:0] retain] : nil;
+    if (ranked) {
+        CFRelease(ranked);
+    }
+    return [best autorelease];
 }
 
 + (NSArray *)commonISOCurrencyCodes
