@@ -109,23 +109,68 @@ NSString *const NSDateFormatterPatternStringKey = @"kCFDateFormatterPatternStrin
     return [(NSString *)CFLocaleCreateLocaleIdentifierFromWindowsLocaleCode(kCFAllocatorDefault, lcid) autorelease];
 }
 
-// QUIRK (private selector, inference tier): behaviour inferred from the name and public CFLocale semantics (no Apple binary inspection).
-// The canonical language code of a BCP 47 tag or locale identifier (canonicalization maps e.g. iw to he, no to nb); nil for nil.
+// The language code and the script (when the identifier names one) of a language tag or locale identifier, after
+// canonicalization; NULL when it has no language field. The caller releases the result.
+static CFStringRef copyLanguageAndScript(CFStringRef identifier, CFStringRef *language)
+{
+    CFStringRef canonical = CFLocaleCreateCanonicalLocaleIdentifierFromString(kCFAllocatorDefault, identifier);
+    CFDictionaryRef components = CFLocaleCreateComponentsFromLocaleIdentifier(kCFAllocatorDefault, canonical ? canonical : identifier);
+    CFStringRef script = NULL;
+
+    *language = NULL;
+    if (canonical) {
+        CFRelease(canonical);
+    }
+    if (components) {
+        CFStringRef code = CFDictionaryGetValue(components, kCFLocaleLanguageCode);
+        CFStringRef scriptCode = CFDictionaryGetValue(components, kCFLocaleScriptCode);
+
+        if (code && CFStringGetLength(code) > 0) {
+            *language = CFRetain(code);
+            script = scriptCode ? CFRetain(scriptCode) : NULL;
+        }
+        CFRelease(components);
+    }
+    return script;
+}
+
+// QUIRK: +[NSLocale baseLanguageFromLanguage:] is a private selector (CoreUI sends it). Observed on macOS 26.7.3 (tier 2,
+// black box through the Objective-C runtime after loading CoreUI; probe vd-upstream/mac-probes/cristim/r3b/p145.m): the
+// language tag without its region, variants and extensions, but with its script: en-US gives en, pt_BR pt,
+// zh-Hant-TW zh-Hant, sr-Latn sr-Latn, iw-IL he, no-NO nb; a bare "iw" or "no" is returned as it is; nil gives nil,
+// and an identifier with no language field ("", "@@@") is returned unchanged. Not matched: a script that the region
+// implies (zh_CN gives zh-Hans, zh-TW zh-Hant, pa-PK pa-Aran on macOS) is not added here, and locale keywords
+// (en@calendar=buddhist) are dropped.
+// Test: tests/nslocale-base-language.m
 + (NSString *)baseLanguageFromLanguage:(NSString *)language
 {
     if (!language) {
         return nil;
     }
-    CFStringRef canonical = CFLocaleCreateCanonicalLocaleIdentifierFromString(kCFAllocatorDefault, (CFStringRef)language);
-    CFDictionaryRef components = CFLocaleCreateComponentsFromLocaleIdentifier(kCFAllocatorDefault, canonical ? canonical : (CFStringRef)language);
-    if (canonical) {
-        CFRelease(canonical);
+
+    CFStringRef code = NULL;
+    CFStringRef script = copyLanguageAndScript((CFStringRef)language, &code);
+    NSString *base = nil;
+
+    if (code) {
+        // a legacy code that stands alone keeps its spelling, as on macOS
+        CFRange region = CFStringFind((CFStringRef)language, CFSTR("_"), 0);
+        if (region.location == kCFNotFound) {
+            region = CFStringFind((CFStringRef)language, CFSTR("-"), 0);
+        }
+        CFStringRef shown = code;
+        if (region.location == kCFNotFound && CFStringCompare((CFStringRef)language, code, kCFCompareCaseInsensitive) != kCFCompareEqualTo) {
+            shown = (CFStringRef)language;
+        }
+        base = script ? [NSString stringWithFormat:@"%@-%@", (NSString *)shown, (NSString *)script] : [NSString stringWithString:(NSString *)shown];
+        CFRelease(code);
+    } else {
+        base = [NSString stringWithString:language];
     }
-    NSString *base = [[(NSDictionary *)components objectForKey:(NSString *)kCFLocaleLanguageCode] retain];
-    if (components) {
-        CFRelease(components);
+    if (script) {
+        CFRelease(script);
     }
-    return [base autorelease];
+    return base;
 }
 
 + (NSString *)canonicalLanguageIdentifierFromString:(NSString *)string
@@ -153,21 +198,60 @@ NSString *const NSDateFormatterPatternStringKey = @"kCFDateFormatterPatternStrin
     return [(NSArray *)CFLocaleCopyPreferredLanguages() autorelease];
 }
 
-// QUIRK (private selector, inference tier): the name is observed at run time, the behaviour is inferred from the public API.
-// The most preferred entry of `available` for the preferred-language list, as CFBundleCopyLocalizationsForPreferences ranks them
-// (the same ranking +[NSBundle preferredLocalizationsFromArray:forPreferences:] returns); nil preferences are passed through
-// (CFBundle then uses the user's languages); nil when `available` is empty. forUsage: and options: have no public meaning and are ignored.
+// QUIRK: +[NSLocale mostPreferredLanguageOf:withPreferredLanguages:forUsage:options:] is a private selector (CoreUI
+// sends it). Observed on macOS 26.7.3 (tier 2, black box through the Objective-C runtime after loading CoreUI; probes
+// vd-upstream/mac-probes/cristim/r3b/p145.m and p145b.m): the entry of `available` that fits the first preferred
+// language that has one, ranked like the localizations of a bundle (de-DE gives de, pt-AO pt-PT); nil when no
+// preferred language has an entry of the same language (it does not fall back to the first available entry), when
+// `available` or the preferred list is nil or empty (nil preferences do not mean the user's languages), and the usage
+// and options arguments change nothing (usage 0-4 and options 0-3 tried).
+// Test: tests/nslocale-most-preferred-language.m
 + (NSString *)mostPreferredLanguageOf:(NSArray *)available withPreferredLanguages:(NSArray *)preferred forUsage:(NSUInteger)usage options:(NSUInteger)options
 {
-    if ([available count] == 0) {
+    if ([available count] == 0 || [preferred count] == 0) {
         return nil;
     }
-    CFArrayRef ranked = CFBundleCopyLocalizationsForPreferences((CFArrayRef)available, (CFArrayRef)preferred);
-    NSString *best = [(NSArray *)ranked count] > 0 ? [[(NSArray *)ranked objectAtIndex:0] retain] : nil;
-    if (ranked) {
-        CFRelease(ranked);
+
+    for (NSString *wanted in preferred) {
+        if (![wanted isKindOfClass:[NSString class]]) {
+            continue;
+        }
+        CFStringRef wantedCode = NULL;
+        CFStringRef wantedScript = copyLanguageAndScript((CFStringRef)wanted, &wantedCode);
+        if (wantedScript) {
+            CFRelease(wantedScript);
+        }
+        if (!wantedCode) {
+            continue;
+        }
+
+        NSString *best = nil;
+        CFArrayRef ranked = CFBundleCopyLocalizationsForPreferences((CFArrayRef)available, (CFArrayRef)[NSArray arrayWithObject:wanted]);
+        if (ranked && CFArrayGetCount(ranked) > 0) {
+            // the ranking falls back to an entry of another language when none fits: that is no match
+            NSString *entry = (NSString *)CFArrayGetValueAtIndex(ranked, 0);
+            CFStringRef entryCode = NULL;
+            CFStringRef entryScript = copyLanguageAndScript((CFStringRef)entry, &entryCode);
+
+            if (entryScript) {
+                CFRelease(entryScript);
+            }
+            if (entryCode && CFStringCompare(entryCode, wantedCode, kCFCompareCaseInsensitive) == kCFCompareEqualTo) {
+                best = [[entry retain] autorelease];
+            }
+            if (entryCode) {
+                CFRelease(entryCode);
+            }
+        }
+        if (ranked) {
+            CFRelease(ranked);
+        }
+        CFRelease(wantedCode);
+        if (best) {
+            return best;
+        }
     }
-    return [best autorelease];
+    return nil;
 }
 
 + (NSArray *)commonISOCurrencyCodes
