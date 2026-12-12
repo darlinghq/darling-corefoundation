@@ -26,6 +26,8 @@ const CFStringRef kCFURLLocalizedLabelKey = CFSTR("NSURLLocalizedLabelKey");
 const CFStringRef kCFURLEffectiveIconKey = CFSTR("kCFURLEffectiveIconKey");
 const CFStringRef kCFURLCustomIconKey = CFSTR("kCFURLCustomIconKey");
 const CFStringRef kCFURLFileResourceIdentifierKey = CFSTR("NSURLFileResourceIdentifierKey");
+// Value printed from the constant of macOS's own CoreFoundation; name from the public CFURL.h.
+const CFStringRef kCFURLCanonicalPathKey = CFSTR("NSURLCanonicalPathKey");
 const CFStringRef kCFURLVolumeIdentifierKey = CFSTR("NSURLVolumeIdentifierKey");
 const CFStringRef kCFURLPreferredIOBlockSizeKey = CFSTR("NSURLPreferredIOBlockSizeKey");
 const CFStringRef kCFURLIsReadableKey = CFSTR("NSURLIsReadableKey");
