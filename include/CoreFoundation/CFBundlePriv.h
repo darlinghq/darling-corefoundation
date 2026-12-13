@@ -298,6 +298,16 @@ CFURLRef _CFBundleCopyResourceURLForLanguage(CFBundleRef bundle, CFStringRef res
 CF_EXPORT
 CFArrayRef _CFBundleCopyResourceURLsOfTypeForLanguage(CFBundleRef bundle, CFStringRef resourceType, CFStringRef subDirName, CFStringRef language);	// deprecated in favor of CFBundleCopyResourceURLsOfTypeForLocalization
 
+// Darling-private dispatch to the CarbonCore Resource Manager.
+typedef struct {
+    CFBundleRefNum (*openMap)(CFBundleRef bundle);
+    SInt32 (*openFiles)(CFBundleRef bundle, CFBundleRefNum *refNum, CFBundleRefNum *localizedRefNum);
+    void (*closeMap)(CFBundleRefNum refNum);
+} _CFBundleResourceMapProvider;
+
+CF_EXPORT
+const _CFBundleResourceMapProvider *_DarlingCarbonCoreBundleResourceMapProvider(void);
+
 CF_EXPORT
 CFBundleRefNum _CFBundleOpenBundleResourceFork(CFBundleRef bundle);	// deprecated in favor of CFBundleOpenBundleResourceMap
 
