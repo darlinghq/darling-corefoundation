@@ -3,7 +3,7 @@
 #include <stdio.h>
 #include <string.h>
 
-static int check(const char *type, NSUInteger wantedSize, NSUInteger wantedAlignment,
+static int checkTypeLayout(const char *type, NSUInteger wantedSize, NSUInteger wantedAlignment,
                  const char *wantedRemainder)
 {
     NSUInteger size = 0, alignment = 0;
@@ -21,14 +21,14 @@ int main(void)
     @autoreleasepool {
         struct { id object; int number; } pair;
         int failed = 0;
-        failed |= check("@\"NSObject\"", sizeof(id), __alignof(id), "");
-        failed |= check("r@\"<NSObject>\"16", sizeof(id), __alignof(id), "16");
-        failed |= check("^@\"NSObject\"i", sizeof(void *), __alignof(void *), "i");
-        failed |= check("@?<v@?<v@?>>i", sizeof(id), __alignof(id), "i");
-        failed |= check("[2@\"NSObject\"]i", 2 * sizeof(id), __alignof(id), "i");
-        failed |= check("{Pair=\"first\"@\"second\"i}q", sizeof(pair), __alignof(pair), "q");
-        failed |= check("{Pair=\"first\"@\"NSObject\"\"second\"i}q", sizeof(pair), __alignof(pair), "q");
-        failed |= check("i\"field\"q", sizeof(int), __alignof(int), "\"field\"q");
+        failed |= checkTypeLayout("@\"NSObject\"", sizeof(id), __alignof(id), "");
+        failed |= checkTypeLayout("r@\"<NSObject>\"16", sizeof(id), __alignof(id), "16");
+        failed |= checkTypeLayout("^@\"NSObject\"i", sizeof(void *), __alignof(void *), "i");
+        failed |= checkTypeLayout("@?<v@?<v@?>>i", sizeof(id), __alignof(id), "i");
+        failed |= checkTypeLayout("[2@\"NSObject\"]i", 2 * sizeof(id), __alignof(id), "i");
+        failed |= checkTypeLayout("{Pair=\"first\"@\"second\"i}q", sizeof(pair), __alignof(pair), "q");
+        failed |= checkTypeLayout("{Pair=\"first\"@\"NSObject\"\"second\"i}q", sizeof(pair), __alignof(pair), "q");
+        failed |= checkTypeLayout("i\"field\"q", sizeof(int), __alignof(int), "\"field\"q");
 
         BOOL rejected = NO;
         @try {
