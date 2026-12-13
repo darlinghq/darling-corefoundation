@@ -32,6 +32,7 @@ along with Darling.  If not, see <http://www.gnu.org/licenses/>.
 
 #import <objc/runtime.h>
 #import <stdio.h>
+#import <stdlib.h>
 
 #import "NSBlockInvocationInternal.h"
 #import "NSInvocationInternal.h"
@@ -111,7 +112,19 @@ id ___forwarding___(struct objc_sendv_margs *args, void *returnStorage, void *in
         target = self;
     }
 
-    NSMethodSignature *signature = [target methodSignatureForSelector:_cmd];
+    // Sending either message below to a class that doesn't implement it would
+    // be forwarded right back into here and recurse until the stack overflows
+    // (e.g. Swift classes rooted at _SwiftObject). Match Apple's diagnostics.
+    NSMethodSignature *signature = nil;
+
+    if (class_respondsToSelector(class, @selector(methodSignatureForSelector:)))
+    {
+        signature = [target methodSignatureForSelector:_cmd];
+    }
+    else
+    {
+        fprintf(stderr, "*** NSForwarding: warning: object %p of class '%s' does not implement methodSignatureForSelector: -- trouble ahead\n", target, className);
+    }
 
     if (signature == nil)
     {
@@ -119,6 +132,12 @@ id ___forwarding___(struct objc_sendv_margs *args, void *returnStorage, void *in
         // EVER!
         // ...
         // yes, I mean YOU!
+        if (!class_respondsToSelector(class, @selector(doesNotRecognizeSelector:)))
+        {
+            fprintf(stderr, "*** NSForwarding: warning: object %p of class '%s' does not implement doesNotRecognizeSelector: -- abort\n", target, className);
+            fprintf(stderr, "Unrecognized selector -[%s %s]\n", className, sel_getName(_cmd));
+            abort();
+        }
         [target doesNotRecognizeSelector:_cmd];
         return target;
     }
