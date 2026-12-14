@@ -123,7 +123,8 @@ id ___forwarding___(struct objc_sendv_margs *args, void *returnStorage, void *in
     }
     else
     {
-        fprintf(stderr, "*** NSForwarding: warning: object %p of class '%s' does not implement methodSignatureForSelector: -- trouble ahead\n", target, className);
+        // The wording is the one macOS 10.14 prints for a class without -methodSignatureForSelector:.
+        fprintf(stderr, "*** NSForwarding: warning: object %p of class '%s' does not implement methodSignatureForSelector: -- did you forget to declare the superclass of '%s'?\n", target, className, className);
     }
 
     if (signature == nil)
