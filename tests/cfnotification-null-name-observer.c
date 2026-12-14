@@ -3,6 +3,8 @@
 #include <CoreFoundation/CoreFoundation.h>
 #include <stdio.h>
 
+extern const CFStringRef kCFNotificationAnyName, kCFNotificationAnyObject; // exported, declared in no public header
+
 static int failures;
 static int wildcardHits, namedHits;
 
@@ -30,5 +32,15 @@ int main(void)
 	expect("the named observer is gone, the nameless one stays", wildcardHits == 2 && namedHits == 0);
 
 	CFNotificationCenterRemoveObserver(center, &owner, NULL, NULL);
+
+	// kCFNotificationAnyName / kCFNotificationAnyObject are taken as wildcards (decision pending Mac probe X21).
+	int other;
+	wildcardHits = 0;
+	CFNotificationCenterAddObserver(center, &other, wildcardCallback, kCFNotificationAnyName, kCFNotificationAnyObject, CFNotificationSuspensionBehaviorDeliverImmediately);
+	CFNotificationCenterPostNotification(center, CFSTR("DarlingOther"), &owner, NULL, true);
+	expect("an observer of AnyName/AnyObject receives another name and object", wildcardHits == 1);
+	CFNotificationCenterRemoveObserver(center, &other, kCFNotificationAnyName, kCFNotificationAnyObject);
+	CFNotificationCenterPostNotification(center, CFSTR("DarlingOther"), &owner, NULL, true);
+	expect("removing it with the same sentinels removes it", wildcardHits == 1);
 	return failures ? 1 : 0;
 }

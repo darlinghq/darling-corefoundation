@@ -1,4 +1,4 @@
-// Guest test: string constants that macOS exports from CoreFoundation and Darling's CoreFoundation did not define. Each name is
+// Guest test (exact-value checks, not smoke checks: each value was read on macOS): string constants that macOS exports from CoreFoundation and Darling's CoreFoundation did not define. Each name is
 // found by its exported symbol, must come from the CoreFoundation image and hold the value observed on macOS 26.1 (read through
 // dlsym there). Before the change the lookups fail (no symbol) and a program that read one faulted on the address the loader keeps
 // for a missing export.

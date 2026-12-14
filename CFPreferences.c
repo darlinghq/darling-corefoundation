@@ -885,3 +885,6 @@ static CFDictionaryRef copyVolatileDomainDictionary(CFTypeRef context, void *vol
 }
 
 const _CFPreferencesDomainCallBacks __kCFVolatileDomainCallBacks = {createVolatileDomain, freeVolatileDomain, fetchVolatileValue, writeVolatileValue, synchronizeVolatileDomain, getVolatileKeysAndValues, copyVolatileDomainDictionary, NULL};
+
+// Value observed on macOS 26.1 through dlsym; the object posted with the preferences-changed notification.
+const CFStringRef kCFPreferencesDidChangeObject = CFSTR("com.apple.CFPreferences");

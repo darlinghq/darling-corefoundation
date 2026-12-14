@@ -146,7 +146,17 @@ CF_EXPORT CFNotificationCenterRef CFNotificationCenterGetDistributedCenter(void)
     return distributedCenter;
 }
 
+// Values observed on macOS 26.1 through dlsym: strings that hold their own names. They are the wildcards for "any name" and "any
+// object" (-[NSNotificationCenter] passes nil for those; the CF sentinels are taken as the same thing). PENDING: Mac probe X21
+// confirms that macOS treats them as wildcards in Add/Remove/Post.
+const CFStringRef kCFNotificationAnyName = CFSTR("kCFNotificationAnyName");
+const CFStringRef kCFNotificationAnyObject = CFSTR("kCFNotificationAnyObject");
+#define NAME_OR_NULL(name) ((name) == kCFNotificationAnyName ? NULL : (name))
+#define OBJECT_OR_NULL(object) ((const void *)(object) == (const void *)kCFNotificationAnyObject ? NULL : (object))
+
 CF_EXPORT void CFNotificationCenterAddObserver(CFNotificationCenterRef center, const void *observer, CFNotificationCallback callBack, CFStringRef name, const void *object, CFNotificationSuspensionBehavior suspensionBehavior) {
+    name = NAME_OR_NULL(name);
+    object = OBJECT_OR_NULL(object);
     if (center->distributed) {
         _CFDistributedAddObserver(observer, callBack, name, (CFStringRef)object, suspensionBehavior);
         return;
@@ -209,6 +219,8 @@ CF_EXPORT void CFNotificationCenterRemoveObserver(CFNotificationCenterRef center
     if (observer == NULL) {
         return;
     }
+    name = NAME_OR_NULL(name);
+    object = OBJECT_OR_NULL(object);
     if (center->distributed) {
         _CFDistributedRemoveObserver(observer, name, (CFStringRef)object);
         return;
@@ -256,6 +268,8 @@ CF_EXPORT void CFNotificationCenterPostNotification(CFNotificationCenterRef cent
 }
 
 CF_EXPORT void CFNotificationCenterPostNotificationWithOptions(CFNotificationCenterRef center, CFStringRef name, const void *object, CFDictionaryRef userInfo, CFOptionFlags options) {
+    name = NAME_OR_NULL(name);
+    object = OBJECT_OR_NULL(object);
     if (center->distributed) {
         _CFDistributedPost(name, (CFStringRef)object, userInfo, (options & kCFNotificationDeliverImmediately) != 0);
         return;

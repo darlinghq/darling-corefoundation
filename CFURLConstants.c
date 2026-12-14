@@ -307,9 +307,3 @@ const CFStringRef _kCFURLVolumeIsIgnoringOwnershipKey = CFSTR("_NSURLVolumeIsIgn
 const CFStringRef kCFUserNotificationHelpAnchorKey = CFSTR("HelpAnchor");
 const CFStringRef kCFUserNotificationHelpBookKey = CFSTR("HelpBook");
 const CFStringRef kCFWebServicesProviderIdentifierKey = CFSTR("NSProviderIdentifier");
-// Sentinels and keys that macOS exports and nothing in the public headers declares; values observed on macOS 26.1
-// through dlsym (the first two and _kCFStreamPropertyHTTPTrailer hold their own names).
-const CFStringRef kCFNotificationAnyName = CFSTR("kCFNotificationAnyName");
-const CFStringRef kCFNotificationAnyObject = CFSTR("kCFNotificationAnyObject");
-const CFStringRef kCFPreferencesDidChangeObject = CFSTR("com.apple.CFPreferences");
-const CFStringRef _kCFStreamPropertyHTTPTrailer = CFSTR("_kCFStreamPropertyHTTPTrailer");
