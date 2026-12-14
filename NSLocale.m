@@ -34,6 +34,13 @@ NSString *const NSLocaleCalendar = @"kCFLocaleCalendarKey";
 NSString *const NSLocaleCollationIdentifier = @"collation";
 NSString *const NSLocaleUsesMetricSystem = @"kCFLocaleUsesMetricSystemKey";
 NSString *const NSLocaleMeasurementSystem = @"kCFLocaleMeasurementSystemKey";
+// Values of the measurement system and temperature unit settings, observed on macOS 26.1 through dlsym.
+NSString *const NSLocaleMeasurementSystemMetric = @"Metric";
+NSString *const NSLocaleMeasurementSystemUK = @"U.K.";
+NSString *const NSLocaleMeasurementSystemUS = @"U.S.";
+NSString *const NSLocaleTemperatureUnit = @"kCFLocaleTemperatureUnitKey";
+NSString *const NSLocaleTemperatureUnitCelsius = @"Celsius";
+NSString *const NSLocaleTemperatureUnitFahrenheit = @"Fahrenheit";
 NSString *const NSLocaleDecimalSeparator = @"kCFLocaleDecimalSeparatorKey";
 NSString *const NSLocaleGroupingSeparator = @"kCFLocaleGroupingSeparatorKey";
 NSString *const NSLocaleCurrencySymbol = @"kCFLocaleCurrencySymbolKey";
