@@ -604,6 +604,11 @@ _Pragma("clang diagnostic pop")
 
 #include <objc/objc-internal.h>
 
+CF_INLINE Boolean _CFIsConstantStringClassByName(Class cls) {
+	const char *name = class_getName(cls);
+	return name != NULL && strcmp(name, "__NSCFConstantString") == 0;
+}
+
 CF_INLINE Boolean _CFIsCFObject(const void *obj) {
 #ifdef OBJC_HAVE_TAGGED_POINTERS
 	if (_objc_taggedPointersEnabled() && _objc_isTaggedPointer(obj)) return 0;
@@ -618,7 +623,13 @@ CF_INLINE Boolean _CFIsCFObject(const void *obj) {
 	uint32_t cfinfo = *(uint32_t *)&(((CFRuntimeBase *)obj)->_cfinfo);
 	CFTypeID typeID = (cfinfo >> 8) & 0x03FF;
 
-	return typeID < __CFRuntimeClassTableSize && cls == (Class)__CFRuntimeObjCClassTable[typeID];
+	if (typeID < __CFRuntimeClassTableSize && cls == (Class)__CFRuntimeObjCClassTable[typeID]) return 1;
+	// A constant string compiled into a cache-served image carries that image's __NSCFConstantString class object, a
+	// different object from ours with the same name. It is still a CF constant string, so identify it by class name,
+	// but only when the object's flags say string (so other objects never reach class_getName) and the class is not a
+	// metaclass (the Class object __NSCFConstantString has a metaclass of the same name). Tested by
+	// tests/cache-constant-string-class.m.
+	return typeID == CFStringGetTypeID() && !class_isMetaClass(cls) && _CFIsConstantStringClassByName(cls);
 }
 
 #define CF_IS_OBJC(typeID, obj) (!_CFIsCFObject(obj))
