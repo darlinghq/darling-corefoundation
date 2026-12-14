@@ -1592,8 +1592,19 @@ static Boolean CFURLCopyCachedResourceValue(CFURLRef url, CFStringRef key, CFTyp
     CFMutableDictionaryRef info = CFURLResourceInfo(url);
 
     pthread_mutex_lock(&resInfoLock);
-    Boolean cached = CFDictionaryContainsKey(info, key);
+    // The nested dictionary of temporary values is internal: never reported as a key of its own.
+    Boolean cached = !CFEqual(key, CFURLTemporaryValuesKey) && CFDictionaryContainsKey(info, key);
     CFTypeRef cachedValue = cached ? (CFTypeRef)CFDictionaryGetValue(info, key) : NULL;
+    if (!cached && !CFEqual(key, CFURLTemporaryValuesKey))
+    {
+        // A value set with CFURLSetTemporaryResourcePropertyForKey counts as cached (CFURLPriv.h: never causes I/O).
+        CFMutableDictionaryRef temporary = (CFMutableDictionaryRef)CFDictionaryGetValue(info, CFURLTemporaryValuesKey);
+        if (temporary != NULL && CFDictionaryContainsKey(temporary, key))
+        {
+            cached = true;
+            cachedValue = CFDictionaryGetValue(temporary, key);
+        }
+    }
     if (cachedValue != NULL)
     {
         CFRetain(cachedValue);

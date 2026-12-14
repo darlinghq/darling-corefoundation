@@ -60,6 +60,25 @@ int main(void)
               CFURLCopyResourcePropertyForKey(url, CFSTR("DarlingTestKey"), &value, NULL) && value && CFEqual(value, CFSTR("temporary")));
         if (value) { CFRelease(value); value = NULL; }
 
+        expect("a temporary value is served from the cache without I/O",
+               _CFURLCopyResourcePropertyForKeyFromCache(url, CFSTR("DarlingTestKey"), &value) && value && CFEqual(value, CFSTR("temporary")));
+        if (value) { CFRelease(value); value = NULL; }
+        CFArrayRef tempKeys = (__bridge CFArrayRef)@[@"DarlingTestKey"];
+        CFDictionaryRef tempProps = _CFURLCopyResourcePropertiesForKeysFromCache(url, tempKeys);
+        expect("a temporary value is in the bulk cache read", tempProps && CFEqual(CFDictionaryGetValue(tempProps, CFSTR("DarlingTestKey")), CFSTR("temporary")));
+        if (tempProps) CFRelease(tempProps);
+        expect("the internal temporary-values key is not exposed",
+               !_CFURLCopyResourcePropertyForKeyFromCache(url, CFSTR("_NSURLTemporaryResourceValues"), &value) && !value);
+        expect("a NULL out pointer is accepted and does not leak the value",
+               _CFURLCopyResourcePropertyForKeyFromCache(url, CFSTR("DarlingTestKey"), NULL));
+
+        CFURLRef web = CFURLCreateWithString(NULL, CFSTR("https://example.com/a"), NULL);
+        expect("a non-file URL has nothing cached", !_CFURLCopyResourcePropertyForKeyFromCache(web, kCFURLNameKey, &value) && !value);
+        CFURLSetTemporaryResourcePropertyForKey(web, CFSTR("DarlingTestKey"), CFSTR("temporary"));
+        expect("a temporary value on a non-file URL is not kept (as on macOS)", !_CFURLCopyResourcePropertyForKeyFromCache(web, CFSTR("DarlingTestKey"), &value));
+        CFURLClearResourcePropertyCache(web);
+        CFRelease(web);
+
         expect("start accessing a security scope answers yes", CFURLStartAccessingSecurityScopedResource(url));
         CFURLStopAccessingSecurityScopedResource(url);
 
