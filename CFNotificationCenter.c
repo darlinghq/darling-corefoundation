@@ -68,7 +68,7 @@ static inline CFNotificationObserver *CFNotificationObserverRetain(CFAllocatorRe
 
 static inline void CFNotificationObserverRelease(CFAllocatorRef allocator,CFNotificationObserver *observer) {
     if (OSAtomicDecrement32(&observer->retainCount) < 0) {
-        CFRelease(observer->name);
+        if (observer->name != NULL) CFRelease(observer->name);
         free(observer);
     }
 }
@@ -86,7 +86,8 @@ static inline Boolean CFNotificationObserverEqual(CFNotificationObserver *observ
         return false;
     }
 
-    if (CFStringCompare(observer1->name, observer2->name, 0) != kCFCompareEqualTo) {
+    if ((observer1->name == NULL || observer2->name == NULL) ? observer1->name != observer2->name
+                                                              : CFStringCompare(observer1->name, observer2->name, 0) != kCFCompareEqualTo) {
         return false;
     }
 
@@ -154,7 +155,7 @@ CF_EXPORT void CFNotificationCenterAddObserver(CFNotificationCenterRef center, c
     obs->retainCount = 0;
     obs->observer = observer;
     obs->callBack = callBack;
-    obs->name = CFStringCreateCopy(kCFAllocatorDefault, name);
+    obs->name = name != NULL ? CFStringCreateCopy(kCFAllocatorDefault, name) : NULL; // NULL: observe every name
     obs->object = object;
     obs->suspensionBehavior = suspensionBehavior;
     OSSpinLockLock(&center->lock);
@@ -181,7 +182,7 @@ void removeObserver(CFNotificationObserver *observer, struct __CFNotificationRem
     if (observer->observer == ctx->observer) {
         Boolean nameMatches = false;
         Boolean objectMatches = false;
-        if (ctx->name != NULL && CFStringCompare(observer->name, ctx->name, 0) == kCFCompareEqualTo) {
+        if (ctx->name != NULL && observer->name != NULL && CFStringCompare(observer->name, ctx->name, 0) == kCFCompareEqualTo) {
             nameMatches = true;
         } else if (ctx->name == NULL) {
             nameMatches = true;
