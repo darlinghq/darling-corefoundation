@@ -3,7 +3,9 @@
 #import <Foundation/NSException.h>
 #include <CoreFoundation/CFFileSecurity.h>
 #include <CoreFoundation/CFUUID.h>
+#include <CoreFoundation/CFRuntime.h>
 #include <string.h>
+#include <dispatch/dispatch.h>
 
 // Backing object for CFFileSecurityRef / NSFileSecurity (toll-free bridged). The POSIX
 // owner, group and mode and the owner and group UUIDs are stored; access control lists
@@ -65,6 +67,11 @@ static CFUUIDRef CreateUUID(const uint8_t *p)
 + (BOOL)supportsSecureCoding
 {
 	return YES;
+}
+
+- (CFTypeID)_cfTypeID
+{
+	return CFFileSecurityGetTypeID();
 }
 
 - (void)dealloc
@@ -138,6 +145,19 @@ static CFUUIDRef CreateUUID(const uint8_t *p)
 #define SEC(ref) ((NSFileSecurity *)(id)(ref))
 
 static void SetUUID(CFUUIDRef *slot, CFUUIDRef uuid);
+
+// The objects are Objective-C instances (toll-free bridged); the type id is registered only so that CFGetTypeID
+// tells them apart from other CF types and agrees with CFFileSecurityGetTypeID().
+CFTypeID CFFileSecurityGetTypeID(void)
+{
+	static CFTypeID typeID;
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{
+		static const CFRuntimeClass cls = { .version = 0, .className = "CFFileSecurity" };
+		typeID = _CFRuntimeRegisterClass(&cls);
+	});
+	return typeID;
+}
 
 CFFileSecurityRef CFFileSecurityCreate(CFAllocatorRef allocator)
 {
