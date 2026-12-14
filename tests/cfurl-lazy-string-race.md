@@ -14,4 +14,4 @@ PASS: cfurl_lazy_string_race
 ```
 
 Observed in a Darling guest with the malloc variables above, 20 runs each: the CoreFoundation before the fix failed 20 of 20
-(SIGSEGV, and SIGABRT from malloc error abort on a Debug build of the same base); with the fix it passed 20 of 20.
+(SIGSEGV, or SIGABRT from the malloc error abort); with the fix it passed 20 of 20.
