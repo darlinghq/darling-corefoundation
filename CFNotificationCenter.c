@@ -148,7 +148,7 @@ CF_EXPORT CFNotificationCenterRef CFNotificationCenterGetDistributedCenter(void)
 
 // Observed on macOS 26.1 (Mac probe X21): non-NULL strings that hold their own names, and wildcards: an observer registered
 // with AnyName (object NULL) or with AnyObject receives every name/object, and RemoveObserver with NULL name and object
-// removes the observer, so both are mapped to NULL ("any") in add, remove and post.
+// removes the observer, so both are mapped to NULL ("any") when an observer is added (and removed), not when posting.
 const CFStringRef kCFNotificationAnyName = CFSTR("kCFNotificationAnyName");
 const CFStringRef kCFNotificationAnyObject = CFSTR("kCFNotificationAnyObject");
 #define NAME_OR_NULL(name) ((name) == kCFNotificationAnyName ? NULL : (name))
@@ -219,6 +219,7 @@ CF_EXPORT void CFNotificationCenterRemoveObserver(CFNotificationCenterRef center
     if (observer == NULL) {
         return;
     }
+    // INFERRED: Remove must find what Add stored, so it maps the sentinels like Add (Mac probe X21 only removed with NULL).
     name = NAME_OR_NULL(name);
     object = OBJECT_OR_NULL(object);
     if (center->distributed) {
@@ -268,8 +269,8 @@ CF_EXPORT void CFNotificationCenterPostNotification(CFNotificationCenterRef cent
 }
 
 CF_EXPORT void CFNotificationCenterPostNotificationWithOptions(CFNotificationCenterRef center, CFStringRef name, const void *object, CFDictionaryRef userInfo, CFOptionFlags options) {
-    name = NAME_OR_NULL(name);
-    object = OBJECT_OR_NULL(object);
+    // No sentinel mapping here: macOS was only observed with the sentinels on the observer side, so a post that is
+    // named or sent by a sentinel is delivered as an ordinary name/object.
     if (center->distributed) {
         _CFDistributedPost(name, (CFStringRef)object, userInfo, (options & kCFNotificationDeliverImmediately) != 0);
         return;

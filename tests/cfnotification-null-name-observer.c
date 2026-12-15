@@ -58,5 +58,19 @@ int main(void)
 	CFNotificationCenterPostNotification(center, CFSTR("X18Test"), NULL, NULL, true);
 	expect("RemoveObserver(A, NULL, NULL) removes A and leaves B", wildcardHits == 0 && namedHits == 1);
 	CFNotificationCenterRemoveObserver(center, &b, NULL, NULL);
+	// Posting with a sentinel is not a wildcard post: only observers that match the literal name/object get it.
+	int c, objA, objB;
+	wildcardHits = namedHits = 0;
+	CFNotificationCenterAddObserver(center, &c, namedCallback, CFSTR("DarlingOtherName"), NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
+	CFNotificationCenterPostNotification(center, kCFNotificationAnyName, NULL, NULL, true);
+	expect("a post named AnyName does not reach a differently named observer", namedHits == 0);
+	CFNotificationCenterRemoveObserver(center, &c, NULL, NULL);
+	CFNotificationCenterAddObserver(center, &c, namedCallback, CFSTR("DarlingOtherName"), &objA, CFNotificationSuspensionBehaviorDeliverImmediately);
+	CFNotificationCenterPostNotification(center, CFSTR("DarlingOtherName"), kCFNotificationAnyObject, NULL, true);
+	expect("a post with object AnyObject does not reach an observer of another object", namedHits == 0);
+	CFNotificationCenterPostNotification(center, CFSTR("DarlingOtherName"), &objA, NULL, true);
+	expect("the observer still gets its own object", namedHits == 1);
+	CFNotificationCenterRemoveObserver(center, &c, NULL, NULL);
+	(void)objB;
 	return failures ? 1 : 0;
 }
