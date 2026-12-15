@@ -146,9 +146,9 @@ CF_EXPORT CFNotificationCenterRef CFNotificationCenterGetDistributedCenter(void)
     return distributedCenter;
 }
 
-// Values observed on macOS 26.1 through dlsym: strings that hold their own names. They are the wildcards for "any name" and "any
-// object" (-[NSNotificationCenter] passes nil for those; the CF sentinels are taken as the same thing). PENDING: Mac probe X21
-// confirms that macOS treats them as wildcards in Add/Remove/Post.
+// Observed on macOS 26.1 (Mac probe X21): non-NULL strings that hold their own names, and wildcards: an observer registered
+// with AnyName (object NULL) or with AnyObject receives every name/object, and RemoveObserver with NULL name and object
+// removes the observer, so both are mapped to NULL ("any") in add, remove and post.
 const CFStringRef kCFNotificationAnyName = CFSTR("kCFNotificationAnyName");
 const CFStringRef kCFNotificationAnyObject = CFSTR("kCFNotificationAnyObject");
 #define NAME_OR_NULL(name) ((name) == kCFNotificationAnyName ? NULL : (name))

@@ -33,14 +33,30 @@ int main(void)
 
 	CFNotificationCenterRemoveObserver(center, &owner, NULL, NULL);
 
-	// kCFNotificationAnyName / kCFNotificationAnyObject are taken as wildcards (decision pending Mac probe X21).
-	int other;
+	// Mac probe X21 (macOS 26.1): the sentinels are non-NULL strings holding their own names and act as wildcards.
+	expect("the sentinels are non-NULL", kCFNotificationAnyName != NULL && kCFNotificationAnyObject != NULL);
+	expect("the sentinels hold their own names", CFEqual(kCFNotificationAnyName, CFSTR("kCFNotificationAnyName")) && CFEqual(kCFNotificationAnyObject, CFSTR("kCFNotificationAnyObject")));
+	int a, b;
+	CFNotificationCenterAddObserver(center, &a, wildcardCallback, kCFNotificationAnyName, NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
 	wildcardHits = 0;
-	CFNotificationCenterAddObserver(center, &other, wildcardCallback, kCFNotificationAnyName, kCFNotificationAnyObject, CFNotificationSuspensionBehaviorDeliverImmediately);
-	CFNotificationCenterPostNotification(center, CFSTR("DarlingOther"), &owner, NULL, true);
-	expect("an observer of AnyName/AnyObject receives another name and object", wildcardHits == 1);
-	CFNotificationCenterRemoveObserver(center, &other, kCFNotificationAnyName, kCFNotificationAnyObject);
-	CFNotificationCenterPostNotification(center, CFSTR("DarlingOther"), &owner, NULL, true);
-	expect("removing it with the same sentinels removes it", wildcardHits == 1);
+	CFNotificationCenterPostNotification(center, CFSTR("X18Test"), NULL, NULL, true);
+	CFNotificationCenterPostNotification(center, CFSTR("X18Test"), CFSTR("an object"), NULL, true);
+	expect("AnyName observer gets X18Test with a NULL and with a CFString object", wildcardHits == 2);
+	CFNotificationCenterRemoveObserver(center, &a, NULL, NULL);
+
+	namedHits = 0;
+	CFNotificationCenterAddObserver(center, &a, namedCallback, CFSTR("X18Test"), kCFNotificationAnyObject, CFNotificationSuspensionBehaviorDeliverImmediately);
+	CFNotificationCenterPostNotification(center, CFSTR("X18Test"), NULL, NULL, true);
+	CFNotificationCenterPostNotification(center, CFSTR("X18Test"), CFSTR("an object"), NULL, true);
+	expect("AnyObject observer on X18Test gets both", namedHits == 2);
+	CFNotificationCenterRemoveObserver(center, &a, NULL, NULL);
+
+	wildcardHits = namedHits = 0;
+	CFNotificationCenterAddObserver(center, &a, wildcardCallback, CFSTR("X18Test"), NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
+	CFNotificationCenterAddObserver(center, &b, namedCallback, CFSTR("X18Test"), NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
+	CFNotificationCenterRemoveObserver(center, &a, NULL, NULL);
+	CFNotificationCenterPostNotification(center, CFSTR("X18Test"), NULL, NULL, true);
+	expect("RemoveObserver(A, NULL, NULL) removes A and leaves B", wildcardHits == 0 && namedHits == 1);
+	CFNotificationCenterRemoveObserver(center, &b, NULL, NULL);
 	return failures ? 1 : 0;
 }
