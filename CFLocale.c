@@ -771,11 +771,29 @@ CFLocaleLanguageDirection CFLocaleGetLanguageLineDirection(CFStringRef isoLangCo
 #endif
 }
 
+// macOS always has a system AppleLanguages; a fresh Darling prefix may not, and clients index
+// preferredLanguages[0]. An explicit (even empty) array is kept, as on macOS.
+static CFStringRef __CFLocaleCopyFallbackPreferredLanguage(void) {
+    CFStringRef lang = NULL;
+    CFLocaleRef current = CFLocaleCopyCurrent();
+    if (current) {
+        lang = CFLocaleCreateCanonicalLanguageIdentifierFromString(kCFAllocatorSystemDefault, CFLocaleGetIdentifier(current));
+        CFRelease(current);
+    }
+    if (lang && (0 == CFStringGetLength(lang) || CFEqual(lang, CFSTR("root")))) {
+        CFRelease(lang);
+        lang = NULL;
+    }
+    return lang ? lang : (CFStringRef)CFRetain(CFSTR("en"));
+}
+
 CFArrayRef CFLocaleCopyPreferredLanguages(void) {
     CFMutableArrayRef newArray = CFArrayCreateMutable(kCFAllocatorSystemDefault, 0, &kCFTypeArrayCallBacks);
+    Boolean present = false;
 #if DEPLOYMENT_TARGET_MACOSX || DEPLOYMENT_TARGET_EMBEDDED || DEPLOYMENT_TARGET_WINDOWS
     CFArrayRef languagesArray = (CFArrayRef)CFPreferencesCopyAppValue(CFSTR("AppleLanguages"), kCFPreferencesCurrentApplication);
-    if (languagesArray && (CFArrayGetTypeID() == CFGetTypeID(languagesArray))) {
+    present = languagesArray && (CFArrayGetTypeID() == CFGetTypeID(languagesArray));
+    if (present) {
 	for (CFIndex idx = 0, cnt = CFArrayGetCount(languagesArray); idx < cnt; idx++) {
             CFStringRef str = (CFStringRef)CFArrayGetValueAtIndex(languagesArray, idx);
 	    if (str && (CFStringGetTypeID() == CFGetTypeID(str))) {
@@ -787,6 +805,11 @@ CFArrayRef CFLocaleCopyPreferredLanguages(void) {
     }
     if (languagesArray)	CFRelease(languagesArray);
 #endif
+    if (!present) {
+        CFStringRef fallback = __CFLocaleCopyFallbackPreferredLanguage();
+        CFArrayAppendValue(newArray, fallback);
+        CFRelease(fallback);
+    }
     return newArray;
 }
 
