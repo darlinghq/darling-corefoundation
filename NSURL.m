@@ -1817,7 +1817,7 @@ Boolean CFURLSetResourcePropertiesForKeys(CFURLRef url, CFDictionaryRef keyedPro
         &success
     };
 
-    CFDictionaryApplyFunction(resourceInfo, &applyProperties, &ctx);
+    CFDictionaryApplyFunction(keyedPropertyValues, &applyProperties, &ctx);
     CFURLResourceInfoRelease(resourceInfo);
 
     return success;
