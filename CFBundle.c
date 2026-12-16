@@ -258,6 +258,10 @@ static void _CFBundleRemoveFromTables(CFBundleRef bundle, CFURLRef bundleURL, CF
             if (0 == CFArrayGetCount(bundlesWithThisID)) CFDictionaryRemoveValue(_bundlesByIdentifier, bundleID);
         }
     }
+#if defined(BINARY_SUPPORT_DYLD)
+    // Only invalidate if a bundle that entered loaded state left tables; unloaded temporary bundles cannot hide dyld images.
+    if (__atomic_load_n(&bundle->_isLoaded, __ATOMIC_RELAXED) || __atomic_load_n(&bundle->_wasLoaded, __ATOMIC_ACQUIRE)) _CFBundleDYLDNoteBundleRemoved();
+#endif /* BINARY_SUPPORT_DYLD */
     pthread_mutex_unlock(&CFBundleGlobalDataLock);
 }
 
@@ -411,6 +415,10 @@ static void _CFBundleRemoveFromTables(CFBundleRef bundle, CFURLRef bundleURL, CF
             if (0 == [bundlesWithThisID count]) CFDictionaryRemoveValue(_bundlesByIdentifier, bundleID);
         }
     }
+#if defined(BINARY_SUPPORT_DYLD)
+    // Only invalidate if a bundle that entered loaded state left tables; unloaded temporary bundles cannot hide dyld images.
+    if (__atomic_load_n(&bundle->_isLoaded, __ATOMIC_RELAXED) || __atomic_load_n(&bundle->_wasLoaded, __ATOMIC_ACQUIRE)) _CFBundleDYLDNoteBundleRemoved();
+#endif /* BINARY_SUPPORT_DYLD */
     pthread_mutex_unlock(&CFBundleGlobalDataLock);
 }
 
@@ -835,7 +843,8 @@ static CFBundleRef _CFBundleGetMainBundleAlreadyLocked(void) {
             _mainBundle = _CFBundleCreate(kCFAllocatorSystemDefault, bundleURL, true, false, false);
             if (_mainBundle) {
                 // make sure that the main bundle is listed as loaded, and mark it as executable
-                _mainBundle->_isLoaded = true;
+                _mainBundle->_wasLoaded = true;
+                __atomic_store_n(&_mainBundle->_isLoaded, true, __ATOMIC_RELEASE);
 #if defined(BINARY_SUPPORT_DYLD)
                 if (_mainBundle->_binaryType == __CFBundleUnknownBinary) {
                     if (!executableURL) {
@@ -848,10 +857,11 @@ static CFBundleRef _CFBundleGetMainBundleAlreadyLocked(void) {
 #endif /* BINARY_SUPPORT_DYLD */
                 // get cookie for already-loaded main bundle
 #if defined(BINARY_SUPPORT_DLFCN)
-                if (!_mainBundle->_handleCookie) {
-                    _mainBundle->_handleCookie = dlopen(NULL, RTLD_NOLOAD | RTLD_FIRST);
+                if (!__atomic_load_n(&_mainBundle->_handleCookie, __ATOMIC_RELAXED)) {
+                    void *mainHandle = dlopen(NULL, RTLD_NOLOAD | RTLD_FIRST);
+                    __atomic_store_n(&_mainBundle->_handleCookie, mainHandle, __ATOMIC_RELEASE);
 #if LOG_BUNDLE_LOAD
-                    printf("main bundle %p getting handle %p\n", _mainBundle, _mainBundle->_handleCookie);
+                    printf("main bundle %p getting handle %p\n", _mainBundle, mainHandle);
 #endif /* LOG_BUNDLE_LOAD */
                 }
 #elif defined(BINARY_SUPPORT_DYLD)
@@ -1016,7 +1026,11 @@ CF_PRIVATE void _CFBundleResourcesInitialize();
 
 CFTypeID CFBundleGetTypeID(void) {
     static __CFOnceToken initOnce;
-    CF_ONCE_BEGIN(initOnce) __kCFBundleTypeID = _CFRuntimeRegisterClass(&__CFBundleClass); _CFBundleResourcesInitialize(); CF_ONCE_END(initOnce);
+    CF_ONCE_BEGIN(initOnce) __kCFBundleTypeID = _CFRuntimeRegisterClass(&__CFBundleClass); _CFBundleResourcesInitialize();
+#if defined(BINARY_SUPPORT_DYLD)
+    _CFBundleDYLDInitialize();
+#endif /* BINARY_SUPPORT_DYLD */
+    CF_ONCE_END(initOnce);
     return __kCFBundleTypeID;
 }
 
@@ -1114,6 +1128,7 @@ static CFBundleRef _CFBundleCreate(CFAllocatorRef allocator, CFURLRef bundleURL,
 #endif /* BINARY_SUPPORT_DYLD */
 
     bundle->_isLoaded = false;
+    bundle->_wasLoaded = false;
     bundle->_sharesStringsFiles = false;
     
 #if DEPLOYMENT_TARGET_MACOSX || DEPLOYMENT_TARGET_EMBEDDED || DEPLOYMENT_TARGET_EMBEDDED_MINI
@@ -1796,7 +1811,7 @@ CFURLRef CFBundleCopyAuxiliaryExecutableURL(CFBundleRef bundle, CFStringRef exec
 }
 
 Boolean CFBundleIsExecutableLoaded(CFBundleRef bundle) {
-    return bundle->_isLoaded;
+    return __atomic_load_n(&bundle->_isLoaded, __ATOMIC_ACQUIRE);
 }
 
 CFBundleExecutableType CFBundleGetExecutableType(CFBundleRef bundle) {
@@ -1826,7 +1841,8 @@ CFBundleExecutableType CFBundleGetExecutableType(CFBundleRef bundle) {
 
 void _CFBundleSetCFMConnectionID(CFBundleRef bundle, void *connectionID) {
     bundle->_connectionCookie = connectionID;
-    bundle->_isLoaded = true;
+    bundle->_wasLoaded = true;
+    __atomic_store_n(&bundle->_isLoaded, true, __ATOMIC_RELEASE);
 }
 
 static CFStringRef _CFBundleCopyLastPathComponent(CFBundleRef bundle) {
@@ -1947,9 +1963,9 @@ Boolean _CFBundleLoadExecutableAndReturnError(CFBundleRef bundle, Boolean forceG
     if (!executableURL) bundle->_binaryType = __CFBundleNoBinary;
     // make sure we know whether bundle is already loaded or not
 #if defined(BINARY_SUPPORT_DLFCN)
-    if (!bundle->_isLoaded) _CFBundleDlfcnCheckLoaded(bundle);
+    if (!__atomic_load_n(&bundle->_isLoaded, __ATOMIC_RELAXED)) _CFBundleDlfcnCheckLoaded(bundle);
 #elif defined(BINARY_SUPPORT_DYLD)
-    if (!bundle->_isLoaded) _CFBundleDYLDCheckLoaded(bundle);
+    if (!__atomic_load_n(&bundle->_isLoaded, __ATOMIC_RELAXED)) _CFBundleDYLDCheckLoaded(bundle);
 #endif /* BINARY_SUPPORT_DLFCN */
 #if defined(BINARY_SUPPORT_DYLD)
     // We might need to figure out what it is
@@ -1960,7 +1976,7 @@ Boolean _CFBundleLoadExecutableAndReturnError(CFBundleRef bundle, Boolean forceG
 #endif /* BINARY_SUPPORT_DYLD */
     if (executableURL) CFRelease(executableURL);
     
-    if (bundle->_isLoaded) {
+    if (__atomic_load_n(&bundle->_isLoaded, __ATOMIC_RELAXED)) {
         pthread_mutex_unlock(&(bundle->_bundleLoadingLock));
         // Remove from the scheduled unload set if we are there.
         pthread_mutex_lock(&CFBundleGlobalDataLock);
@@ -1980,7 +1996,7 @@ Boolean _CFBundleLoadExecutableAndReturnError(CFBundleRef bundle, Boolean forceG
         pthread_mutex_lock(&(bundle->_bundleLoadingLock));
     }
     
-    if (bundle->_isLoaded) {
+    if (__atomic_load_n(&bundle->_isLoaded, __ATOMIC_RELAXED)) {
         pthread_mutex_unlock(&(bundle->_bundleLoadingLock));
         // Remove from the scheduled unload set if we are there.
         pthread_mutex_lock(&CFBundleGlobalDataLock);
@@ -2074,9 +2090,9 @@ Boolean CFBundlePreflightExecutable(CFBundleRef bundle, CFErrorRef *error) {
     if (!executableURL) bundle->_binaryType = __CFBundleNoBinary;
     // make sure we know whether bundle is already loaded or not
 #if defined(BINARY_SUPPORT_DLFCN)
-    if (!bundle->_isLoaded) _CFBundleDlfcnCheckLoaded(bundle);
+    if (!__atomic_load_n(&bundle->_isLoaded, __ATOMIC_RELAXED)) _CFBundleDlfcnCheckLoaded(bundle);
 #elif defined(BINARY_SUPPORT_DYLD)
-    if (!bundle->_isLoaded) _CFBundleDYLDCheckLoaded(bundle);
+    if (!__atomic_load_n(&bundle->_isLoaded, __ATOMIC_RELAXED)) _CFBundleDYLDCheckLoaded(bundle);
 #endif /* BINARY_SUPPORT_DLFCN */
 #if defined(BINARY_SUPPORT_DYLD)
     // We might need to figure out what it is
@@ -2087,7 +2103,7 @@ Boolean CFBundlePreflightExecutable(CFBundleRef bundle, CFErrorRef *error) {
 #endif /* BINARY_SUPPORT_DYLD */
     if (executableURL) CFRelease(executableURL);
     
-    if (bundle->_isLoaded) {
+    if (__atomic_load_n(&bundle->_isLoaded, __ATOMIC_RELAXED)) {
         pthread_mutex_unlock(&(bundle->_bundleLoadingLock));
         return true;
     }
@@ -2152,7 +2168,7 @@ void CFBundleUnloadExecutable(CFBundleRef bundle) {
     // First unload bundles scheduled for unloading (if that's not what we are already doing.)
     if (!_scheduledBundlesAreUnloading) _CFBundleUnloadScheduledBundles();
     
-    if (!bundle->_isLoaded) return;
+    if (!__atomic_load_n(&bundle->_isLoaded, __ATOMIC_ACQUIRE)) return;
 
     // Remove from the scheduled unload set if we are there.
     if (!_scheduledBundlesAreUnloading) pthread_mutex_lock(&CFBundleGlobalDataLock);
@@ -2167,7 +2183,7 @@ void CFBundleUnloadExecutable(CFBundleRef bundle) {
     _CFPlugInWillUnload(bundle);
 
     pthread_mutex_lock(&(bundle->_bundleLoadingLock));
-    if (!bundle->_isLoaded) {
+    if (!__atomic_load_n(&bundle->_isLoaded, __ATOMIC_RELAXED)) {
         pthread_mutex_unlock(&(bundle->_bundleLoadingLock));
         return;
     }
@@ -2177,14 +2193,14 @@ void CFBundleUnloadExecutable(CFBundleRef bundle) {
 #if defined(BINARY_SUPPORT_DYLD)
         case __CFBundleDYLDBundleBinary:
 #if defined(BINARY_SUPPORT_DLFCN)
-            if (bundle->_handleCookie) _CFBundleDlfcnUnload(bundle);
+            _CFBundleDlfcnUnload(bundle);
 #else /* BINARY_SUPPORT_DLFCN */
             _CFBundleDYLDUnloadBundle(bundle);
 #endif /* BINARY_SUPPORT_DLFCN */
             break;
         case __CFBundleDYLDFrameworkBinary:
 #if defined(BINARY_SUPPORT_DLFCN)
-            if (bundle->_handleCookie && _CFExecutableLinkedOnOrAfter(CFSystemVersionLeopard)) _CFBundleDlfcnUnload(bundle);
+            if (_CFExecutableLinkedOnOrAfter(CFSystemVersionLeopard)) _CFBundleDlfcnUnload(bundle);
 #endif /* BINARY_SUPPORT_DLFCN */
             break;
 #endif /* BINARY_SUPPORT_DYLD */
@@ -2195,11 +2211,11 @@ void CFBundleUnloadExecutable(CFBundleRef bundle) {
 #endif /* BINARY_SUPPORT_DLL */
         default:
 #if defined(BINARY_SUPPORT_DLFCN)
-            if (bundle->_handleCookie) _CFBundleDlfcnUnload(bundle);
+            if (__atomic_load_n(&bundle->_handleCookie, __ATOMIC_ACQUIRE) || !bundle->_connectionCookie) _CFBundleDlfcnUnload(bundle);
 #endif /* BINARY_SUPPORT_DLFCN */
             break;
     }
-    if (!bundle->_isLoaded && bundle->_glueDict) {
+    if (!__atomic_load_n(&bundle->_isLoaded, __ATOMIC_ACQUIRE) && bundle->_glueDict) {
         CFDictionaryApplyFunction(bundle->_glueDict, _CFBundleDeallocateGlue, (void *)CFGetAllocator(bundle));
         CFRelease(bundle->_glueDict);
         bundle->_glueDict = NULL;
@@ -2426,10 +2442,10 @@ static void _CFBundleEnsureBundleExistsForImagePath(CFStringRef imagePath) {
         }
         if (bundle) {
             pthread_mutex_lock(&(bundle->_bundleLoadingLock));
-            if (!bundle->_isLoaded) {
+            if (!__atomic_load_n(&bundle->_isLoaded, __ATOMIC_RELAXED)) {
                 // make sure that these bundles listed as loaded, and mark them frameworks (we probably can't see anything else here, and we cannot unload them)
     #if defined(BINARY_SUPPORT_DLFCN)
-                if (!bundle->_isLoaded) _CFBundleDlfcnCheckLoaded(bundle);
+                // imagePath is already loaded in dyld; _handleCookie is resolved lazily on first symbol lookup.
     #elif defined(BINARY_SUPPORT_DYLD)
                 if (!bundle->_isLoaded) _CFBundleDYLDCheckLoaded(bundle);
     #endif /* BINARY_SUPPORT_DLFCN */
@@ -2438,9 +2454,10 @@ static void _CFBundleEnsureBundleExistsForImagePath(CFStringRef imagePath) {
                 if (bundle->_binaryType != __CFBundleCFMBinary && bundle->_binaryType != __CFBundleUnreadableBinary) bundle->_resourceData._executableLacksResourceFork = true;
     #endif /* BINARY_SUPPORT_DYLD */
     #if LOG_BUNDLE_LOAD
-                if (!bundle->_isLoaded) printf("ensure bundle %p set loaded fallback, handle %p image %p conn %p\n", bundle, bundle->_handleCookie, bundle->_imageCookie, bundle->_connectionCookie);
+                if (!__atomic_load_n(&bundle->_isLoaded, __ATOMIC_RELAXED)) printf("ensure bundle %p set loaded fallback, handle %p image %p conn %p\n", bundle, __atomic_load_n(&bundle->_handleCookie, __ATOMIC_RELAXED), bundle->_imageCookie, bundle->_connectionCookie);
     #endif /* LOG_BUNDLE_LOAD */
-                bundle->_isLoaded = true;
+                bundle->_wasLoaded = true;
+                __atomic_store_n(&bundle->_isLoaded, true, __ATOMIC_RELEASE);
             }
             pthread_mutex_unlock(&(bundle->_bundleLoadingLock));
             if (createdBundle) {

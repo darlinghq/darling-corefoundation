@@ -137,22 +137,74 @@ static char *_cleanedPathForPath(const char *curName) {
     return thePath;
 }
 
-CF_PRIVATE CFArrayRef _CFBundleDYLDCopyLoadedImagePathsIfChanged(void) {
-    // This returns an array of the paths of all the dyld images in the process.  These paths may not be absolute, they may point at things that are not bundles, they may be staticly linked bundles or dynamically loaded bundles, they may be NULL.
-    uint32_t i, numImages = _dyld_image_count();
-    CFMutableArrayRef result = NULL;
-    static uint32_t _cachedDYLDImageCount = -1;
+static uint32_t _dyldRemoveGeneration = 0;
+static Boolean _dyldRemoveCallbackRegistered = false;
+static Boolean _dyldNeedsFullScan = false;
 
-    if (numImages != _cachedDYLDImageCount) {
+static void _CFBundleDYLDRemoveImageCallback(const struct mach_header *mh, intptr_t vmaddr_slide) {
+    (void)mh;
+    (void)vmaddr_slide;
+    __atomic_fetch_add(&_dyldRemoveGeneration, 1, __ATOMIC_RELEASE);
+}
+
+CF_PRIVATE void _CFBundleDYLDInitialize(void) {
+    if (!_dyldRemoveCallbackRegistered) {
+        _dyldRemoveCallbackRegistered = true;
+        _dyld_register_func_for_remove_image(_CFBundleDYLDRemoveImageCallback);
+    }
+}
+
+// Caller must hold CFBundleGlobalDataLock.
+CF_PRIVATE void _CFBundleDYLDNoteBundleRemoved(void) {
+    _dyldNeedsFullScan = true;
+}
+
+// Caller must hold CFBundleGlobalDataLock.
+CF_PRIVATE CFArrayRef _CFBundleDYLDCopyLoadedImagePathsIfChanged(void) {
+    // Returns newly loaded dyld image paths (or all paths on initial call or after any image/bundle removal).
+    CFMutableArrayRef result = NULL;
+    static uint32_t _cachedDYLDImageCount = (uint32_t)-1;
+    static uint32_t _cachedRemoveGeneration = 0;
+    static const struct mach_header *_cachedLastHeader = NULL;
+    static char *_cachedLastImageName = NULL;
+
+    if (!_dyldRemoveCallbackRegistered) {
+        _CFBundleDYLDInitialize();
+    }
+
+    for (uint32_t attempt = 0; attempt < 2; attempt++) {
+        uint32_t removeGenBefore = __atomic_load_n(&_dyldRemoveGeneration, __ATOMIC_ACQUIRE);
+        uint32_t numImages = _dyld_image_count();
+        const struct mach_header *curLastHeader = (_cachedDYLDImageCount > 0 && numImages >= _cachedDYLDImageCount)
+            ? (const struct mach_header *)_dyld_get_image_header(_cachedDYLDImageCount - 1)
+            : NULL;
+        const char *curLastName = (_cachedDYLDImageCount > 0 && numImages >= _cachedDYLDImageCount)
+            ? _dyld_get_image_name(_cachedDYLDImageCount - 1)
+            : NULL;
+        Boolean prefixValid = (_cachedDYLDImageCount != (uint32_t)-1) &&
+            !_dyldNeedsFullScan &&
+            (removeGenBefore == _cachedRemoveGeneration) &&
+            (numImages >= _cachedDYLDImageCount) &&
+            (_cachedDYLDImageCount == 0 ||
+                (curLastHeader == _cachedLastHeader &&
+                 _cachedLastImageName != NULL &&
+                 curLastName != NULL &&
+                 0 == strcmp(curLastName, _cachedLastImageName)));
+
+        if (prefixValid && numImages == _cachedDYLDImageCount) {
+            break;
+        }
+
+        uint32_t startIndex = prefixValid ? _cachedDYLDImageCount : 0;
         const char *curName;
         char *cleanedCurName = NULL;
         CFStringRef curStr;
         const char *processPath = _CFProcessPath();
         const void *mhp = (const void *)_NSGetMachExecuteHeader();
 
-        result = CFArrayCreateMutable(kCFAllocatorSystemDefault, 0, &kCFTypeArrayCallBacks);
+        result = CFArrayCreateMutable(kCFAllocatorSystemDefault, (CFIndex)(numImages - startIndex), &kCFTypeArrayCallBacks);
 
-        for (i = 0; i < numImages; i++) {
+        for (uint32_t i = startIndex; i < numImages; i++) {
             curName = _dyld_get_image_name(i);
             if (curName && i == 0) cleanedCurName = _cleanedPathForPath(curName);
             if (curName && (!processPath || 0 != strcmp(curName, processPath)) && (!processPath || !cleanedCurName || 0 != strcmp(cleanedCurName, processPath)) && mhp != (void *)_dyld_get_image_header(i)) {
@@ -167,7 +219,29 @@ CF_PRIVATE CFArrayRef _CFBundleDYLDCopyLoadedImagePathsIfChanged(void) {
                 cleanedCurName = NULL;
             }
         }
-        _cachedDYLDImageCount = numImages;
+
+        uint32_t removeGenAfter = __atomic_load_n(&_dyldRemoveGeneration, __ATOMIC_ACQUIRE);
+        if (removeGenAfter != removeGenBefore) {
+            _cachedDYLDImageCount = (uint32_t)-1;
+            _cachedLastHeader = NULL;
+            free(_cachedLastImageName);
+            _cachedLastImageName = NULL;
+            _dyldNeedsFullScan = true;
+            if (attempt == 0) {
+                CFRelease(result);
+                result = NULL;
+                continue;
+            }
+        } else {
+            const char *newLastName = (numImages > 0) ? _dyld_get_image_name(numImages - 1) : NULL;
+            free(_cachedLastImageName);
+            _cachedLastImageName = newLastName ? strdup(newLastName) : NULL;
+            _cachedDYLDImageCount = numImages;
+            _cachedLastHeader = (numImages > 0) ? (const struct mach_header *)_dyld_get_image_header(numImages - 1) : NULL;
+            _cachedRemoveGeneration = removeGenBefore;
+            _dyldNeedsFullScan = false;
+        }
+        break;
     }
     return result;
 }
@@ -264,6 +338,7 @@ CF_PRIVATE Boolean _CFBundleDYLDCheckLoaded(CFBundleRef bundle) {
                     printf("dyld check load bundle %p, find %s getting image %p\n", bundle, buff, bundle->_imageCookie);
 #endif /* LOG_BUNDLE_LOAD */
                 }
+                bundle->_wasLoaded = true;
                 bundle->_isLoaded = true;
             } else {
 #if LOG_BUNDLE_LOAD
@@ -302,6 +377,7 @@ CF_PRIVATE Boolean _CFBundleDYLDLoadBundle(CFBundleRef bundle, Boolean forceGlob
                 if (module) {
                     bundle->_imageCookie = image;
                     bundle->_moduleCookie = module;
+                    bundle->_wasLoaded = true;
                     bundle->_isLoaded = true;
                 } else {
                     NSLinkEditError(&c, &errorNumber, &fileName, &errorString);
@@ -384,6 +460,7 @@ CF_PRIVATE Boolean _CFBundleDYLDLoadFramework(CFBundleRef bundle, CFErrorRef *er
 #endif /* LOG_BUNDLE_LOAD */
             if (image) {
                 bundle->_imageCookie = image;
+                bundle->_wasLoaded = true;
                 bundle->_isLoaded = true;
             } else {
                 NSLinkEditError(&c, &errorNumber, &fileName, &errorString);
@@ -479,8 +556,31 @@ static void *_CFBundleDYLDGetSymbolByNameWithSearch(CFBundleRef bundle, CFString
 
 #if defined(BINARY_SUPPORT_DLFCN)
 
+static void *_CFBundleDlfcnEnsureHandle(CFBundleRef bundle) {
+    void *handle = __atomic_load_n(&bundle->_handleCookie, __ATOMIC_ACQUIRE);
+    if (handle) return handle;
+
+    // Resolve the executable path before locking _bundleLoadingLock to avoid holding it across URL queries.
+    CFURLRef executableURL = CFBundleCopyExecutableURL(bundle);
+    char buff[CFMaxPathSize];
+    Boolean havePath = (executableURL && CFURLGetFileSystemRepresentation(executableURL, true, (uint8_t *)buff, CFMaxPathSize));
+    if (executableURL) CFRelease(executableURL);
+    if (!havePath) return NULL;
+
+    pthread_mutex_lock(&(bundle->_bundleLoadingLock));
+    handle = __atomic_load_n(&bundle->_handleCookie, __ATOMIC_RELAXED);
+    if (!handle && __atomic_load_n(&bundle->_isLoaded, __ATOMIC_RELAXED)) {
+        handle = dlopen(buff, RTLD_LAZY | RTLD_LOCAL | RTLD_NOLOAD | RTLD_FIRST);
+        if (handle) {
+            __atomic_store_n(&bundle->_handleCookie, handle, __ATOMIC_RELEASE);
+        }
+    }
+    pthread_mutex_unlock(&(bundle->_bundleLoadingLock));
+    return handle;
+}
+
 CF_PRIVATE Boolean _CFBundleDlfcnCheckLoaded(CFBundleRef bundle) {
-    if (!bundle->_isLoaded) {
+    if (!__atomic_load_n(&bundle->_isLoaded, __ATOMIC_RELAXED)) {
         CFURLRef executableURL = CFBundleCopyExecutableURL(bundle);
         char buff[CFMaxPathSize];
 
@@ -488,13 +588,14 @@ CF_PRIVATE Boolean _CFBundleDlfcnCheckLoaded(CFBundleRef bundle) {
             int mode = RTLD_LAZY | RTLD_LOCAL | RTLD_NOLOAD | RTLD_FIRST;
             void *handle = dlopen(buff, mode);
             if (handle) {
-                if (!bundle->_handleCookie) {
-                    bundle->_handleCookie = handle;
+                if (!__atomic_load_n(&bundle->_handleCookie, __ATOMIC_RELAXED)) {
+                    __atomic_store_n(&bundle->_handleCookie, handle, __ATOMIC_RELEASE);
 #if LOG_BUNDLE_LOAD
-                    printf("dlfcn check load bundle %p, dlopen of %s mode 0x%x getting handle %p\n", bundle, buff, mode, bundle->_handleCookie);
+                    printf("dlfcn check load bundle %p, dlopen of %s mode 0x%x getting handle %p\n", bundle, buff, mode, handle);
 #endif /* LOG_BUNDLE_LOAD */
                 }
-                bundle->_isLoaded = true;
+                bundle->_wasLoaded = true;
+                __atomic_store_n(&bundle->_isLoaded, true, __ATOMIC_RELEASE);
             } else {
 #if LOG_BUNDLE_LOAD
                 printf("dlfcn check load bundle %p, dlopen of %s mode 0x%x no handle\n", bundle, buff, mode);
@@ -503,13 +604,13 @@ CF_PRIVATE Boolean _CFBundleDlfcnCheckLoaded(CFBundleRef bundle) {
         }
         if (executableURL) CFRelease(executableURL);
     }
-    return bundle->_isLoaded;
+    return __atomic_load_n(&bundle->_isLoaded, __ATOMIC_ACQUIRE);
 }
 
 CF_EXPORT Boolean _CFBundleDlfcnPreflight(CFBundleRef bundle, CFErrorRef *error) {
     Boolean retval = true;
     CFErrorRef localError = NULL;
-    if (!bundle->_isLoaded) {
+    if (!__atomic_load_n(&bundle->_isLoaded, __ATOMIC_ACQUIRE)) {
         CFURLRef executableURL = CFBundleCopyExecutableURL(bundle);
         char buff[CFMaxPathSize];
         
@@ -563,25 +664,27 @@ CF_EXPORT Boolean _CFBundleDlfcnPreflight(CFBundleRef bundle, CFErrorRef *error)
 
 CF_PRIVATE Boolean _CFBundleDlfcnLoadBundle(CFBundleRef bundle, Boolean forceGlobal, CFErrorRef *error) {
     CFErrorRef localError = NULL, *subError = (error ? &localError : NULL);
-    if (!bundle->_isLoaded) {
+    if (!__atomic_load_n(&bundle->_isLoaded, __ATOMIC_ACQUIRE)) {
         CFURLRef executableURL = CFBundleCopyExecutableURL(bundle);
         char buff[CFMaxPathSize];
         if (executableURL && CFURLGetFileSystemRepresentation(executableURL, true, (uint8_t *)buff, CFMaxPathSize)) {
             int mode = forceGlobal ? (RTLD_LAZY | RTLD_GLOBAL | RTLD_FIRST) : (RTLD_NOW | RTLD_LOCAL | RTLD_FIRST);
             void *cookie = dlopen(buff, mode);
+            void *existingCookie = __atomic_load_n(&bundle->_handleCookie, __ATOMIC_ACQUIRE);
 #if LOG_BUNDLE_LOAD
             printf("dlfcn load bundle %p, dlopen of %s mode 0x%x returns handle %p\n", bundle, buff, mode, cookie);
 #endif /* LOG_BUNDLE_LOAD */
-            if (cookie && cookie == bundle->_handleCookie) {
+            if (cookie && cookie == existingCookie) {
                 // during the call to dlopen, arbitrary init routines may have run and caused bundle->_handleCookie to be set, in which case proper reference counting requires that reference to be released with dlclose
 #if LOG_BUNDLE_LOAD
                 printf("dlfcn load bundle %p closing existing reference to handle %p\n", bundle, cookie);
 #endif /* LOG_BUNDLE_LOAD */
-                dlclose(bundle->_handleCookie);
+                dlclose(existingCookie);
             }
-            bundle->_handleCookie = cookie;
-            if (bundle->_handleCookie) {
-                bundle->_isLoaded = true;
+            __atomic_store_n(&bundle->_handleCookie, cookie, __ATOMIC_RELEASE);
+            if (cookie) {
+                __atomic_store_n(&bundle->_wasLoaded, true, __ATOMIC_RELEASE);
+                __atomic_store_n(&bundle->_isLoaded, true, __ATOMIC_RELEASE);
             } else {
                 const char *dyldError = dlerror();
                 CFStringRef errorString = dyldError ? CFStringCreateWithFileSystemRepresentation(kCFAllocatorSystemDefault, dyldError) : NULL;
@@ -604,31 +707,33 @@ CF_PRIVATE Boolean _CFBundleDlfcnLoadBundle(CFBundleRef bundle, Boolean forceGlo
         }
         if (executableURL) CFRelease(executableURL);
     }
-    if (!bundle->_isLoaded && error) *error = localError;
-    return bundle->_isLoaded;
+    if (!__atomic_load_n(&bundle->_isLoaded, __ATOMIC_ACQUIRE) && error) *error = localError;
+    return __atomic_load_n(&bundle->_isLoaded, __ATOMIC_ACQUIRE);
 }
 
 CF_PRIVATE Boolean _CFBundleDlfcnLoadFramework(CFBundleRef bundle, CFErrorRef *error) {
     CFErrorRef localError = NULL, *subError = (error ? &localError : NULL);
-    if (!bundle->_isLoaded) {
+    if (!__atomic_load_n(&bundle->_isLoaded, __ATOMIC_ACQUIRE)) {
         CFURLRef executableURL = CFBundleCopyExecutableURL(bundle);
         char buff[CFMaxPathSize];
         if (executableURL && CFURLGetFileSystemRepresentation(executableURL, true, (uint8_t *)buff, CFMaxPathSize)) {
             int mode = RTLD_LAZY | RTLD_GLOBAL | RTLD_FIRST;
             void *cookie = dlopen(buff, mode);
+            void *existingCookie = __atomic_load_n(&bundle->_handleCookie, __ATOMIC_ACQUIRE);
 #if LOG_BUNDLE_LOAD
             printf("dlfcn load framework %p, dlopen of %s mode 0x%x returns handle %p\n", bundle, buff, mode, cookie);
 #endif /* LOG_BUNDLE_LOAD */
-            if (cookie && cookie == bundle->_handleCookie) {
+            if (cookie && cookie == existingCookie) {
                 // during the call to dlopen, arbitrary init routines may have run and caused bundle->_handleCookie to be set, in which case proper reference counting requires that reference to be released with dlclose
 #if LOG_BUNDLE_LOAD
                 printf("dlfcn load framework %p closing existing reference to handle %p\n", bundle, cookie);
 #endif /* LOG_BUNDLE_LOAD */
-                dlclose(bundle->_handleCookie);
+                dlclose(existingCookie);
             }
-            bundle->_handleCookie = cookie;
-            if (bundle->_handleCookie) {
-                bundle->_isLoaded = true;
+            __atomic_store_n(&bundle->_handleCookie, cookie, __ATOMIC_RELEASE);
+            if (cookie) {
+                __atomic_store_n(&bundle->_wasLoaded, true, __ATOMIC_RELEASE);
+                __atomic_store_n(&bundle->_isLoaded, true, __ATOMIC_RELEASE);
             } else {
                 const char *dyldError = dlerror();
                 CFStringRef errorString = dyldError ? CFStringCreateWithFileSystemRepresentation(kCFAllocatorSystemDefault, dyldError) : NULL;
@@ -650,22 +755,27 @@ CF_PRIVATE Boolean _CFBundleDlfcnLoadFramework(CFBundleRef bundle, CFErrorRef *e
         }
         if (executableURL) CFRelease(executableURL);
     }
-    if (!bundle->_isLoaded && error) *error = localError;
-    return bundle->_isLoaded;
+    if (!__atomic_load_n(&bundle->_isLoaded, __ATOMIC_ACQUIRE) && error) *error = localError;
+    return __atomic_load_n(&bundle->_isLoaded, __ATOMIC_ACQUIRE);
 }
 
 CF_PRIVATE void _CFBundleDlfcnUnload(CFBundleRef bundle) {
-    if (bundle->_isLoaded) {
+    pthread_mutex_lock(&(bundle->_bundleLoadingLock));
+    if (!__atomic_load_n(&bundle->_isLoaded, __ATOMIC_RELAXED)) {
+        pthread_mutex_unlock(&(bundle->_bundleLoadingLock));
+        return;
+    }
+    void *handle = __atomic_exchange_n(&bundle->_handleCookie, NULL, __ATOMIC_ACQ_REL);
 #if LOG_BUNDLE_LOAD
-        printf("dlfcn unload bundle %p, handle %p module %p image %p\n", bundle, bundle->_handleCookie, bundle->_moduleCookie, bundle->_imageCookie);
+    printf("dlfcn unload bundle %p, handle %p module %p image %p\n", bundle, handle, bundle->_moduleCookie, bundle->_imageCookie);
 #endif /* LOG_BUNDLE_LOAD */
-        if (0 != dlclose(bundle->_handleCookie)) {
-            CFLog(__kCFLogBundle, CFSTR("Internal error unloading bundle %@"), bundle);
-        } else {
-            bundle->_connectionCookie = bundle->_handleCookie = NULL;
-            bundle->_imageCookie = bundle->_moduleCookie = NULL;
-            bundle->_isLoaded = false;
-        }
+    bundle->_connectionCookie = NULL;
+    bundle->_imageCookie = bundle->_moduleCookie = NULL;
+    __atomic_store_n(&bundle->_isLoaded, false, __ATOMIC_RELEASE);
+    pthread_mutex_unlock(&(bundle->_bundleLoadingLock));
+
+    if (handle && 0 != dlclose(handle)) {
+        CFLog(__kCFLogBundle, CFSTR("Internal error unloading bundle %@"), bundle);
     }
 }
 
@@ -676,15 +786,17 @@ CF_PRIVATE void *_CFBundleDlfcnGetSymbolByName(CFBundleRef bundle, CFStringRef s
 static void *_CFBundleDlfcnGetSymbolByNameWithSearch(CFBundleRef bundle, CFStringRef symbolName, Boolean globalSearch) {
     void *result = NULL;
     char buff[1026];
+    void *handle = _CFBundleDlfcnEnsureHandle(bundle);
+    if (!handle) return NULL;
     
     if (CFStringGetCString(symbolName, buff, 1024, kCFStringEncodingUTF8)) {
-        result = dlsym(bundle->_handleCookie, buff);
+        result = dlsym(handle, buff);
         if (!result && globalSearch) result = dlsym(RTLD_DEFAULT, buff);
 #if defined(DEBUG)
         if (!result) CFLog(__kCFLogBundle, CFSTR("dlsym cannot find symbol %@ in %@"), symbolName, bundle);
 #endif /* DEBUG */
 #if LOG_BUNDLE_LOAD
-        printf("bundle %p handle %p module %p image %p dlsym returns symbol %p for %s\n", bundle, bundle->_handleCookie, bundle->_moduleCookie, bundle->_imageCookie, result, buff);
+        printf("bundle %p handle %p module %p image %p dlsym returns symbol %p for %s\n", bundle, handle, bundle->_moduleCookie, bundle->_imageCookie, result, buff);
 #endif /* LOG_BUNDLE_LOAD */
     }
     return result;
@@ -767,7 +879,7 @@ CF_PRIVATE CFStringRef _CFBundleCopyLoadedImagePathForPointer(void *p) {
 void *CFBundleGetFunctionPointerForName(CFBundleRef bundle, CFStringRef funcName) {
     void *tvp = NULL;
     // Load if necessary
-    if (!bundle->_isLoaded) {
+    if (!__atomic_load_n(&bundle->_isLoaded, __ATOMIC_ACQUIRE)) {
         if (!CFBundleLoadExecutable(bundle)) return NULL;
     }
     
@@ -777,7 +889,7 @@ void *CFBundleGetFunctionPointerForName(CFBundleRef bundle, CFStringRef funcName
         case __CFBundleDYLDFrameworkBinary:
         case __CFBundleDYLDExecutableBinary:
 #if defined(BINARY_SUPPORT_DLFCN)
-            if (bundle->_handleCookie) return _CFBundleDlfcnGetSymbolByName(bundle, funcName);
+            return _CFBundleDlfcnGetSymbolByName(bundle, funcName);
 #else /* BINARY_SUPPORT_DLFCN */
             return _CFBundleDYLDGetSymbolByName(bundle, funcName);
 #endif /* BINARY_SUPPORT_DLFCN */
@@ -790,7 +902,7 @@ void *CFBundleGetFunctionPointerForName(CFBundleRef bundle, CFStringRef funcName
 #endif /* BINARY_SUPPORT_DLL */
         default:
 #if defined(BINARY_SUPPORT_DLFCN)
-            if (bundle->_handleCookie) return _CFBundleDlfcnGetSymbolByName(bundle, funcName);
+            return _CFBundleDlfcnGetSymbolByName(bundle, funcName);
 #endif /* BINARY_SUPPORT_DLFCN */
             break;
     }
@@ -800,7 +912,7 @@ void *CFBundleGetFunctionPointerForName(CFBundleRef bundle, CFStringRef funcName
 void *_CFBundleGetCFMFunctionPointerForName(CFBundleRef bundle, CFStringRef funcName) {
     void *fp = NULL;
     // Load if necessary
-    if (!bundle->_isLoaded) {
+    if (!__atomic_load_n(&bundle->_isLoaded, __ATOMIC_ACQUIRE)) {
         if (!CFBundleLoadExecutable(bundle)) return NULL;
     }
 #if defined (BINARY_SUPPORT_DYLD) || defined (BINARY_SUPPORT_DLFCN)
@@ -810,7 +922,7 @@ void *_CFBundleGetCFMFunctionPointerForName(CFBundleRef bundle, CFStringRef func
         case __CFBundleDYLDFrameworkBinary:
         case __CFBundleDYLDExecutableBinary:
 #if defined(BINARY_SUPPORT_DLFCN)
-            if (bundle->_handleCookie) fp = _CFBundleDlfcnGetSymbolByNameWithSearch(bundle, funcName, true);
+            fp = _CFBundleDlfcnGetSymbolByNameWithSearch(bundle, funcName, true);
 #else /* BINARY_SUPPORT_DLFCN */
             fp = _CFBundleDYLDGetSymbolByNameWithSearch(bundle, funcName, true);
 #endif /* BINARY_SUPPORT_DLFCN */
@@ -818,7 +930,7 @@ void *_CFBundleGetCFMFunctionPointerForName(CFBundleRef bundle, CFStringRef func
 #endif /* BINARY_SUPPORT_DYLD */
         default:
 #if defined(BINARY_SUPPORT_DLFCN)
-            if (bundle->_handleCookie) fp = _CFBundleDlfcnGetSymbolByNameWithSearch(bundle, funcName, true);
+            fp = _CFBundleDlfcnGetSymbolByNameWithSearch(bundle, funcName, true);
 #endif /* BINARY_SUPPORT_DLFCN */
             break;
     }
@@ -847,7 +959,7 @@ void _CFBundleGetCFMFunctionPointersForNames(CFBundleRef bundle, CFArrayRef func
 void *CFBundleGetDataPointerForName(CFBundleRef bundle, CFStringRef symbolName) {
     void *dp = NULL;
     // Load if necessary
-    if (!bundle->_isLoaded && !CFBundleLoadExecutable(bundle)) return NULL;
+    if (!__atomic_load_n(&bundle->_isLoaded, __ATOMIC_ACQUIRE) && !CFBundleLoadExecutable(bundle)) return NULL;
     
     switch (bundle->_binaryType) {
 #if defined(BINARY_SUPPORT_DYLD)
@@ -855,7 +967,7 @@ void *CFBundleGetDataPointerForName(CFBundleRef bundle, CFStringRef symbolName) 
         case __CFBundleDYLDFrameworkBinary:
         case __CFBundleDYLDExecutableBinary:
 #if defined(BINARY_SUPPORT_DLFCN)
-            if (bundle->_handleCookie) dp = _CFBundleDlfcnGetSymbolByName(bundle, symbolName);
+            dp = _CFBundleDlfcnGetSymbolByName(bundle, symbolName);
 #else /* BINARY_SUPPORT_DLFCN */
             dp = _CFBundleDYLDGetSymbolByName(bundle, symbolName);
 #endif /* BINARY_SUPPORT_DLFCN */
@@ -868,7 +980,7 @@ void *CFBundleGetDataPointerForName(CFBundleRef bundle, CFStringRef symbolName) 
 #endif /* BINARY_SUPPORT_DLL */
         default:
 #if defined(BINARY_SUPPORT_DLFCN)
-            if (bundle->_handleCookie) dp = _CFBundleDlfcnGetSymbolByName(bundle, symbolName);
+            dp = _CFBundleDlfcnGetSymbolByName(bundle, symbolName);
 #endif /* BINARY_SUPPORT_DLFCN */
             break;
     }
