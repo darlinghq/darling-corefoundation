@@ -118,6 +118,7 @@ CF_EXPORT SInt32 CFPasteboardEnumeratePasteboardUsingBlock(CFPasteboardRef paste
 
 /* Drops the contents of the board and makes the caller its owner. Returns the new change count, or 0 on failure. */
 CF_EXPORT CFIndex CFPasteboardBeginGeneration(CFPasteboardRef pasteboard);
+CF_EXPORT CFIndex DarlingPasteboardBeginGeneration(CFPasteboardRef pasteboard);
 
 CF_EXPORT CFPasteboardStatus CFPasteboardGetItemCount(CFPasteboardRef pasteboard, CFIndex *count);
 /* index is 0-based */
@@ -134,10 +135,12 @@ CF_EXPORT Boolean CFPasteboardIsDataPromised(CFPasteboardRef pasteboard, CFPaste
  * process that owns the generation); *data is NULL if the provider did not supply any (the status is then
  * kCFPasteboardNoProvider). On success *data is retained. */
 CF_EXPORT CFPasteboardStatus CFPasteboardCopyData(CFPasteboardRef pasteboard, CFPasteboardItemID item, CFStringRef flavor, CFDataRef *data);
+CF_EXPORT CFPasteboardStatus DarlingPasteboardCopyData(CFPasteboardRef pasteboard, CFPasteboardItemID item, CFStringRef flavor, CFDataRef *data);
 
 /* Adds the flavor to the item, creating the item if needed, or replaces the data and flags of an existing flavor.
  * Caller must own the generation. Does not change the change count. */
 CF_EXPORT CFPasteboardStatus CFPasteboardSetData(CFPasteboardRef pasteboard, CFPasteboardItemID item, CFStringRef flavor, CFDataRef data, CFPasteboardFlavorFlags flags);
+CF_EXPORT CFPasteboardStatus DarlingPasteboardSetData(CFPasteboardRef pasteboard, CFPasteboardItemID item, CFStringRef flavor, CFDataRef data, CFPasteboardFlavorFlags flags);
 
 /* Callbacks of the party that promised data. Any may be NULL except provide. */
 typedef struct {

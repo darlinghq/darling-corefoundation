@@ -718,6 +718,10 @@ static CFIndex beginGeneration(CFPasteboardRef pasteboard, Boolean notify, Boole
 }
 
 CFIndex CFPasteboardBeginGeneration(CFPasteboardRef pasteboard) {
+	return DarlingPasteboardBeginGeneration(pasteboard);
+}
+
+CFIndex DarlingPasteboardBeginGeneration(CFPasteboardRef pasteboard) {
 	return beginGeneration(pasteboard, true, false);
 }
 
@@ -821,6 +825,10 @@ static CFPasteboardStatus copyData(CFPasteboardRef pasteboard, CFPasteboardItemI
 }
 
 CFPasteboardStatus CFPasteboardCopyData(CFPasteboardRef pasteboard, CFPasteboardItemID item, CFStringRef flavor, CFDataRef *data) {
+	return DarlingPasteboardCopyData(pasteboard, item, flavor, data);
+}
+
+CFPasteboardStatus DarlingPasteboardCopyData(CFPasteboardRef pasteboard, CFPasteboardItemID item, CFStringRef flavor, CFDataRef *data) {
 	Boolean self;
 	CFPasteboardStatus status = copyData(pasteboard, item, flavor, true, data, &self);
 	if (status != kCFPasteboardSuccess || *data != NULL) return status;
@@ -868,6 +876,10 @@ static CFPasteboardStatus setData(CFPasteboardRef pasteboard, CFPasteboardItemID
 }
 
 CFPasteboardStatus CFPasteboardSetData(CFPasteboardRef pasteboard, CFPasteboardItemID item, CFStringRef flavor, CFDataRef data, CFPasteboardFlavorFlags flags) {
+	return DarlingPasteboardSetData(pasteboard, item, flavor, data, flags);
+}
+
+CFPasteboardStatus DarlingPasteboardSetData(CFPasteboardRef pasteboard, CFPasteboardItemID item, CFStringRef flavor, CFDataRef data, CFPasteboardFlavorFlags flags) {
 	return setData(pasteboard, item, flavor, data, flags, true, false);
 }
 
