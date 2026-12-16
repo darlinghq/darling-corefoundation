@@ -244,6 +244,16 @@ set_source_files_properties(${cf_c_sources} PROPERTIES COMPILE_FLAGS "-x objecti
 set_source_files_properties(${cf_urlcomponents_sources} PROPERTIES
 	COMPILE_FLAGS "-x c -I${CMAKE_CURRENT_SOURCE_DIR}/cfurlcomponents-shim -idirafter ${scf_cf_dir}/Base.subproj")
 
+# Optimize CoreFoundation C/ObjC sources even in Debug/default builds so hot
+# inline helpers (CFString, CFBasicHash, CFRuntime, plist parsing) do not
+# spill to the stack on every call, while preserving -ggdb, strict-aliasing
+# assumptions in upstream CF type-punning, and Release flags.
+set(cf_opt_sources ${cf_sources})
+list(FILTER cf_opt_sources EXCLUDE REGEX "\\.S$")
+set_source_files_properties(${cf_opt_sources} PROPERTIES
+	COMPILE_OPTIONS "$<$<OR:$<CONFIG:>,$<CONFIG:Debug>>:-O2;-fno-strict-aliasing>"
+)
+
 # The ppc slice (opt-in, see cmake/darling_ppc.cmake): the same sources, built with the GCC cross toolchain,
 # with Blocks and libdispatch left out (the sources test __BLOCKS__ and DARLING_NO_LIBDISPATCH)
 if (DARLING_PPC)
