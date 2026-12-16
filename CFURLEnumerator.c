@@ -11,8 +11,10 @@
 #include "CFNumber.h"
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <sys/syslimits.h>
 #include <sys/mount.h>
+#include <sys/stat.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -181,7 +183,15 @@ static CFIndex CFURLEnumeratorPushURL(CFURLEnumeratorRef enumerator, CFURLRef ur
         CFMutableDictionaryRef fileInfo = CFDictionaryCreateMutable(kCFAllocatorDefault, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
         CFStringRef fileName = CFStringCreateWithBytes(kCFAllocatorDefault, current->d_name, strlen(current->d_name), kCFStringEncodingUTF8, false);
         CFDictionarySetValue(fileInfo, fileInfoNameKey, fileName);
-        CFDictionarySetValue(fileInfo, fileInfoIsDirKey, current->d_type == DT_DIR ? kCFBooleanTrue : kCFBooleanFalse);
+        Boolean isDirectory = current->d_type == DT_DIR;
+        if (current->d_type == DT_UNKNOWN) {
+            // Some filesystems omit the type in directory entries. Preserve
+            // the normal rule of returning, but never descending into, links.
+            struct stat info;
+            isDirectory = fstatat(dirfd(dir), current->d_name, &info, AT_SYMLINK_NOFOLLOW) == 0 &&
+                S_ISDIR(info.st_mode);
+        }
+        CFDictionarySetValue(fileInfo, fileInfoIsDirKey, isDirectory ? kCFBooleanTrue : kCFBooleanFalse);
         CFArrayAppendValue(fileInfos, fileInfo);
         CFRelease(fileName);
         CFRelease(fileInfo);
