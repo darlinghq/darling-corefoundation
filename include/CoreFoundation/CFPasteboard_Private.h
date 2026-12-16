@@ -105,6 +105,16 @@ CF_EXPORT CFStringRef CFPasteboardCopyName(CFPasteboardRef pasteboard);
 /* Number of times the contents of the board were replaced, as seen by every process. Returns 0 if the board cannot
  * be reached. */
 CF_EXPORT CFIndex CFPasteboardGetChangeCount(CFPasteboardRef pasteboard);
+CF_EXPORT CFIndex CFPasteboardGetGenerationCount(CFPasteboardRef pasteboard);
+
+#if __BLOCKS__
+/* Visits the flavors in generation order. The callback receives the one-based item position, and data is
+ * NULL for an unresolved promise. Returns zero on success or -6 when the generation is unavailable. */
+typedef void (^CFPasteboardEnumerationBlock)(CFIndex generation, CFIndex itemPosition, CFStringRef flavor,
+	CFDataRef data, CFPasteboardFlavorFlags flags);
+CF_EXPORT SInt32 CFPasteboardEnumeratePasteboardUsingBlock(CFPasteboardRef pasteboard, CFIndex generation,
+	CFPasteboardEnumerationBlock block);
+#endif
 
 /* Drops the contents of the board and makes the caller its owner. Returns the new change count, or 0 on failure. */
 CF_EXPORT CFIndex CFPasteboardBeginGeneration(CFPasteboardRef pasteboard);

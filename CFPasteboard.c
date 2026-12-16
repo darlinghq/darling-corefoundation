@@ -664,6 +664,46 @@ CFIndex CFPasteboardGetChangeCount(CFPasteboardRef pasteboard) {
 	return count;
 }
 
+CFIndex CFPasteboardGetGenerationCount(CFPasteboardRef pasteboard) {
+	return CFPasteboardGetChangeCount(pasteboard);
+}
+
+#if __BLOCKS__
+SInt32 CFPasteboardEnumeratePasteboardUsingBlock(CFPasteboardRef pasteboard, CFIndex generation,
+		CFPasteboardEnumerationBlock block) {
+	// QUIRK: the native entry point returns -6 for a stale generation, and visits each flavor without
+	// resolving promises. Native black-box observation on macOS 26.7.3. Test: tests/cfpasteboard-enumerate.c.
+	const SInt32 invalidGeneration = -6;
+	if (pasteboard == NULL || block == NULL || generation < 0) return invalidGeneration;
+
+	CFIndex itemIndex = 0, flavorIndex = 0;
+	for (;;) {
+		CFPBMessage request = newRequest(CFPB_OP_NEXT_FLAVOR, pasteboard->name);
+		msgSetUInt(request, CFPB_KEY_COUNT, (uint64_t)generation);
+		msgSetInt(request, CFPB_KEY_INDEX, itemIndex);
+		msgSetInt(request, CFPB_KEY_FLAVOR_INDEX, flavorIndex);
+
+		CFPBMessage reply = NULL;
+		if (perform(pasteboard, request, &reply) != kCFPasteboardSuccess) return invalidGeneration;
+		CFStringRef flavor = msgCopyString(reply, CFPB_KEY_FLAVOR);
+		if (flavor == NULL) {
+			msgRelease(reply);
+			return 0;
+		}
+		itemIndex = (CFIndex)msgGetInt(reply, CFPB_KEY_INDEX);
+		flavorIndex = (CFIndex)msgGetInt(reply, CFPB_KEY_FLAVOR_INDEX);
+		CFDataRef data = msgCopyData(reply, CFPB_KEY_DATA);
+		CFPasteboardFlavorFlags flags = (CFPasteboardFlavorFlags)msgGetUInt(reply, CFPB_KEY_FLAGS);
+		msgRelease(reply);
+
+		block(generation, itemIndex + 1, flavor, data, flags);
+		if (data != NULL) CFRelease(data);
+		CFRelease(flavor);
+		++flavorIndex;
+	}
+}
+#endif
+
 static CFIndex beginGeneration(CFPasteboardRef pasteboard, Boolean notify, Boolean host) {
 	CFPBMessage reply = NULL;
 	CFPBMessage request = newRequest(CFPB_OP_BEGIN, pasteboard->name);
