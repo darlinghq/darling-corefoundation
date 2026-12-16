@@ -21,7 +21,32 @@
 // format, but with the size hints, and so we let NSMethodSignature
 // know this naughty little detail.
 
-const char *__NSGetSizeAndAlignment(const char *decl, NSUInteger *size, NSUInteger *alignment, BOOL stripSizeHints)
+static const char *skipObjectAnnotation(const char *decl, BOOL block)
+{
+    if (*decl == '"') {
+        const char *end = strchr(decl + 1, '"');
+        if (end != NULL)
+            return end + 1;
+    } else if (block && *decl == '<') {
+        unsigned depth = 1;
+        do {
+            ++decl;
+            if (*decl == '<')
+                ++depth;
+            else if (*decl == '>')
+                --depth;
+        } while (depth != 0 && *decl != '\0');
+        if (depth == 0)
+            return decl + 1;
+    } else {
+        return decl;
+    }
+
+    @throw [NSException exceptionWithName:NSInvalidArgumentException reason:@"Unterminated object type annotation" userInfo:nil];
+}
+
+static const char *sizeAndAlignment(const char *decl, NSUInteger *size, NSUInteger *alignment,
+                                   BOOL stripSizeHints, BOOL consumeAnnotations)
 {
     decl = stripQualifiersAndComments(decl);
 
@@ -126,10 +151,11 @@ const char *__NSGetSizeAndAlignment(const char *decl, NSUInteger *size, NSUInteg
         case _C_ID: {
             *size += sizeof(id);
             *alignment = MAX(*alignment, __alignof(id));
-            if (decl[0] == _C_UNDEF)
-            {
+            BOOL block = decl[0] == _C_UNDEF;
+            if (block)
                 ++decl;
-            }
+            if (consumeAnnotations)
+                decl = skipObjectAnnotation(decl, block);
             break;
         }
 
@@ -157,7 +183,7 @@ const char *__NSGetSizeAndAlignment(const char *decl, NSUInteger *size, NSUInteg
                 // consume the rest of the type.
                 NSUInteger dummy_size = 0;
                 NSUInteger dummy_alignment = 0;
-                decl = __NSGetSizeAndAlignment(decl, &dummy_size, &dummy_alignment, stripSizeHints);
+                decl = sizeAndAlignment(decl, &dummy_size, &dummy_alignment, stripSizeHints, consumeAnnotations);
             }
             break;
         }
@@ -171,7 +197,7 @@ const char *__NSGetSizeAndAlignment(const char *decl, NSUInteger *size, NSUInteg
             // The alignment is the same as the alignment of the member
             // type. The size of an array is the count times the size of
             // an array member, rounded up to a multiple of its alignment.
-            decl = __NSGetSizeAndAlignment(decl, size, alignment, stripSizeHints);
+            decl = sizeAndAlignment(decl, size, alignment, stripSizeHints, consumeAnnotations);
             *size *= count;
 
             // Consume the ']'.
@@ -195,7 +221,7 @@ const char *__NSGetSizeAndAlignment(const char *decl, NSUInteger *size, NSUInteg
             while (*decl != _C_STRUCT_E) {
                 NSUInteger field_size = 0;
                 NSUInteger field_alignment = 0;
-                decl = __NSGetSizeAndAlignment(decl, &field_size, &field_alignment, stripSizeHints);
+                decl = sizeAndAlignment(decl, &field_size, &field_alignment, stripSizeHints, consumeAnnotations);
 
                 // Align the field, by rounding *size up to a multiple of
                 // field_alignment.
@@ -246,7 +272,7 @@ const char *__NSGetSizeAndAlignment(const char *decl, NSUInteger *size, NSUInteg
             while (*decl != _C_UNION_E) {
                 NSUInteger field_size = 0;
                 NSUInteger field_alignment = 0;
-                decl = __NSGetSizeAndAlignment(decl, &field_size, &field_alignment, stripSizeHints);
+                decl = sizeAndAlignment(decl, &field_size, &field_alignment, stripSizeHints, consumeAnnotations);
 
                 // The size and alignment are the maximum among all the fields.
                 *size = MAX(*size, field_size);
@@ -274,6 +300,11 @@ const char *__NSGetSizeAndAlignment(const char *decl, NSUInteger *size, NSUInteg
     return decl;
 }
 
+const char *__NSGetSizeAndAlignment(const char *decl, NSUInteger *size, NSUInteger *alignment, BOOL stripSizeHints)
+{
+    return sizeAndAlignment(decl, size, alignment, stripSizeHints, NO);
+}
+
 const char *NSGetSizeAndAlignment(const char *decl, NSUInteger *sizep, NSUInteger *alignp)
 {
     assert(decl != NULL);
@@ -283,7 +314,7 @@ const char *NSGetSizeAndAlignment(const char *decl, NSUInteger *sizep, NSUIntege
 
     if (*decl != '\0')
     {
-        decl = __NSGetSizeAndAlignment(decl, &size, &alignment, NO);
+        decl = sizeAndAlignment(decl, &size, &alignment, NO, YES);
     }
 
     if (sizep != NULL) {

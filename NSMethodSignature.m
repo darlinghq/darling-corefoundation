@@ -671,7 +671,8 @@ char __NSI386X87ResultType(const char *type)
         }
 
         currentType = nextType;
-        nextType = NSGetSizeAndAlignment(currentType, &ms->size, &ms->alignment);
+        // Keep the unannotated range for the canonical signature below.
+        nextType = __NSGetSizeAndAlignment(currentType, &ms->size, &ms->alignment, NO);
 
         // append the type info WITHOUT the extended type info
         __CFStringAppendBytes(_typeString, currentType, nextType - currentType, kCFStringEncodingUTF8);
