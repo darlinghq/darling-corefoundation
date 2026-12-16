@@ -786,6 +786,78 @@ static CFTypeRef createVolumePropertyForKey(CFURLRef url, CFStringRef key)
     return NULL;
 }
 
+static CFStringRef createCanonicalPathProperty(CFURLRef url, CFErrorRef *error)
+{
+    if (!_CFURLIsFileURL(url))
+    {
+        return NULL;
+    }
+
+    char path[PATH_MAX];
+    if (!CFURLGetFileSystemRepresentation(url, true, (UInt8 *)path, sizeof(path)))
+    {
+        cocoaReadError(error, EINVAL);
+        return NULL;
+    }
+
+    size_t length = strlen(path);
+    while (length > 1 && path[length - 1] == '/')
+    {
+        path[--length] = '\0';
+    }
+
+    struct stat item;
+    if (lstat(path, &item) != 0)
+    {
+        resourceReadError(error);
+        return NULL;
+    }
+
+    char resolved[PATH_MAX];
+    if (!S_ISLNK(item.st_mode))
+    {
+        if (realpath(path, resolved) == NULL)
+        {
+            resourceReadError(error);
+            return NULL;
+        }
+    }
+    else
+    {
+        // This key describes the final link itself, including a dangling link.
+        // Resolve its parent so symlinks in intermediate components still canonicalize.
+        char *separator = strrchr(path, '/');
+        const char *name = separator == NULL ? path : separator + 1;
+        const char *parent = ".";
+        if (separator == path)
+        {
+            parent = "/";
+        }
+        else if (separator != NULL)
+        {
+            *separator = '\0';
+            parent = path;
+        }
+
+        char resolvedParent[PATH_MAX];
+        if (realpath(parent, resolvedParent) == NULL)
+        {
+            resourceReadError(error);
+            return NULL;
+        }
+
+        int written = snprintf(resolved, sizeof(resolved), "%s%s%s", resolvedParent,
+            strcmp(resolvedParent, "/") == 0 ? "" : "/", name);
+        if (written < 0 || (size_t)written >= sizeof(resolved))
+        {
+            cocoaReadError(error, ENAMETOOLONG);
+            return NULL;
+        }
+    }
+
+    return CFStringCreateWithFileSystemRepresentation(kCFAllocatorDefault, resolved);
+}
+
 static CFTypeRef CFURLCreatePropertyForKey(CFURLRef url, CFStringRef key, CFErrorRef *error)
 {
     CFTypeRef value = NULL;
@@ -835,6 +907,10 @@ static CFTypeRef CFURLCreatePropertyForKey(CFURLRef url, CFStringRef key, CFErro
     {
         // A CFString value containing the URL’s path as a file system path. (read-only)
         value = CFURLCopyFileSystemPath(url, kCFURLPOSIXPathStyle);
+    }
+    else if (CFEqual(key, (CFStringRef)NSURLCanonicalPathKey))
+    {
+        value = createCanonicalPathProperty(url, error);
     }
     else if (CFEqual(key, kCFURLIsRegularFileKey))
     {
