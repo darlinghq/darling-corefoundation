@@ -92,7 +92,7 @@ struct __CFBundle {
     Boolean _isLoaded;
     uint8_t _version;
     Boolean _sharesStringsFiles;
-    char _padding[1];
+    Boolean _wasLoaded;
     
     /* CFM goop */
     void *_connectionCookie;
@@ -211,6 +211,8 @@ CF_PRIVATE UInt8 _CFBundleLayoutVersion(CFBundleRef bundle);
 extern __CFPBinaryType _CFBundleGrokBinaryType(CFURLRef executableURL);
 extern CFArrayRef _CFBundleDYLDCopyLoadedImagePathsIfChanged(void);
 extern CFArrayRef _CFBundleDYLDCopyLoadedImagePathsForHint(CFStringRef hint);
+extern void _CFBundleDYLDInitialize(void);
+extern void _CFBundleDYLDNoteBundleRemoved(void);
 #if !defined(BINARY_SUPPORT_DLFCN)
 extern Boolean _CFBundleDYLDCheckLoaded(CFBundleRef bundle);
 extern Boolean _CFBundleDYLDLoadBundle(CFBundleRef bundle, Boolean forceGlobal, CFErrorRef *error);
