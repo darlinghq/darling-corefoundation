@@ -431,10 +431,12 @@ void CFURLEnumeratorSkipDescendents(CFURLEnumeratorRef enumer) {
 }
 
 CFIndex CFURLEnumeratorGetDescendentLevel(CFURLEnumeratorRef enumerator) {
-    if (enumerator->urlStack == NULL) {
+    if (enumerator->urlStack == NULL || enumerator->lastURL == NULL) {
         return 0;
     }
-    return CFArrayGetCount(enumerator->urlStack) + 1;
+    // A directory can already be on the stack before any of its children
+    // are returned. The current item is still in the parent directory.
+    return CFArrayGetCount(enumerator->urlStack) - enumerator->pushedLastItem;
 }
 
 // Nothing here notices a change of the source while enumerating; macOS answers false until one is seen.
