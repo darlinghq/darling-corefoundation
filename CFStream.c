@@ -2118,3 +2118,5 @@ void __CFStreamCleanup(void) {
 }
 #endif
 
+// Value observed on macOS 26.1 through dlsym (holds its own name).
+const CFStringRef _kCFStreamPropertyHTTPTrailer = CFSTR("_kCFStreamPropertyHTTPTrailer");

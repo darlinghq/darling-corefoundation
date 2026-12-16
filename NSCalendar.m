@@ -39,6 +39,19 @@ const NSCalendarIdentifier NSCalendarIdentifierIslamicUmmAlQura = @"islamic-umal
 const NSCalendarIdentifier NSCalendarIdentifierJapanese = @"japanese";
 const NSCalendarIdentifier NSCalendarIdentifierPersian = @"persian";
 const NSCalendarIdentifier NSCalendarIdentifierRepublicOfChina = @"roc";
+// The calendars added in macOS 26 (public SDK header NSCalendar.h); values observed on macOS 26.1 through dlsym. They
+// are identifiers only: CFCalendarCreateWithIdentifier does not build these calendars.
+const NSCalendarIdentifier NSCalendarIdentifierBangla = @"bangla";
+const NSCalendarIdentifier NSCalendarIdentifierDangi = @"dangi";
+const NSCalendarIdentifier NSCalendarIdentifierGujarati = @"gujarati";
+const NSCalendarIdentifier NSCalendarIdentifierKannada = @"kannada";
+const NSCalendarIdentifier NSCalendarIdentifierMalayalam = @"malayalam";
+const NSCalendarIdentifier NSCalendarIdentifierMarathi = @"marathi";
+const NSCalendarIdentifier NSCalendarIdentifierOdia = @"odia";
+const NSCalendarIdentifier NSCalendarIdentifierTamil = @"tamil";
+const NSCalendarIdentifier NSCalendarIdentifierTelugu = @"telugu";
+const NSCalendarIdentifier NSCalendarIdentifierVietnamese = @"vietnamese";
+const NSCalendarIdentifier NSCalendarIdentifierVikram = @"vikram";
 
 
 @implementation NSCalendar

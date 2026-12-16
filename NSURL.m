@@ -1661,6 +1661,126 @@ CFDictionaryRef CFURLCopyResourcePropertiesForKeys(CFURLRef url, CFArrayRef keys
     return props;
 }
 
+// Reads only the URL's resource cache. A key counts as cached when the cache holds an entry for it,
+// including an entry that records "not available" (a NULL value).
+static Boolean CFURLCopyCachedResourceValue(CFURLRef url, CFStringRef key, CFTypeRef *value)
+{
+    CFMutableDictionaryRef info = CFURLResourceInfo(url);
+
+    pthread_mutex_lock(&resInfoLock);
+    // The nested dictionary of temporary values is internal: never reported as a key of its own.
+    Boolean cached = !CFEqual(key, CFURLTemporaryValuesKey) && CFDictionaryContainsKey(info, key);
+    CFTypeRef cachedValue = cached ? (CFTypeRef)CFDictionaryGetValue(info, key) : NULL;
+    if (!cached && !CFEqual(key, CFURLTemporaryValuesKey))
+    {
+        // A value set with CFURLSetTemporaryResourcePropertyForKey counts as cached (CFURLPriv.h: never causes I/O).
+        CFMutableDictionaryRef temporary = (CFMutableDictionaryRef)CFDictionaryGetValue(info, CFURLTemporaryValuesKey);
+        if (temporary != NULL && CFDictionaryContainsKey(temporary, key))
+        {
+            cached = true;
+            cachedValue = CFDictionaryGetValue(temporary, key);
+        }
+    }
+    if (cachedValue != NULL)
+    {
+        CFRetain(cachedValue);
+    }
+    pthread_mutex_unlock(&resInfoLock);
+    CFURLResourceInfoRelease(info);
+
+    *value = cachedValue;
+    return cached;
+}
+
+Boolean _CFURLCopyResourcePropertyForKeyFromCache(CFURLRef url, CFStringRef key, void *cfTypeRefValue)
+{
+    CFTypeRef value = NULL;
+    Boolean cached = CFURLCopyCachedResourceValue(url, key, &value);
+
+    if (cfTypeRefValue != NULL)
+    {
+        *(CFTypeRef *)cfTypeRefValue = value;
+    }
+    else if (value != NULL)
+    {
+        CFRelease(value);
+    }
+    return cached;
+}
+
+CFDictionaryRef _CFURLCopyResourcePropertiesForKeysFromCache(CFURLRef url, CFArrayRef keys)
+{
+    CFMutableDictionaryRef props = CFDictionaryCreateMutable(kCFAllocatorDefault, 0, &kCFCopyStringDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    CFIndex count = CFArrayGetCount(keys);
+
+    for (CFIndex idx = 0; idx < count; idx++)
+    {
+        CFStringRef key = CFArrayGetValueAtIndex(keys, idx);
+        CFTypeRef value = NULL;
+
+        if (!CFURLCopyCachedResourceValue(url, key, &value))
+        {
+            CFRelease(props);
+            return NULL;
+        }
+        if (value != NULL)
+        {
+            CFDictionarySetValue(props, key, value);
+            CFRelease(value);
+        }
+    }
+    return props;
+}
+
+Boolean _CFURLCacheResourcePropertyForKey(CFURLRef url, CFStringRef key, CFErrorRef *error)
+{
+    CFTypeRef value = NULL;
+    Boolean ok = CFURLCopyResourcePropertyForKey(url, key, &value, error);
+
+    if (value != NULL)
+    {
+        CFRelease(value);
+    }
+    return ok;
+}
+
+Boolean _CFURLCacheResourcePropertiesForKeys(CFURLRef url, CFArrayRef keys, CFErrorRef *error)
+{
+    CFDictionaryRef props = CFURLCopyResourcePropertiesForKeys(url, keys, error);
+
+    if (props == NULL)
+    {
+        return false;
+    }
+    CFRelease(props);
+    return true;
+}
+
+void CFURLClearResourcePropertyCache(CFURLRef url)
+{
+    CFURLRemoveAllCachedResourceValues(url);
+}
+
+void CFURLClearResourcePropertyCacheForKey(CFURLRef url, CFStringRef key)
+{
+    CFURLRemoveCachedResourceValue(url, key);
+}
+
+void CFURLSetTemporaryResourcePropertyForKey(CFURLRef url, CFStringRef key, CFTypeRef propertyValue)
+{
+    CFURLSetTemporaryResourceValue(url, key, propertyValue);
+}
+
+// There is no sandbox to grant access in; same answer as -[NSURL startAccessingSecurityScopedResource].
+Boolean CFURLStartAccessingSecurityScopedResource(CFURLRef url)
+{
+    return true;
+}
+
+void CFURLStopAccessingSecurityScopedResource(CFURLRef url)
+{
+}
+
 static CFTypeRef CFURLSetPropertyForKey(CFURLRef url, CFStringRef key, CFTypeRef value, CFErrorRef *error) {
     CFTypeRef acceptedValue = NULL;
     // Verify that these only set meta-data and not twiddle real file system items
@@ -2539,11 +2659,12 @@ static void CFURLReturnError(CFErrorRef cfError, NSError **error)
 
 - (BOOL)startAccessingSecurityScopedResource
 {
-    return YES;
+    return CFURLStartAccessingSecurityScopedResource([self _cfurl]);
 }
 
 - (void)stopAccessingSecurityScopedResource
 {
+    CFURLStopAccessingSecurityScopedResource([self _cfurl]);
 }
 
 - (BOOL)checkResourceIsReachableAndReturnError:(NSError **)error

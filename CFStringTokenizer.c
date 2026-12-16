@@ -301,9 +301,8 @@ CFTypeRef CFStringTokenizerCopyCurrentTokenAttribute(CFStringTokenizerRef tokeni
     return NULL;
 }
 
-/*
-This requires linguistic databases for compound words.
+// Splitting a compound word needs linguistic databases that are not available, so no token has sub-tokens: the
+// documented result for a token that is not a compound is zero ranges, and nothing is written to the outputs.
 CFIndex CFStringTokenizerGetCurrentSubTokens(CFStringTokenizerRef tokenizer, CFRange *ranges, CFIndex maxRangeLength, CFMutableArrayRef derivedSubTokens) {
-
+    return 0;
 }
-*/

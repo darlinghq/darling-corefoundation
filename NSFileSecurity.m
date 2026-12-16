@@ -3,7 +3,9 @@
 #import <Foundation/NSException.h>
 #include <CoreFoundation/CFFileSecurity.h>
 #include <CoreFoundation/CFUUID.h>
+#include <CoreFoundation/CFRuntime.h>
 #include <string.h>
+#include <pthread.h>
 
 // Backing object for CFFileSecurityRef / NSFileSecurity (toll-free bridged). The POSIX
 // owner, group and mode and the owner and group UUIDs are stored; access control lists
@@ -65,6 +67,11 @@ static CFUUIDRef CreateUUID(const uint8_t *p)
 + (BOOL)supportsSecureCoding
 {
 	return YES;
+}
+
+- (CFTypeID)_cfTypeID
+{
+	return CFFileSecurityGetTypeID();
 }
 
 - (void)dealloc
@@ -138,6 +145,24 @@ static CFUUIDRef CreateUUID(const uint8_t *p)
 #define SEC(ref) ((NSFileSecurity *)(id)(ref))
 
 static void SetUUID(CFUUIDRef *slot, CFUUIDRef uuid);
+
+// The objects are Objective-C instances (toll-free bridged); the type id is registered only so that CFGetTypeID
+// tells them apart from other CF types and agrees with CFFileSecurityGetTypeID().
+static CFTypeID FileSecurityTypeID;
+
+// A plain function, not a block: the ppc slice is built with a compiler that has no blocks.
+static void RegisterFileSecurityType(void)
+{
+	static const CFRuntimeClass cls = { .version = 0, .className = "CFFileSecurity" };
+	FileSecurityTypeID = _CFRuntimeRegisterClass(&cls);
+}
+
+CFTypeID CFFileSecurityGetTypeID(void)
+{
+	static pthread_once_t once = PTHREAD_ONCE_INIT;
+	pthread_once(&once, RegisterFileSecurityType);
+	return FileSecurityTypeID;
+}
 
 CFFileSecurityRef CFFileSecurityCreate(CFAllocatorRef allocator)
 {

@@ -68,7 +68,7 @@ static inline CFNotificationObserver *CFNotificationObserverRetain(CFAllocatorRe
 
 static inline void CFNotificationObserverRelease(CFAllocatorRef allocator,CFNotificationObserver *observer) {
     if (OSAtomicDecrement32(&observer->retainCount) < 0) {
-        CFRelease(observer->name);
+        if (observer->name != NULL) CFRelease(observer->name);
         free(observer);
     }
 }
@@ -86,7 +86,8 @@ static inline Boolean CFNotificationObserverEqual(CFNotificationObserver *observ
         return false;
     }
 
-    if (CFStringCompare(observer1->name, observer2->name, 0) != kCFCompareEqualTo) {
+    if ((observer1->name == NULL || observer2->name == NULL) ? observer1->name != observer2->name
+                                                              : CFStringCompare(observer1->name, observer2->name, 0) != kCFCompareEqualTo) {
         return false;
     }
 
@@ -145,7 +146,17 @@ CF_EXPORT CFNotificationCenterRef CFNotificationCenterGetDistributedCenter(void)
     return distributedCenter;
 }
 
+// Observed on macOS 26.1 (Mac probe X21): non-NULL strings that hold their own names, and wildcards: an observer registered
+// with AnyName (object NULL) or with AnyObject receives every name/object, and RemoveObserver with NULL name and object
+// removes the observer, so both are mapped to NULL ("any") when an observer is added (and removed), not when posting.
+const CFStringRef kCFNotificationAnyName = CFSTR("kCFNotificationAnyName");
+const CFStringRef kCFNotificationAnyObject = CFSTR("kCFNotificationAnyObject");
+#define NAME_OR_NULL(name) ((name) == kCFNotificationAnyName ? NULL : (name))
+#define OBJECT_OR_NULL(object) ((const void *)(object) == (const void *)kCFNotificationAnyObject ? NULL : (object))
+
 CF_EXPORT void CFNotificationCenterAddObserver(CFNotificationCenterRef center, const void *observer, CFNotificationCallback callBack, CFStringRef name, const void *object, CFNotificationSuspensionBehavior suspensionBehavior) {
+    name = NAME_OR_NULL(name);
+    object = OBJECT_OR_NULL(object);
     if (center->distributed) {
         _CFDistributedAddObserver(observer, callBack, name, (CFStringRef)object, suspensionBehavior);
         return;
@@ -154,7 +165,7 @@ CF_EXPORT void CFNotificationCenterAddObserver(CFNotificationCenterRef center, c
     obs->retainCount = 0;
     obs->observer = observer;
     obs->callBack = callBack;
-    obs->name = CFStringCreateCopy(kCFAllocatorDefault, name);
+    obs->name = name != NULL ? CFStringCreateCopy(kCFAllocatorDefault, name) : NULL; // NULL: observe every name
     obs->object = object;
     obs->suspensionBehavior = suspensionBehavior;
     OSSpinLockLock(&center->lock);
@@ -181,7 +192,7 @@ void removeObserver(CFNotificationObserver *observer, struct __CFNotificationRem
     if (observer->observer == ctx->observer) {
         Boolean nameMatches = false;
         Boolean objectMatches = false;
-        if (ctx->name != NULL && CFStringCompare(observer->name, ctx->name, 0) == kCFCompareEqualTo) {
+        if (ctx->name != NULL && observer->name != NULL && CFStringCompare(observer->name, ctx->name, 0) == kCFCompareEqualTo) {
             nameMatches = true;
         } else if (ctx->name == NULL) {
             nameMatches = true;
@@ -208,6 +219,9 @@ CF_EXPORT void CFNotificationCenterRemoveObserver(CFNotificationCenterRef center
     if (observer == NULL) {
         return;
     }
+    // INFERRED: Remove must find what Add stored, so it maps the sentinels like Add (Mac probe X21 only removed with NULL).
+    name = NAME_OR_NULL(name);
+    object = OBJECT_OR_NULL(object);
     if (center->distributed) {
         _CFDistributedRemoveObserver(observer, name, (CFStringRef)object);
         return;
@@ -255,6 +269,8 @@ CF_EXPORT void CFNotificationCenterPostNotification(CFNotificationCenterRef cent
 }
 
 CF_EXPORT void CFNotificationCenterPostNotificationWithOptions(CFNotificationCenterRef center, CFStringRef name, const void *object, CFDictionaryRef userInfo, CFOptionFlags options) {
+    // No sentinel mapping here: macOS was only observed with the sentinels on the observer side, so a post that is
+    // named or sent by a sentinel is delivered as an ordinary name/object.
     if (center->distributed) {
         _CFDistributedPost(name, (CFStringRef)object, userInfo, (options & kCFNotificationDeliverImmediately) != 0);
         return;
