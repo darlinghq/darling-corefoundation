@@ -61,9 +61,10 @@ CF_PRIVATE CFPasteboardStatus _CFPBStoreItemAt(CFPBStore *store, CFStringRef nam
 CF_PRIVATE CFPasteboardStatus _CFPBStoreAddItem(CFPBStore *store, CFStringRef name, CFPBClient client, CFPasteboardItemID *item);
 CF_PRIVATE CFPasteboardStatus _CFPBStoreCopyFlavors(CFPBStore *store, CFStringRef name, CFPasteboardItemID item, CFArrayRef *flavors);
 // Reads one flavor at or after the cursor under the same lock as the generation check. Type and data, if
-// present, are retained. The cursor is updated to the indices read. A NULL type on success denotes the end.
+// present, are retained. The cursor is updated to the indices read. The item key is independent of the
+// cursor and the caller's legacy item ID. A NULL type on success denotes the end.
 CF_PRIVATE CFPasteboardStatus _CFPBStoreNextFlavor(CFPBStore *store, CFStringRef name, uint64_t generation,
-	CFIndex *itemIndex, CFIndex *flavorIndex, CFStringRef *type, CFDataRef *data, uint32_t *flags);
+	CFIndex *itemIndex, CFIndex *flavorIndex, CFIndex *itemKey, CFStringRef *type, CFDataRef *data, uint32_t *flags);
 // *data is retained and NULL while the flavor is promised. *flags carries the Promised bit only for a promise made
 // visible (kCFPasteboardFlavorPromiseVisible); *promised is set for every promise.
 CF_PRIVATE CFPasteboardStatus _CFPBStoreGetFlavor(CFPBStore *store, CFStringRef name, CFPasteboardItemID item, CFStringRef flavor,

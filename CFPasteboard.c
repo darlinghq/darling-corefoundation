@@ -692,11 +692,13 @@ SInt32 CFPasteboardEnumeratePasteboardUsingBlock(CFPasteboardRef pasteboard, CFI
 		}
 		itemIndex = (CFIndex)msgGetInt(reply, CFPB_KEY_INDEX);
 		flavorIndex = (CFIndex)msgGetInt(reply, CFPB_KEY_FLAVOR_INDEX);
+		CFIndex itemKey = (CFIndex)msgGetUInt(reply, CFPB_KEY_ITEM);
+		if (itemKey == 0) itemKey = itemIndex + 1; // Older servers only returned the cursor.
 		CFDataRef data = msgCopyData(reply, CFPB_KEY_DATA);
 		CFPasteboardFlavorFlags flags = (CFPasteboardFlavorFlags)msgGetUInt(reply, CFPB_KEY_FLAGS);
 		msgRelease(reply);
 
-		block(generation, itemIndex + 1, flavor, data, flags);
+		block(generation, itemKey, flavor, data, flags);
 		if (data != NULL) CFRelease(data);
 		CFRelease(flavor);
 		++flavorIndex;

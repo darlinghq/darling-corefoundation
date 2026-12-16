@@ -108,9 +108,9 @@ CF_EXPORT CFIndex CFPasteboardGetChangeCount(CFPasteboardRef pasteboard);
 CF_EXPORT CFIndex CFPasteboardGetGenerationCount(CFPasteboardRef pasteboard);
 
 #if __BLOCKS__
-/* Visits the flavors in generation order. The callback receives the one-based item position, and data is
+/* Visits the flavors in generation order. The callback receives CoreFoundation's item key, and data is
  * NULL for an unresolved promise. Returns zero on success or -6 when the generation is unavailable. */
-typedef void (^CFPasteboardEnumerationBlock)(CFIndex generation, CFIndex itemPosition, CFStringRef flavor,
+typedef void (^CFPasteboardEnumerationBlock)(CFIndex generation, CFIndex itemKey, CFStringRef flavor,
 	CFDataRef data, CFPasteboardFlavorFlags flags);
 CF_EXPORT SInt32 CFPasteboardEnumeratePasteboardUsingBlock(CFPasteboardRef pasteboard, CFIndex generation,
 	CFPasteboardEnumerationBlock block);

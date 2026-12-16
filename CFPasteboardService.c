@@ -279,8 +279,9 @@ void _CFPBServiceHandle(CFPBStore *store, CFPBClient client, xpc_object_t reques
 					flavorPosition < 0 || flavorPosition > CFPB_MAX_FLAVORS) break;
 			CFIndex itemIndex = (CFIndex)itemPosition;
 			CFIndex flavorIndex = (CFIndex)flavorPosition;
+			CFIndex itemKey = 0;
 			uint32_t flags = 0;
-			status = _CFPBStoreNextFlavor(store, name, generation, &itemIndex, &flavorIndex, &flavor, &data, &flags);
+			status = _CFPBStoreNextFlavor(store, name, generation, &itemIndex, &flavorIndex, &itemKey, &flavor, &data, &flags);
 			reply = statusReply(status);
 			if (flavor != NULL) {
 				char buffer[CFPB_MAX_FLAVOR_BYTES + 1];
@@ -288,6 +289,7 @@ void _CFPBServiceHandle(CFPBStore *store, CFPBClient client, xpc_object_t reques
 					xpc_dictionary_set_string(reply, CFPB_KEY_FLAVOR, buffer);
 					xpc_dictionary_set_int64(reply, CFPB_KEY_INDEX, itemIndex);
 					xpc_dictionary_set_int64(reply, CFPB_KEY_FLAVOR_INDEX, flavorIndex);
+					xpc_dictionary_set_uint64(reply, CFPB_KEY_ITEM, (uint64_t)itemKey);
 					xpc_dictionary_set_uint64(reply, CFPB_KEY_FLAGS, flags);
 					if (data != NULL)
 						xpc_dictionary_set_data(reply, CFPB_KEY_DATA, CFDataGetBytePtr(data), (size_t)CFDataGetLength(data));

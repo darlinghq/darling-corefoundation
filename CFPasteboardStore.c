@@ -36,6 +36,7 @@ typedef struct {
 
 typedef struct {
 	CFPasteboardItemID id;
+	CFIndex nativeKey;  // key reported by CoreFoundation, independent of the legacy caller's ID
 	CFPBFlavor *flavors;
 	CFIndex count;
 	CFIndex capacity;
@@ -151,6 +152,7 @@ static CFPBItem *itemAppend(CFPBStore *store, CFPBBoard *board, CFPasteboardItem
 	store->totalItems++;
 	memset(item, 0, sizeof(*item));
 	item->id = id;
+	item->nativeKey = board->count;
 	return item;
 }
 
@@ -301,7 +303,7 @@ CFPasteboardStatus _CFPBStoreCopyFlavors(CFPBStore *store, CFStringRef name, CFP
 }
 
 CFPasteboardStatus _CFPBStoreNextFlavor(CFPBStore *store, CFStringRef name, uint64_t generation,
-		CFIndex *itemIndex, CFIndex *flavorIndex, CFStringRef *type, CFDataRef *data, uint32_t *flags) {
+		CFIndex *itemIndex, CFIndex *flavorIndex, CFIndex *itemKey, CFStringRef *type, CFDataRef *data, uint32_t *flags) {
 	*type = NULL;
 	*data = NULL;
 	if (!nameIsValid(name) || *itemIndex < 0 || *flavorIndex < 0) return kCFPasteboardInvalid;
@@ -315,6 +317,7 @@ CFPasteboardStatus _CFPBStoreNextFlavor(CFPBStore *store, CFStringRef name, uint
 			CFPBItem *item = &board->items[*itemIndex];
 			if (*flavorIndex < item->count) {
 				CFPBFlavor *entry = &item->flavors[*flavorIndex];
+				*itemKey = item->nativeKey;
 				*type = CFRetain(entry->type);
 				if (entry->data != NULL) *data = CFRetain(entry->data);
 				*flags = entry->flags | (entry->promised && entry->visible ? kCFPasteboardFlavorPromised : 0);
