@@ -30,6 +30,7 @@ typedef struct {
 	CFStringRef type;
 	CFDataRef data;      // NULL while promised
 	uint32_t flags;
+	uint64_t promiseToken;
 	Boolean promised;
 	Boolean visible;     // a promise that reads as flagged Promised
 } CFPBFlavor;
@@ -139,7 +140,14 @@ static CFPBItem *itemFind(CFPBBoard *board, CFPasteboardItemID id) {
 	return NULL;
 }
 
-static CFPBItem *itemAppend(CFPBStore *store, CFPBBoard *board, CFPasteboardItemID id) {
+static CFPBItem *itemFindByNativeKey(CFPBBoard *board, CFIndex key) {
+	for (CFIndex i = 0; i < board->count; ++i) {
+		if (board->items[i].nativeKey == key) return &board->items[i];
+	}
+	return NULL;
+}
+
+static CFPBItem *itemAppend(CFPBStore *store, CFPBBoard *board, CFPasteboardItemID id, CFIndex nativeKey) {
 	if (board->count >= CFPB_MAX_ITEMS || store->totalItems >= CFPB_MAX_TOTAL_ITEMS) return NULL;
 	if (board->count == board->capacity) {
 		CFIndex capacity = board->capacity ? board->capacity * 2 : 4;
@@ -152,8 +160,14 @@ static CFPBItem *itemAppend(CFPBStore *store, CFPBBoard *board, CFPasteboardItem
 	store->totalItems++;
 	memset(item, 0, sizeof(*item));
 	item->id = id;
-	item->nativeKey = board->count;
+	item->nativeKey = nativeKey;
 	return item;
+}
+
+static CFIndex nextNativeKey(CFPBBoard *board) {
+	CFIndex key = board->count + 1;
+	while (itemFindByNativeKey(board, key) != NULL) ++key;
+	return key;
 }
 
 static CFPBFlavor *flavorFind(CFPBItem *item, CFStringRef type) {
@@ -274,7 +288,7 @@ CFPasteboardStatus _CFPBStoreAddItem(CFPBStore *store, CFStringRef name, CFPBCli
 	CFPasteboardStatus status = kCFPasteboardNotOwner;
 	if (board != NULL && board->owner == client) {
 		while (itemFind(board, board->nextItemID) != NULL) board->nextItemID++;
-		CFPBItem *added = itemAppend(store, board, board->nextItemID);
+		CFPBItem *added = itemAppend(store, board, board->nextItemID, nextNativeKey(board));
 		if (added != NULL) {
 			*item = board->nextItemID++;
 			status = kCFPasteboardSuccess;
@@ -332,6 +346,11 @@ CFPasteboardStatus _CFPBStoreNextFlavor(CFPBStore *store, CFStringRef name, uint
 }
 
 CFPasteboardStatus _CFPBStoreGetFlavor(CFPBStore *store, CFStringRef name, CFPasteboardItemID item, CFStringRef flavor, uint32_t *flags, Boolean *promised, CFDataRef *data) {
+	return _CFPBStoreReadFlavor(store, name, item, flavor, flags, promised, data, NULL);
+}
+
+CFPasteboardStatus _CFPBStoreReadFlavor(CFPBStore *store, CFStringRef name, CFPasteboardItemID item, CFStringRef flavor,
+		uint32_t *flags, Boolean *promised, CFDataRef *data, CFPBPromiseInfo *promise) {
 	if (!nameIsValid(name) || !flavorIsValid(flavor)) return kCFPasteboardInvalid;
 	STORE_LOCK(store);
 	CFPBBoard *board = boardFind(store, name);
@@ -344,6 +363,7 @@ CFPasteboardStatus _CFPBStoreGetFlavor(CFPBStore *store, CFStringRef name, CFPas
 			if (flags) *flags = entry->flags | (entry->promised && entry->visible ? kCFPasteboardFlavorPromised : 0);
 			if (promised) *promised = entry->promised;
 			if (data) *data = entry->data ? CFRetain(entry->data) : NULL;
+			if (promise) *promise = (CFPBPromiseInfo){ board->changeCount, entry->promiseToken, board->owner };
 			status = kCFPasteboardSuccess;
 		}
 	}
@@ -363,6 +383,11 @@ static CFIndex promisesLeftLocked(CFPBBoard *board) {
 
 CFPasteboardStatus _CFPBStoreSetFlavor(CFPBStore *store, CFStringRef name, CFPBClient client, CFPasteboardItemID item, CFStringRef flavor,
 		CFDataRef data, uint32_t flags, Boolean promised, uint64_t *changeCount, Boolean *hadPromisesLeft) {
+	return _CFPBStoreWriteFlavor(store, name, client, item, flavor, data, flags, promised, changeCount, hadPromisesLeft, NULL);
+}
+
+CFPasteboardStatus _CFPBStoreWriteFlavor(CFPBStore *store, CFStringRef name, CFPBClient client, CFPasteboardItemID item, CFStringRef flavor,
+		CFDataRef data, uint32_t flags, Boolean promised, uint64_t *changeCount, Boolean *hadPromisesLeft, CFPBFlavorWrite *write) {
 	if (!nameIsValid(name) || !flavorIsValid(flavor)) return kCFPasteboardInvalid;
 	if (data != NULL && CFGetTypeID(data) != CFDataGetTypeID()) return kCFPasteboardInvalid;
 	if (promised && data != NULL) return kCFPasteboardInvalid;
@@ -374,9 +399,21 @@ CFPasteboardStatus _CFPBStoreSetFlavor(CFPBStore *store, CFStringRef name, CFPBC
 	STORE_LOCK(store);
 	CFPBBoard *board = boardFind(store, name);
 	CFPasteboardStatus status = kCFPasteboardNotOwner;
-	if (board != NULL && board->owner == client && client != NULL) {
-		CFPBItem *found = itemFind(board, item);
-		if (found == NULL) found = itemAppend(store, board, item);
+	Boolean usesNativeKey = write != NULL && write->usesNativeKey;
+	if (usesNativeKey && (board == NULL || write->generation != board->changeCount)) {
+		status = kCFPasteboardStaleGeneration;
+	} else if (board != NULL && board->owner == client && client != NULL) {
+		CFIndex nativeKey = usesNativeKey ? (CFIndex)item : 0;
+		CFPBItem *found = usesNativeKey ? itemFindByNativeKey(board, nativeKey) : itemFind(board, item);
+		if (found == NULL) {
+			if (usesNativeKey) {
+				while (itemFind(board, board->nextItemID) != NULL) ++board->nextItemID;
+				item = board->nextItemID++;
+			} else {
+				nativeKey = nextNativeKey(board);
+			}
+			found = itemAppend(store, board, item, nativeKey);
+		}
 		CFPBFlavor *entry = found ? flavorFind(found, flavor) : NULL;
 		uint64_t previous = (entry && entry->data) ? (uint64_t)CFDataGetLength(entry->data) : 0;
 		if (found == NULL) {
@@ -410,6 +447,8 @@ CFPasteboardStatus _CFPBStoreSetFlavor(CFPBStore *store, CFStringRef name, CFPBC
 			entry->flags = flags;
 			entry->promised = promised;
 			entry->visible = promised && visible;
+			if (write != NULL) write->replacedPromiseToken = entry->promiseToken;
+			entry->promiseToken = promised && write != NULL ? write->promiseToken : 0;
 			status = kCFPasteboardSuccess;
 		}
 		if (hadPromisesLeft) *hadPromisesLeft = promisesLeftLocked(board) > 0;

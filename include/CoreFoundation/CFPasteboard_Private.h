@@ -62,7 +62,8 @@ enum {
 	kCFPasteboardNoProvider = 5,     /* a promise was made without a provider, or the provider did not supply data */
 	kCFPasteboardTooLarge = 6,       /* a size limit of the store was exceeded */
 	kCFPasteboardInvalid = 7,        /* bad argument */
-	kCFPasteboardUnavailable = 8     /* the service did not answer */
+	kCFPasteboardUnavailable = 8,    /* the service did not answer */
+	kCFPasteboardStaleGeneration = 9 /* the store changed since the caller observed it */
 };
 
 /* Flavor flags. The values are those of the Pasteboard Manager's flavor flags, which the store keeps without
@@ -139,13 +140,26 @@ CF_EXPORT CFPasteboardStatus DarlingPasteboardCopyData(CFPasteboardRef pasteboar
 
 /* Adds the flavor to the item, creating the item if needed, or replaces the data and flags of an existing flavor.
  * Caller must own the generation. Does not change the change count. */
+#if __LP64__
+CF_EXPORT SInt32 CFPasteboardSetData(CFPasteboardRef pasteboard, CFIndex generation, CFIndex itemKey, CFStringRef flavor,
+	CFDataRef data, CFPasteboardFlavorFlags flags);
+#else
 CF_EXPORT CFPasteboardStatus CFPasteboardSetData(CFPasteboardRef pasteboard, CFPasteboardItemID item, CFStringRef flavor, CFDataRef data, CFPasteboardFlavorFlags flags);
+#endif
 CF_EXPORT CFPasteboardStatus DarlingPasteboardSetData(CFPasteboardRef pasteboard, CFPasteboardItemID item, CFStringRef flavor, CFDataRef data, CFPasteboardFlavorFlags flags);
+
+#if __LP64__ && __BLOCKS__
+/* Registers one flavor's provider for the specified generation. The callback completes the promise by setting the
+ * data for its item key and flavor, then returning true. The block is copied and generation-owned. */
+typedef Boolean (^CFPasteboardPromiseBlock)(CFPasteboardRef pasteboard, CFIndex generation, CFIndex itemKey, CFStringRef flavor);
+CF_EXPORT SInt32 CFPasteboardPromiseDataUsingBlock(CFPasteboardRef pasteboard, CFIndex generation, CFIndex itemKey,
+	CFStringRef flavor, CFPasteboardPromiseBlock block);
+#endif
 
 /* Callbacks of the party that promised data. Any may be NULL except provide. */
 typedef struct {
 	CFIndex version;   /* 0 */
-	/* Supplies the data of the flavor by calling CFPasteboardSetData; returns kCFPasteboardSuccess if it did. */
+	/* Supplies the data of the flavor by calling DarlingPasteboardSetData; returns kCFPasteboardSuccess if it did. */
 	CFPasteboardStatus (*provide)(CFPasteboardRef pasteboard, CFPasteboardItemID item, CFStringRef flavor, void *info);
 	/* Called once when no promise of the generation is unresolved any more. */
 	void (*allProvided)(CFPasteboardRef pasteboard, void *info);
