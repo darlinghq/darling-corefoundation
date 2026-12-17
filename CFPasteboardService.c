@@ -91,35 +91,41 @@ static bool getDataArg(xpc_object_t request, CFDataRef *out, bool *present) {
 	return *out != NULL;
 }
 
-static void replyData(CFPBStore *store, CFPBClient client, CFStringRef name, CFPasteboardItemID item, CFStringRef flavor,
-		bool resolve, const CFPBServiceHooks *hooks, void (^complete)(xpc_object_t reply)) {
-	CFDataRef data = NULL;
-	CFPBPromiseInfo promise;
-	CFPasteboardStatus status = _CFPBStoreReadFlavor(store, name, item, flavor, NULL, NULL, &data, &promise);
-	if (status != kCFPasteboardSuccess) {
-		complete(statusReply(status));
-		return;
-	}
-	if (data != NULL) {
-		xpc_object_t reply = statusReply(kCFPasteboardSuccess);
+static CFPasteboardStatus readDataForRequest(CFPBStore *store, CFStringRef name, CFPasteboardItemID item, CFStringRef flavor,
+		bool useNativeKey, uint64_t generation, CFDataRef *data, CFPBPromiseInfo *promise) {
+	if (useNativeKey) return _CFPBStoreReadNativeFlavor(store, name, generation, (CFIndex)item, flavor, data, promise);
+	return _CFPBStoreReadFlavor(store, name, item, flavor, NULL, NULL, data, promise);
+}
+
+static xpc_object_t dataReply(CFPasteboardStatus status, uint64_t generation, CFDataRef data) {
+	xpc_object_t reply = statusReply(status);
+	xpc_dictionary_set_uint64(reply, CFPB_KEY_COUNT, generation);
+	if (status == kCFPasteboardSuccess && data != NULL)
 		xpc_dictionary_set_data(reply, CFPB_KEY_DATA, CFDataGetBytePtr(data), (size_t)CFDataGetLength(data));
-		xpc_dictionary_set_uint64(reply, CFPB_KEY_COUNT, promise.generation);
-		CFRelease(data);
-		complete(reply);
+	return reply;
+}
+
+static void replyData(CFPBStore *store, CFPBClient client, CFStringRef name, CFPasteboardItemID item, CFStringRef flavor,
+		bool resolve, bool useNativeKey, uint64_t generation, const CFPBServiceHooks *hooks, void (^complete)(xpc_object_t reply)) {
+	CFDataRef data = NULL;
+	CFPBPromiseInfo promise = {0};
+	CFPasteboardStatus status = readDataForRequest(store, name, item, flavor, useNativeKey, generation, &data, &promise);
+	if (status != kCFPasteboardSuccess || data != NULL) {
+		complete(dataReply(status, promise.generation, data));
+		if (data != NULL) CFRelease(data);
 		return;
 	}
 
-	// promised
+	// A promised flavor has no data until its owner supplies it.
 	CFPBClient owner = promise.owner;
 	if (!resolve || owner == NULL) {
-		complete(statusReply(owner == NULL ? kCFPasteboardNoProvider : kCFPasteboardSuccess));
+		complete(dataReply(owner == NULL ? kCFPasteboardNoProvider : kCFPasteboardSuccess, promise.generation, NULL));
 		return;
 	}
 	if (owner == client || hooks == NULL || hooks->askOwner == NULL) {
-		// the requester made the promise itself: it keeps it, and has to ask its own provider
-		xpc_object_t reply = statusReply(kCFPasteboardSuccess);
+		xpc_object_t reply = dataReply(kCFPasteboardSuccess, promise.generation, NULL);
 		xpc_dictionary_set_bool(reply, CFPB_KEY_SELF, true);
-		xpc_dictionary_set_uint64(reply, CFPB_KEY_COUNT, promise.generation);
+		xpc_dictionary_set_uint64(reply, CFPB_KEY_ITEM, promise.item);
 		if (promise.token != 0) xpc_dictionary_set_uint64(reply, CFPB_KEY_PROMISE_TOKEN, promise.token);
 		complete(reply);
 		return;
@@ -127,19 +133,13 @@ static void replyData(CFPBStore *store, CFPBClient client, CFStringRef name, CFP
 
 	CFRetain(name);
 	CFRetain(flavor);
-	hooks->askOwner(owner, name, item, flavor, promise.token, ^(CFPasteboardStatus askStatus) {
+	hooks->askOwner(owner, name, promise.item, flavor, promise.token, ^(CFPasteboardStatus askStatus) {
 		CFDataRef resolved = NULL;
-		CFPBPromiseInfo current;
-		CFPasteboardStatus got = _CFPBStoreReadFlavor(store, name, item, flavor, NULL, NULL, &resolved, &current);
-		if (got == kCFPasteboardSuccess && promise.token != 0 &&
-			(askStatus != kCFPasteboardSuccess || current.generation != promise.generation)) got = kCFPasteboardNoProvider;
-		if (got == kCFPasteboardSuccess && resolved != NULL) {
-			xpc_object_t reply = statusReply(kCFPasteboardSuccess);
-			xpc_dictionary_set_data(reply, CFPB_KEY_DATA, CFDataGetBytePtr(resolved), (size_t)CFDataGetLength(resolved));
-			complete(reply);
-		} else {
-			complete(statusReply(got == kCFPasteboardSuccess ? kCFPasteboardNoProvider : got));
-		}
+		CFPBPromiseInfo current = {0};
+		CFPasteboardStatus got = readDataForRequest(store, name, item, flavor, useNativeKey, generation, &resolved, &current);
+		if (got == kCFPasteboardSuccess && (resolved == NULL || (promise.token != 0 &&
+			(askStatus != kCFPasteboardSuccess || current.generation != promise.generation)))) got = kCFPasteboardNoProvider;
+		complete(dataReply(got, current.generation, resolved));
 		if (resolved != NULL) CFRelease(resolved);
 		CFRelease(name);
 		CFRelease(flavor);
@@ -304,11 +304,16 @@ void _CFPBServiceHandle(CFPBStore *store, CFPBClient client, xpc_object_t reques
 			break;
 		}
 		case CFPB_OP_DATA:
+		case CFPB_OP_COPY_NATIVE: {
+			bool useNativeKey = op == CFPB_OP_COPY_NATIVE;
+			uint64_t generation = 0;
 			flavor = copyStringArg(request, CFPB_KEY_FLAVOR, CFPB_MAX_FLAVOR_BYTES);
 			if (flavor == NULL || !getUInt(request, CFPB_KEY_ITEM, &item)) break;
-			replyData(store, client, name, item, flavor, getBool(request, CFPB_KEY_RESOLVE), hooks, complete);
+			if (useNativeKey && !getUInt(request, CFPB_KEY_COUNT, &generation)) break;
+			replyData(store, client, name, item, flavor, getBool(request, CFPB_KEY_RESOLVE), useNativeKey, generation, hooks, complete);
 			async = true;
 			break;
+		}
 		case CFPB_OP_SET:
 		case CFPB_OP_SET_NATIVE: {
 			uint64_t flags = 0;

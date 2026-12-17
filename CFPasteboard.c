@@ -993,56 +993,90 @@ static void promiseKept(CFPasteboardRef pasteboard, Boolean promisesLeft) {
 }
 
 static CFPasteboardStatus copyData(CFPasteboardRef pasteboard, CFPasteboardItemID item, CFStringRef flavor, Boolean resolve,
-		CFDataRef *data, Boolean *self, CFPBPromiseInfo *promise) {
-	CFPBMessage request = newRequest(CFPB_OP_DATA, pasteboard->name);
+		CFDataRef *data, Boolean *self, CFPBPromiseInfo *promise, const CFIndex *expected) {
+	CFPBMessage request = newRequest(expected == NULL ? CFPB_OP_DATA : CFPB_OP_COPY_NATIVE, pasteboard->name);
 	msgSetUInt(request, CFPB_KEY_ITEM, item);
+	if (expected != NULL) msgSetUInt(request, CFPB_KEY_COUNT, (uint64_t)*expected);
 	msgSetBool(request, CFPB_KEY_RESOLVE, resolve);
 	setFlavorArg(request, flavor);
 	CFPBMessage reply = NULL;
 	CFPasteboardStatus status = perform(pasteboard, request, &reply);
 	*data = NULL;
 	*self = false;
-	if (status != kCFPasteboardSuccess) return status;
-	*data = msgCopyData(reply, CFPB_KEY_DATA);
-	if (*data == NULL) *self = msgGetBool(reply, CFPB_KEY_SELF);
-	promise->generation = msgGetUInt(reply, CFPB_KEY_COUNT);
-	promise->token = msgGetUInt(reply, CFPB_KEY_PROMISE_TOKEN);
-	msgRelease(reply);
-	return kCFPasteboardSuccess;
+	*promise = (CFPBPromiseInfo){0};
+	if (reply != NULL) {
+		promise->generation = msgGetUInt(reply, CFPB_KEY_COUNT);
+		if (status == kCFPasteboardSuccess) {
+			*data = msgCopyData(reply, CFPB_KEY_DATA);
+			if (*data == NULL) *self = msgGetBool(reply, CFPB_KEY_SELF);
+			promise->token = msgGetUInt(reply, CFPB_KEY_PROMISE_TOKEN);
+			promise->item = expected == NULL ? item : msgGetUInt(reply, CFPB_KEY_ITEM);
+		}
+		msgRelease(reply);
+	}
+	return status;
 }
 
-CFPasteboardStatus CFPasteboardCopyData(CFPasteboardRef pasteboard, CFPasteboardItemID item, CFStringRef flavor, CFDataRef *data) {
-	return DarlingPasteboardCopyData(pasteboard, item, flavor, data);
-}
-
-CFPasteboardStatus DarlingPasteboardCopyData(CFPasteboardRef pasteboard, CFPasteboardItemID item, CFStringRef flavor, CFDataRef *data) {
+static CFPasteboardStatus copyResolvedData(CFPasteboardRef pasteboard, CFPasteboardItemID item, CFStringRef flavor,
+		CFDataRef *data, const CFIndex *expected, CFIndex *observed) {
 	Boolean self;
 	CFPBPromiseInfo promise;
-	CFPasteboardStatus status = copyData(pasteboard, item, flavor, true, data, &self, &promise);
+	CFPasteboardStatus status = copyData(pasteboard, item, flavor, true, data, &self, &promise, expected);
+	if (observed != NULL) *observed = (CFIndex)promise.generation;
 	if (status != kCFPasteboardSuccess || *data != NULL) return status;
 	if (!self) return kCFPasteboardNoProvider;
 
-	// promised by this process: ask the provider here, then read what it stored
+	// A local provider has to be called on this thread before the store can supply its data.
+	Boolean providerRefused = false;
 #if __LP64__ && __BLOCKS__
 	if (promise.token != 0) {
-		status = invokeBlockPromise(pasteboard->name, flavor, promise.token);
-		if (status != kCFPasteboardSuccess) return status;
-		CFPBPromiseInfo current;
-		status = copyData(pasteboard, item, flavor, false, data, &self, &current);
-		if (status == kCFPasteboardSuccess && current.generation != promise.generation) {
-			if (*data != NULL) CFRelease(*data);
-			*data = NULL;
-			return kCFPasteboardNoProvider;
-		}
-		return status == kCFPasteboardSuccess && *data == NULL ? kCFPasteboardNoProvider : status;
-	}
+		providerRefused = invokeBlockPromise(pasteboard->name, flavor, promise.token) != kCFPasteboardSuccess;
+	} else
 #endif
-	ProviderEntry entry;
-	if (!providerEntryCopy(pasteboard->name, &entry) || entry.callbacks.provide == NULL) return kCFPasteboardNoProvider;
-	entry.callbacks.provide(entry.pasteboard, item, flavor, entry.info);
-	status = copyData(pasteboard, item, flavor, false, data, &self, &promise);
-	if (status == kCFPasteboardSuccess && *data == NULL) status = kCFPasteboardNoProvider;
-	return status;
+	{
+		ProviderEntry entry;
+		if (!providerEntryCopy(pasteboard->name, &entry) || entry.callbacks.provide == NULL) return kCFPasteboardNoProvider;
+		entry.callbacks.provide(entry.pasteboard, promise.item, flavor, entry.info);
+	}
+
+	CFPBPromiseInfo current;
+	status = copyData(pasteboard, item, flavor, false, data, &self, &current, expected);
+	if (observed != NULL) *observed = (CFIndex)current.generation;
+	if (status == kCFPasteboardSuccess && (providerRefused ||
+		(promise.token != 0 && current.generation != promise.generation))) {
+		if (*data != NULL) CFRelease(*data);
+		*data = NULL;
+		return kCFPasteboardNoProvider;
+	}
+	return status == kCFPasteboardSuccess && *data == NULL ? kCFPasteboardNoProvider : status;
+}
+
+#if __LP64__
+CFPasteboardDataResult CFPasteboardCopyData(CFPasteboardRef pasteboard, CFIndex generation, CFIndex itemKey, CFStringRef flavor) {
+	CFPasteboardDataResult result = {0};
+	CFPasteboardStatus status = kCFPasteboardInvalid;
+	if (pasteboard != NULL && flavor != NULL) {
+		status = copyResolvedData(pasteboard, (CFPasteboardItemID)itemKey, flavor, &result.data, &generation, &result.generation);
+	}
+	// The native result contains a status, the observed generation, and a retained data reference.
+	switch (status) {
+		case kCFPasteboardSuccess: result.status = 0; break;
+		case kCFPasteboardStaleGeneration: result.status = -6; break;
+		case kCFPasteboardBadItem: result.status = -8; break;
+		case kCFPasteboardBadFlavor: result.status = -9; break;
+		case kCFPasteboardNoProvider: result.status = -11; break;
+		default: result.status = -1; break;
+	}
+	return result;
+}
+#else
+CFPasteboardStatus CFPasteboardCopyData(CFPasteboardRef pasteboard, CFPasteboardItemID item, CFStringRef flavor, CFDataRef *data) {
+	return DarlingPasteboardCopyData(pasteboard, item, flavor, data);
+}
+#endif
+
+CFPasteboardStatus DarlingPasteboardCopyData(CFPasteboardRef pasteboard, CFPasteboardItemID item, CFStringRef flavor, CFDataRef *data) {
+	return copyResolvedData(pasteboard, item, flavor, data, NULL, NULL);
 }
 
 static CFPasteboardStatus setFlavor(CFPasteboardRef pasteboard, CFPasteboardItemID item, CFStringRef flavor, CFDataRef data, CFPasteboardFlavorFlags flags, Boolean promised, Boolean host, uint64_t *changeCount, Boolean *promisesLeft, const CFPBFlavorWrite *nativeWrite) {

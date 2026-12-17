@@ -345,16 +345,20 @@ CFPasteboardStatus _CFPBStoreNextFlavor(CFPBStore *store, CFStringRef name, uint
 	return status;
 }
 
-CFPasteboardStatus _CFPBStoreGetFlavor(CFPBStore *store, CFStringRef name, CFPasteboardItemID item, CFStringRef flavor, uint32_t *flags, Boolean *promised, CFDataRef *data) {
-	return _CFPBStoreReadFlavor(store, name, item, flavor, flags, promised, data, NULL);
-}
-
-CFPasteboardStatus _CFPBStoreReadFlavor(CFPBStore *store, CFStringRef name, CFPasteboardItemID item, CFStringRef flavor,
-		uint32_t *flags, Boolean *promised, CFDataRef *data, CFPBPromiseInfo *promise) {
+static CFPasteboardStatus readFlavor(CFPBStore *store, CFStringRef name, CFPasteboardItemID item, CFStringRef flavor,
+		uint32_t *flags, Boolean *promised, CFDataRef *data, CFPBPromiseInfo *promise, const uint64_t *expected) {
 	if (!nameIsValid(name) || !flavorIsValid(flavor)) return kCFPasteboardInvalid;
 	STORE_LOCK(store);
 	CFPBBoard *board = boardFind(store, name);
-	CFPBItem *found = board ? itemFind(board, item) : NULL;
+	if (board != NULL && promise != NULL) {
+		promise->generation = board->changeCount;
+		promise->owner = board->owner;
+	}
+	if (expected != NULL && (board == NULL || board->changeCount != *expected)) {
+		STORE_UNLOCK(store);
+		return kCFPasteboardStaleGeneration;
+	}
+	CFPBItem *found = board == NULL ? NULL : (expected == NULL ? itemFind(board, item) : itemFindByNativeKey(board, (CFIndex)item));
 	CFPasteboardStatus status = kCFPasteboardBadItem;
 	if (found != NULL) {
 		CFPBFlavor *entry = flavorFind(found, flavor);
@@ -363,12 +367,30 @@ CFPasteboardStatus _CFPBStoreReadFlavor(CFPBStore *store, CFStringRef name, CFPa
 			if (flags) *flags = entry->flags | (entry->promised && entry->visible ? kCFPasteboardFlavorPromised : 0);
 			if (promised) *promised = entry->promised;
 			if (data) *data = entry->data ? CFRetain(entry->data) : NULL;
-			if (promise) *promise = (CFPBPromiseInfo){ board->changeCount, entry->promiseToken, board->owner };
+			if (promise != NULL) {
+				promise->token = entry->promiseToken;
+				promise->item = found->id;
+			}
 			status = kCFPasteboardSuccess;
 		}
 	}
 	STORE_UNLOCK(store);
 	return status;
+}
+
+CFPasteboardStatus _CFPBStoreGetFlavor(CFPBStore *store, CFStringRef name, CFPasteboardItemID item, CFStringRef flavor,
+		uint32_t *flags, Boolean *promised, CFDataRef *data) {
+	return readFlavor(store, name, item, flavor, flags, promised, data, NULL, NULL);
+}
+
+CFPasteboardStatus _CFPBStoreReadFlavor(CFPBStore *store, CFStringRef name, CFPasteboardItemID item, CFStringRef flavor,
+		uint32_t *flags, Boolean *promised, CFDataRef *data, CFPBPromiseInfo *promise) {
+	return readFlavor(store, name, item, flavor, flags, promised, data, promise, NULL);
+}
+
+CFPasteboardStatus _CFPBStoreReadNativeFlavor(CFPBStore *store, CFStringRef name, uint64_t generation, CFIndex key,
+		CFStringRef flavor, CFDataRef *data, CFPBPromiseInfo *promise) {
+	return readFlavor(store, name, (CFPasteboardItemID)key, flavor, NULL, NULL, data, promise, &generation);
 }
 
 static CFIndex promisesLeftLocked(CFPBBoard *board) {

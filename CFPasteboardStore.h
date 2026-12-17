@@ -49,6 +49,7 @@ typedef struct {
 	uint64_t generation;
 	uint64_t token;
 	CFPBClient owner;
+	CFPasteboardItemID item;
 } CFPBPromiseInfo;
 
 typedef struct {
@@ -84,6 +85,9 @@ CF_PRIVATE CFPasteboardStatus _CFPBStoreGetFlavor(CFPBStore *store, CFStringRef 
 	uint32_t *flags, Boolean *promised, CFDataRef *data);
 CF_PRIVATE CFPasteboardStatus _CFPBStoreReadFlavor(CFPBStore *store, CFStringRef name, CFPasteboardItemID item, CFStringRef flavor,
 	uint32_t *flags, Boolean *promised, CFDataRef *data, CFPBPromiseInfo *promise);
+// Reads a native item key in the given generation, returning the actual board generation even for stale reads.
+CF_PRIVATE CFPasteboardStatus _CFPBStoreReadNativeFlavor(CFPBStore *store, CFStringRef name, uint64_t generation, CFIndex key,
+	CFStringRef flavor, CFDataRef *data, CFPBPromiseInfo *promise);
 // data NULL with promised false is empty data; with promised true it is a promise
 CF_PRIVATE CFPasteboardStatus _CFPBStoreSetFlavor(CFPBStore *store, CFStringRef name, CFPBClient client, CFPasteboardItemID item, CFStringRef flavor,
 	CFDataRef data, uint32_t flags, Boolean promised, uint64_t *changeCount, Boolean *hadPromisesLeft);

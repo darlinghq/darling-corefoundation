@@ -140,7 +140,17 @@ CF_EXPORT Boolean CFPasteboardIsDataPromised(CFPasteboardRef pasteboard, CFPaste
 /* Returns the data of a flavor. If the data is promised, the provider of the promise is asked for it first (in the
  * process that owns the generation); *data is NULL if the provider did not supply any (the status is then
  * kCFPasteboardNoProvider). On success *data is retained. */
+#if __LP64__
+typedef struct {
+	SInt32 status;
+	CFIndex generation;
+	CFDataRef data;
+} CFPasteboardDataResult;
+/* Returns the board's observed generation and a retained data reference on success. */
+CF_EXPORT CFPasteboardDataResult CFPasteboardCopyData(CFPasteboardRef pasteboard, CFIndex generation, CFIndex itemKey, CFStringRef flavor);
+#else
 CF_EXPORT CFPasteboardStatus CFPasteboardCopyData(CFPasteboardRef pasteboard, CFPasteboardItemID item, CFStringRef flavor, CFDataRef *data);
+#endif
 CF_EXPORT CFPasteboardStatus DarlingPasteboardCopyData(CFPasteboardRef pasteboard, CFPasteboardItemID item, CFStringRef flavor, CFDataRef *data);
 
 /* Adds the flavor to the item, creating the item if needed, or replaces the data and flags of an existing flavor.
