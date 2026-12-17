@@ -894,9 +894,16 @@ static CFIndex beginGeneration(CFPasteboardRef pasteboard, Boolean notify, Boole
 	return count;
 }
 
+#if __LP64__
+SInt32 CFPasteboardBeginGeneration(CFPasteboardRef pasteboard) {
+	// The native entry point returns a status. The new generation is read separately.
+	return pasteboard != NULL && DarlingPasteboardBeginGeneration(pasteboard) != 0 ? 0 : -1;
+}
+#else
 CFIndex CFPasteboardBeginGeneration(CFPasteboardRef pasteboard) {
 	return DarlingPasteboardBeginGeneration(pasteboard);
 }
+#endif
 
 CFIndex DarlingPasteboardBeginGeneration(CFPasteboardRef pasteboard) {
 	return beginGeneration(pasteboard, true, false);

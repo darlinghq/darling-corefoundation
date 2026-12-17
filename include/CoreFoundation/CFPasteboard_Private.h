@@ -117,8 +117,13 @@ CF_EXPORT SInt32 CFPasteboardEnumeratePasteboardUsingBlock(CFPasteboardRef paste
 	CFPasteboardEnumerationBlock block);
 #endif
 
-/* Drops the contents of the board and makes the caller its owner. Returns the new change count, or 0 on failure. */
+/* Drops the contents of the board and makes the caller its owner. The native LP64 call returns a status. */
+#if __LP64__
+CF_EXPORT SInt32 CFPasteboardBeginGeneration(CFPasteboardRef pasteboard);
+#else
 CF_EXPORT CFIndex CFPasteboardBeginGeneration(CFPasteboardRef pasteboard);
+#endif
+/* Returns the new change count, or 0 on failure. */
 CF_EXPORT CFIndex DarlingPasteboardBeginGeneration(CFPasteboardRef pasteboard);
 
 CF_EXPORT CFPasteboardStatus CFPasteboardGetItemCount(CFPasteboardRef pasteboard, CFIndex *count);
