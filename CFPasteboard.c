@@ -150,6 +150,24 @@ static CFArrayRef msgCopyStringArray(CFPBMessage message, const char *key) {
 	}
 	return strings;
 }
+#if __LP64__
+static CFArrayRef msgCopyItemArray(CFPBMessage message) {
+	CFArrayRef values = msgGet(message, CFPB_KEY_ITEM_KEYS, CFArrayGetTypeID());
+	if (values == NULL) return NULL;
+	CFMutableArrayRef keys = CFArrayCreateMutable(kCFAllocatorSystemDefault, 0, NULL);
+	if (keys == NULL) return NULL;
+	for (CFIndex i = 0; i < CFArrayGetCount(values); ++i) {
+		CFNumberRef value = CFArrayGetValueAtIndex(values, i);
+		int64_t key;
+		if (CFGetTypeID(value) != CFNumberGetTypeID() || !CFNumberGetValue(value, kCFNumberSInt64Type, &key)) {
+			CFRelease(keys);
+			return NULL;
+		}
+		CFArrayAppendValue(keys, (const void *)(intptr_t)key);
+	}
+	return keys;
+}
+#endif
 #else
 typedef xpc_object_t CFPBMessage;
 
@@ -195,6 +213,23 @@ static CFArrayRef msgCopyStringArray(CFPBMessage message, const char *key) {
 	}
 	return strings;
 }
+#if __LP64__
+static CFArrayRef msgCopyItemArray(CFPBMessage message) {
+	xpc_object_t array = xpc_dictionary_get_value(message, CFPB_KEY_ITEM_KEYS);
+	if (array == NULL || xpc_get_type(array) != XPC_TYPE_ARRAY) return NULL;
+	CFMutableArrayRef keys = CFArrayCreateMutable(kCFAllocatorSystemDefault, 0, NULL);
+	if (keys == NULL) return NULL;
+	for (size_t i = 0; i < xpc_array_get_count(array); ++i) {
+		xpc_object_t value = xpc_array_get_value(array, i);
+		if (xpc_get_type(value) != XPC_TYPE_INT64) {
+			CFRelease(keys);
+			return NULL;
+		}
+		CFArrayAppendValue(keys, (const void *)(intptr_t)xpc_int64_get_value(value));
+	}
+	return keys;
+}
+#endif
 #endif
 
 // ---- backends ----
@@ -842,6 +877,35 @@ CFIndex CFPasteboardGetChangeCount(CFPasteboardRef pasteboard) {
 CFIndex CFPasteboardGetGenerationCount(CFPasteboardRef pasteboard) {
 	return CFPasteboardGetChangeCount(pasteboard);
 }
+
+#if __LP64__
+CFPasteboardItemsAndFlavorsResult CFPasteboardCopyItemsAndFlavors(CFPasteboardRef pasteboard, CFIndex generation) {
+	CFPasteboardItemsAndFlavorsResult result = { .status = -1 };
+	if (pasteboard == NULL) return result;
+
+	CFPBMessage request = newRequest(CFPB_OP_COPY_ITEMS_AND_FLAVORS, pasteboard->name);
+	msgSetInt(request, CFPB_KEY_GENERATION, generation);
+	CFPBMessage reply = NULL;
+	CFPasteboardStatus status = perform(pasteboard, request, &reply);
+	if (reply == NULL) return result;
+	result.generation = (CFIndex)msgGetUInt(reply, CFPB_KEY_COUNT);
+	if (status == kCFPasteboardStaleGeneration) result.status = -6;
+	if (status == kCFPasteboardSuccess) {
+		CFArrayRef items = msgCopyItemArray(reply);
+		CFArrayRef flavors = msgCopyStringArray(reply, CFPB_KEY_FLAVORS);
+		if (items != NULL && flavors != NULL && CFArrayGetCount(items) == CFArrayGetCount(flavors)) {
+			result.status = 0;
+			result.items = items;
+			result.flavors = flavors;
+		} else {
+			if (items != NULL) CFRelease(items);
+			if (flavors != NULL) CFRelease(flavors);
+		}
+	}
+	msgRelease(reply);
+	return result;
+}
+#endif
 
 #if __BLOCKS__
 SInt32 CFPasteboardEnumeratePasteboardUsingBlock(CFPasteboardRef pasteboard, CFIndex generation,

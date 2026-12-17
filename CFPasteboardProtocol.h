@@ -56,6 +56,7 @@ enum {
 	CFPB_OP_NEXT_FLAVOR,
 	CFPB_OP_SET_NATIVE,
 	CFPB_OP_COPY_NATIVE,
+	CFPB_OP_COPY_ITEMS_AND_FLAVORS,
 	CFPB_OP_LAST
 };
 
@@ -74,12 +75,14 @@ enum {
 #define CFPB_KEY_RESOLVE "resolve" // bool: DATA asks the promise owner for the data
 #define CFPB_KEY_LOCATION "location"   // string (URL)
 #define CFPB_KEY_HOST "host"       // bool: the change comes from the host clipboard (BEGIN, ADD_ITEM, SET)
+#define CFPB_KEY_GENERATION "generation" // int64: requested generation, -1 means current
 // reply keys
 #define CFPB_KEY_STATUS "status"   // int64
 #define CFPB_KEY_COUNT "count"     // uint64: change count; NEXT_FLAVOR request: generation to read
 #define CFPB_KEY_ITEMS "items"     // int64: item count
 #define CFPB_KEY_OWNED "owned"     // bool: the requester owns the generation
 #define CFPB_KEY_FLAVORS "flavors" // array of strings
+#define CFPB_KEY_ITEM_KEYS "itemkeys" // array of signed int64, parallel to flavor strings
 #define CFPB_KEY_SELF "self"       // bool: the data is promised by the requester itself
 #define CFPB_KEY_LEFT "left"       // int64: promises still unresolved
 #define CFPB_KEY_PREVIOUS_SELF "previousself"  // bool: BEGIN ended a generation the requester owned

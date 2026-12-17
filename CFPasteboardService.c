@@ -303,6 +303,41 @@ void _CFPBServiceHandle(CFPBStore *store, CFPBClient client, xpc_object_t reques
 			}
 			break;
 		}
+		case CFPB_OP_COPY_ITEMS_AND_FLAVORS: {
+			int64_t requestedGeneration;
+			if (!getInt(request, CFPB_KEY_GENERATION, &requestedGeneration)) break;
+			uint64_t observedGeneration = 0;
+			CFArrayRef keys = NULL, types = NULL;
+			status = _CFPBStoreCopyItemsAndFlavors(store, name, requestedGeneration, &observedGeneration, &keys, &types);
+			reply = statusReply(status);
+			xpc_dictionary_set_uint64(reply, CFPB_KEY_COUNT, observedGeneration);
+			if (status != kCFPasteboardSuccess) break;
+
+			xpc_object_t items = xpc_array_create(NULL, 0);
+			xpc_object_t flavors = xpc_array_create(NULL, 0);
+			for (CFIndex i = 0; i < CFArrayGetCount(types); ++i) {
+				int64_t key;
+				char buffer[CFPB_MAX_FLAVOR_BYTES + 1];
+				if (!CFNumberGetValue(CFArrayGetValueAtIndex(keys, i), kCFNumberSInt64Type, &key) ||
+						!CFStringGetCString(CFArrayGetValueAtIndex(types, i), buffer, sizeof(buffer), kCFStringEncodingUTF8)) {
+					xpc_dictionary_set_int64(reply, CFPB_KEY_STATUS, kCFPasteboardInvalid);
+					break;
+				}
+				xpc_object_t number = xpc_int64_create(key);
+				xpc_array_append_value(items, number);
+				xpc_release(number);
+				xpc_array_set_string(flavors, XPC_ARRAY_APPEND, buffer);
+			}
+			if (xpc_array_get_count(flavors) == (size_t)CFArrayGetCount(types)) {
+				xpc_dictionary_set_value(reply, CFPB_KEY_ITEM_KEYS, items);
+				xpc_dictionary_set_value(reply, CFPB_KEY_FLAVORS, flavors);
+			}
+			xpc_release(items);
+			xpc_release(flavors);
+			CFRelease(keys);
+			CFRelease(types);
+			break;
+		}
 		case CFPB_OP_DATA:
 		case CFPB_OP_COPY_NATIVE: {
 			bool useNativeKey = op == CFPB_OP_COPY_NATIVE;
@@ -457,11 +492,17 @@ static CFDictionaryRef createCFFromXPC(xpc_object_t dictionary) {
 		} else if (type == XPC_TYPE_ARRAY) {
 			CFMutableArrayRef array = CFArrayCreateMutable(kCFAllocatorSystemDefault, 0, &kCFTypeArrayCallBacks);
 			for (size_t i = 0; i < xpc_array_get_count(value); ++i) {
-				const char *text = xpc_array_get_string(value, i);
-				CFStringRef string = text ? CFStringCreateWithCString(kCFAllocatorSystemDefault, text, kCFStringEncodingUTF8) : NULL;
-				if (string != NULL) {
-					CFArrayAppendValue(array, string);
-					CFRelease(string);
+				xpc_object_t entry = xpc_array_get_value(value, i);
+				CFTypeRef element = NULL;
+				if (xpc_get_type(entry) == XPC_TYPE_STRING) {
+					element = CFStringCreateWithCString(kCFAllocatorSystemDefault, xpc_string_get_string_ptr(entry), kCFStringEncodingUTF8);
+				} else if (xpc_get_type(entry) == XPC_TYPE_INT64) {
+					int64_t number = xpc_int64_get_value(entry);
+					element = CFNumberCreate(kCFAllocatorSystemDefault, kCFNumberSInt64Type, &number);
+				}
+				if (element != NULL) {
+					CFArrayAppendValue(array, element);
+					CFRelease(element);
 				}
 			}
 			converted = array;

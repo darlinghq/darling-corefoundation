@@ -108,6 +108,20 @@ CF_EXPORT CFStringRef CFPasteboardCopyName(CFPasteboardRef pasteboard);
 CF_EXPORT CFIndex CFPasteboardGetChangeCount(CFPasteboardRef pasteboard);
 CF_EXPORT CFIndex CFPasteboardGetGenerationCount(CFPasteboardRef pasteboard);
 
+#if __LP64__
+typedef struct {
+	SInt32 status;
+	CFIndex generation;
+	CFArrayRef items;
+	CFArrayRef flavors;
+} CFPasteboardItemsAndFlavorsResult;
+/* Returns two retained parallel arrays in first flavor insertion order. Each item value is a raw signed item
+ * key encoded as a pointer, including zero; flavors are CFStrings. Reading metadata never resolves a promise.
+ * The requested generation may be -1 for the current one. On a stale read, status is -6, generation is the
+ * current generation, and both arrays are NULL. */
+CF_EXPORT CFPasteboardItemsAndFlavorsResult CFPasteboardCopyItemsAndFlavors(CFPasteboardRef pasteboard, CFIndex generation);
+#endif
+
 #if __BLOCKS__
 /* Visits the flavors in generation order. The callback receives CoreFoundation's item key, and data is
  * NULL for an unresolved promise. Returns zero on success or -6 when the generation is unavailable. */
