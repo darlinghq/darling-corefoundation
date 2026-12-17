@@ -269,6 +269,32 @@ void _CFPBServiceHandle(CFPBStore *store, CFPBClient client, xpc_object_t reques
 			}
 			break;
 		}
+		case CFPB_OP_NEXT_FLAVOR: {
+			uint64_t generation;
+			int64_t itemPosition, flavorPosition;
+			if (!getUInt(request, CFPB_KEY_COUNT, &generation) ||
+					!getInt(request, CFPB_KEY_INDEX, &itemPosition) ||
+					!getInt(request, CFPB_KEY_FLAVOR_INDEX, &flavorPosition) ||
+					itemPosition < 0 || itemPosition > CFPB_MAX_ITEMS ||
+					flavorPosition < 0 || flavorPosition > CFPB_MAX_FLAVORS) break;
+			CFIndex itemIndex = (CFIndex)itemPosition;
+			CFIndex flavorIndex = (CFIndex)flavorPosition;
+			uint32_t flags = 0;
+			status = _CFPBStoreNextFlavor(store, name, generation, &itemIndex, &flavorIndex, &flavor, &data, &flags);
+			reply = statusReply(status);
+			if (flavor != NULL) {
+				char buffer[CFPB_MAX_FLAVOR_BYTES + 1];
+				if (CFStringGetCString(flavor, buffer, sizeof(buffer), kCFStringEncodingUTF8)) {
+					xpc_dictionary_set_string(reply, CFPB_KEY_FLAVOR, buffer);
+					xpc_dictionary_set_int64(reply, CFPB_KEY_INDEX, itemIndex);
+					xpc_dictionary_set_int64(reply, CFPB_KEY_FLAVOR_INDEX, flavorIndex);
+					xpc_dictionary_set_uint64(reply, CFPB_KEY_FLAGS, flags);
+					if (data != NULL)
+						xpc_dictionary_set_data(reply, CFPB_KEY_DATA, CFDataGetBytePtr(data), (size_t)CFDataGetLength(data));
+				}
+			}
+			break;
+		}
 		case CFPB_OP_DATA:
 			flavor = copyStringArg(request, CFPB_KEY_FLAVOR, CFPB_MAX_FLAVOR_BYTES);
 			if (flavor == NULL || !getUInt(request, CFPB_KEY_ITEM, &item)) break;

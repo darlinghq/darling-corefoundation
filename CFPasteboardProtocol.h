@@ -53,6 +53,7 @@ enum {
 	CFPB_OP_SET_LOCATION,
 	CFPB_OP_GET_LOCATION,
 	CFPB_OP_SUBSCRIBE,
+	CFPB_OP_NEXT_FLAVOR,
 	CFPB_OP_LAST
 };
 
@@ -60,6 +61,7 @@ enum {
 #define CFPB_KEY_OP "op"           // int64
 #define CFPB_KEY_NAME "name"       // string
 #define CFPB_KEY_INDEX "index"     // int64
+#define CFPB_KEY_FLAVOR_INDEX "flavorindex" // int64
 #define CFPB_KEY_ITEM "item"       // uint64
 #define CFPB_KEY_FLAVOR "flavor"   // string
 #define CFPB_KEY_DATA "data"       // data; absent for a promise or empty data
@@ -70,7 +72,7 @@ enum {
 #define CFPB_KEY_HOST "host"       // bool: the change comes from the host clipboard (BEGIN, ADD_ITEM, SET)
 // reply keys
 #define CFPB_KEY_STATUS "status"   // int64
-#define CFPB_KEY_COUNT "count"     // uint64: change count
+#define CFPB_KEY_COUNT "count"     // uint64: change count; NEXT_FLAVOR request: generation to read
 #define CFPB_KEY_ITEMS "items"     // int64: item count
 #define CFPB_KEY_OWNED "owned"     // bool: the requester owns the generation
 #define CFPB_KEY_FLAVORS "flavors" // array of strings

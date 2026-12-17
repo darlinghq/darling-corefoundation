@@ -300,6 +300,34 @@ CFPasteboardStatus _CFPBStoreCopyFlavors(CFPBStore *store, CFStringRef name, CFP
 	return status;
 }
 
+CFPasteboardStatus _CFPBStoreNextFlavor(CFPBStore *store, CFStringRef name, uint64_t generation,
+		CFIndex *itemIndex, CFIndex *flavorIndex, CFStringRef *type, CFDataRef *data, uint32_t *flags) {
+	*type = NULL;
+	*data = NULL;
+	if (!nameIsValid(name) || *itemIndex < 0 || *flavorIndex < 0) return kCFPasteboardInvalid;
+
+	STORE_LOCK(store);
+	CFPBBoard *board = boardFind(store, name);
+	CFPasteboardStatus status = kCFPasteboardInvalid;
+	if (board != NULL && board->changeCount == generation) {
+		status = kCFPasteboardSuccess;
+		while (*itemIndex < board->count) {
+			CFPBItem *item = &board->items[*itemIndex];
+			if (*flavorIndex < item->count) {
+				CFPBFlavor *entry = &item->flavors[*flavorIndex];
+				*type = CFRetain(entry->type);
+				if (entry->data != NULL) *data = CFRetain(entry->data);
+				*flags = entry->flags | (entry->promised && entry->visible ? kCFPasteboardFlavorPromised : 0);
+				break;
+			}
+			++*itemIndex;
+			*flavorIndex = 0;
+		}
+	}
+	STORE_UNLOCK(store);
+	return status;
+}
+
 CFPasteboardStatus _CFPBStoreGetFlavor(CFPBStore *store, CFStringRef name, CFPasteboardItemID item, CFStringRef flavor, uint32_t *flags, Boolean *promised, CFDataRef *data) {
 	if (!nameIsValid(name) || !flavorIsValid(flavor)) return kCFPasteboardInvalid;
 	STORE_LOCK(store);
