@@ -74,6 +74,10 @@ CF_PRIVATE CFPasteboardStatus _CFPBStoreGetInfo(CFPBStore *store, CFStringRef na
 CF_PRIVATE CFPasteboardStatus _CFPBStoreItemAt(CFPBStore *store, CFStringRef name, CFIndex index, CFPasteboardItemID *item);
 CF_PRIVATE CFPasteboardStatus _CFPBStoreAddItem(CFPBStore *store, CFStringRef name, CFPBClient client, CFPasteboardItemID *item);
 CF_PRIVATE CFPasteboardStatus _CFPBStoreCopyFlavors(CFPBStore *store, CFStringRef name, CFPasteboardItemID item, CFArrayRef *flavors);
+// Takes a metadata snapshot of the requested generation (-1 means current). On success, keys (signed CFNumbers)
+// and flavors (CFStrings) are retained parallel arrays in first flavor insertion order.
+CF_PRIVATE CFPasteboardStatus _CFPBStoreCopyItemsAndFlavors(CFPBStore *store, CFStringRef name, int64_t requestedGeneration,
+	uint64_t *observedGeneration, CFArrayRef *keys, CFArrayRef *flavors);
 // Reads one flavor at or after the cursor under the same lock as the generation check. Type and data, if
 // present, are retained. The cursor is updated to the indices read. The item key is independent of the
 // cursor and the caller's legacy item ID. A NULL type on success denotes the end.

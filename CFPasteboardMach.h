@@ -36,7 +36,7 @@ along with Darling.  If not, see <http://www.gnu.org/licenses/>.
 // in a big-endian and a little-endian process.
 //
 // Values: strings are CFStrings, data is CFData, booleans are CFBooleans, the integers (int64 and uint64 over XPC) are
-// CFNumbers and the flavor list is a CFArray of CFStrings.
+// CFNumbers. Lists of flavors and native item keys are CFArrays of CFStrings and CFNumbers, respectively.
 
 #ifndef __CFPASTEBOARDMACH_H__
 #define __CFPASTEBOARDMACH_H__

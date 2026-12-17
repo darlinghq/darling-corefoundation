@@ -21,6 +21,7 @@ along with Darling.  If not, see <http://www.gnu.org/licenses/>.
 
 #include "CFPasteboardStore.h"
 #include <CoreFoundation/CFDictionary.h>
+#include <CoreFoundation/CFNumber.h>
 #include <CoreFoundation/CFString.h>
 #include <pthread.h>
 #include <stdlib.h>
@@ -31,6 +32,7 @@ typedef struct {
 	CFDataRef data;      // NULL while promised
 	uint32_t flags;
 	uint64_t promiseToken;
+	uint64_t order;
 	Boolean promised;
 	Boolean visible;     // a promise that reads as flagged Promised
 } CFPBFlavor;
@@ -53,6 +55,7 @@ typedef struct {
 	CFIndex count;
 	CFIndex capacity;
 	CFPasteboardItemID nextItemID;
+	uint64_t nextFlavorOrder;
 	uint64_t dataBytes;
 	CFURLRef pasteLocation;
 } CFPBBoard;
@@ -101,6 +104,7 @@ static void boardClear(CFPBStore *store, CFPBBoard *board) {
 	store->totalBytes -= board->dataBytes;
 	store->totalItems -= (uint64_t)board->count;
 	board->count = 0;
+	board->nextFlavorOrder = 0;
 	board->dataBytes = 0;
 	if (board->pasteLocation != NULL) {
 		CFRelease(board->pasteLocation);
@@ -316,6 +320,73 @@ CFPasteboardStatus _CFPBStoreCopyFlavors(CFPBStore *store, CFStringRef name, CFP
 	return status;
 }
 
+typedef struct {
+	const CFPBFlavor *flavor;
+	CFIndex itemKey;
+} CFPBOrderedFlavor;
+
+static int compareFlavorOrder(const void *left, const void *right) {
+	uint64_t a = ((const CFPBOrderedFlavor *)left)->flavor->order;
+	uint64_t b = ((const CFPBOrderedFlavor *)right)->flavor->order;
+	return (a > b) - (a < b);
+}
+
+CFPasteboardStatus _CFPBStoreCopyItemsAndFlavors(CFPBStore *store, CFStringRef name, int64_t requestedGeneration,
+		uint64_t *observedGeneration, CFArrayRef *keys, CFArrayRef *flavors) {
+	if (!nameIsValid(name)) return kCFPasteboardInvalid;
+	STORE_LOCK(store);
+	CFPBBoard *board = boardFind(store, name);
+	if (board == NULL) {
+		STORE_UNLOCK(store);
+		return kCFPasteboardInvalid;
+	}
+	*observedGeneration = board->changeCount;
+	if (requestedGeneration != -1 && (requestedGeneration < 0 || (uint64_t)requestedGeneration != board->changeCount)) {
+		STORE_UNLOCK(store);
+		return kCFPasteboardStaleGeneration;
+	}
+
+	CFIndex count = 0;
+	for (CFIndex i = 0; i < board->count; ++i) count += board->items[i].count;
+	CFPBOrderedFlavor *ordered = count > 0 ? malloc(count * sizeof(*ordered)) : NULL;
+	if (count > 0 && ordered == NULL) {
+		STORE_UNLOCK(store);
+		return kCFPasteboardTooLarge;
+	}
+	CFIndex index = 0;
+	for (CFIndex i = 0; i < board->count; ++i) {
+		const CFPBItem *item = &board->items[i];
+		for (CFIndex j = 0; j < item->count; ++j) {
+			ordered[index++] = (CFPBOrderedFlavor){ &item->flavors[j], item->nativeKey };
+		}
+	}
+	if (count > 1) qsort(ordered, count, sizeof(*ordered), compareFlavorOrder);
+	CFMutableArrayRef itemKeys = CFArrayCreateMutable(kCFAllocatorSystemDefault, count, &kCFTypeArrayCallBacks);
+	CFMutableArrayRef types = CFArrayCreateMutable(kCFAllocatorSystemDefault, count, &kCFTypeArrayCallBacks);
+	bool complete = itemKeys != NULL && types != NULL;
+	for (CFIndex i = 0; complete && i < count; ++i) {
+		int64_t key = ordered[i].itemKey;
+		CFNumberRef value = CFNumberCreate(kCFAllocatorSystemDefault, kCFNumberSInt64Type, &key);
+		if (value == NULL) {
+			complete = false;
+			break;
+		}
+		CFArrayAppendValue(itemKeys, value);
+		CFArrayAppendValue(types, ordered[i].flavor->type);
+		CFRelease(value);
+	}
+	free(ordered);
+	STORE_UNLOCK(store);
+	if (!complete) {
+		if (itemKeys != NULL) CFRelease(itemKeys);
+		if (types != NULL) CFRelease(types);
+		return kCFPasteboardTooLarge;
+	}
+	*keys = itemKeys;
+	*flavors = types;
+	return kCFPasteboardSuccess;
+}
+
 CFPasteboardStatus _CFPBStoreNextFlavor(CFPBStore *store, CFStringRef name, uint64_t generation,
 		CFIndex *itemIndex, CFIndex *flavorIndex, CFIndex *itemKey, CFStringRef *type, CFDataRef *data, uint32_t *flags) {
 	*type = NULL;
@@ -459,6 +530,7 @@ CFPasteboardStatus _CFPBStoreWriteFlavor(CFPBStore *store, CFStringRef name, CFP
 				store->totalFlavors++;
 				memset(entry, 0, sizeof(*entry));
 				entry->type = CFStringCreateCopy(kCFAllocatorSystemDefault, flavor);
+				entry->order = board->nextFlavorOrder++;
 			} else if (entry->data != NULL) {
 				CFRelease(entry->data);
 				entry->data = NULL;
