@@ -525,15 +525,28 @@ static void dropBlockPromise(CFStringRef name, uint64_t count, uint64_t token) {
 	if (token == 0) return;
 	const void *key = (const void *)(uintptr_t)token;
 	BlockPromise *promise = NULL;
+	BlockPromiseGeneration *empty = NULL;
 	pthread_mutex_lock(&gLock);
-	for (BlockPromiseGeneration *entry = blockPromiseBoard(name); entry != NULL; entry = entry->next) {
-		if (entry->count != count) continue;
+	BlockPromiseGeneration *head = blockPromiseBoard(name);
+	BlockPromiseGeneration **link = &head;
+	while (*link != NULL && (*link)->count != count) link = &(*link)->next;
+	if (*link != NULL) {
+		BlockPromiseGeneration *entry = *link;
 		promise = (BlockPromise *)CFDictionaryGetValue(entry->promises, key);
 		if (promise != NULL) CFDictionaryRemoveValue(entry->promises, key);
-		break;
+		if (CFDictionaryGetCount(entry->promises) == 0) {
+			*link = entry->next;
+			empty = entry;
+			if (head == NULL) CFDictionaryRemoveValue(gBlockPromiseBoards, name);
+			else CFDictionarySetValue(gBlockPromiseBoards, name, head);
+		}
 	}
 	pthread_mutex_unlock(&gLock);
 	if (promise != NULL) releaseBlockPromise(NULL, promise, NULL);
+	if (empty != NULL) {
+		CFRelease(empty->promises);
+		free(empty);
+	}
 }
 
 static void discardBlockPromises(CFStringRef name, uint64_t nextGeneration) {
@@ -639,8 +652,6 @@ static Boolean providerEntryCopy(CFStringRef name, ProviderEntry *copy) {
 static void generationEnded(CFStringRef name, uint64_t nextGeneration) {
 #if __LP64__ && __BLOCKS__
 	discardBlockPromises(name, nextGeneration);
-#else
-	(void)nextGeneration;
 #endif
 	ProviderEntry *entry = providerEntryTake(name, nextGeneration);
 	if (entry != NULL) providerEntryDrop(entry, true);
@@ -1218,7 +1229,7 @@ static CFPasteboardStatus bridgeProvide(CFPasteboardRef pasteboard, CFPasteboard
 	// the item's position is its identifier minus the first one handed out by ReplaceContents
 	CFDataRef data = bridge.copyData(pasteboard->name, (CFIndex)(item - 1), flavor, bridge.info);
 	if (data == NULL) return kCFPasteboardNoProvider;
-	CFPasteboardStatus status = setData(pasteboard, item, flavor, data, kCFPasteboardFlavorNoFlags, false, true);
+	CFPasteboardStatus status = setData(pasteboard, item, flavor, data, kCFPasteboardFlavorNoFlags, false, true, NULL);
 	CFRelease(data);
 	return status;
 }
