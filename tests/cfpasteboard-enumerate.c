@@ -75,6 +75,6 @@ int main(void)
 
     CFRelease(data);
     CFRelease(owned);
-    puts("PASS pasteboard generation, item positions, data and unresolved promises");
+    puts("PASS pasteboard generation, item keys, data and unresolved promises");
     return 0;
 }

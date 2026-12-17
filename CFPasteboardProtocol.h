@@ -54,6 +54,8 @@ enum {
 	CFPB_OP_GET_LOCATION,
 	CFPB_OP_SUBSCRIBE,
 	CFPB_OP_NEXT_FLAVOR,
+	CFPB_OP_SET_NATIVE,
+	CFPB_OP_COPY_NATIVE,
 	CFPB_OP_LAST
 };
 
@@ -63,6 +65,8 @@ enum {
 #define CFPB_KEY_INDEX "index"     // int64
 #define CFPB_KEY_FLAVOR_INDEX "flavorindex" // int64
 #define CFPB_KEY_ITEM "item"       // uint64
+#define CFPB_KEY_NATIVE_KEY "nativekey"  // bool: NEXT_FLAVOR explicitly returned a native key
+#define CFPB_KEY_PROMISE_TOKEN "promisetoken" // uint64: per-flavor callback, or the token replaced by SET
 #define CFPB_KEY_FLAVOR "flavor"   // string
 #define CFPB_KEY_DATA "data"       // data; absent for a promise or empty data
 #define CFPB_KEY_FLAGS "flags"     // uint64 (FLAVOR_INFO reply: as reported, with the Promised bit only for visible promises)
@@ -82,7 +86,7 @@ enum {
 #define CFPB_KEY_NAME_RESULT "name"
 
 // messages the service sends to a client
-#define CFPB_OP_PUSH_RESOLVE 100   // name, count not needed: item, flavor; the client answers with status
+#define CFPB_OP_PUSH_RESOLVE 100   // name, item, flavor, optional promise token; the client answers with status
 #define CFPB_OP_PUSH_OWNER_LOST 101
 #define CFPB_OP_PUSH_CHANGED 102   // name, count, host: a board the client subscribed to changed
 
@@ -90,11 +94,11 @@ typedef struct {
 	// Asks the owner of a generation to supply a promised flavor. Calls done(status) once, from any thread. NULL when
 	// every client is the process itself.
 #if __BLOCKS__
-	void (^askOwner)(CFPBClient owner, CFStringRef name, CFPasteboardItemID item, CFStringRef flavor, void (^done)(CFPasteboardStatus status));
+	void (^askOwner)(CFPBClient owner, CFStringRef name, CFPasteboardItemID item, CFStringRef flavor, uint64_t token, void (^done)(CFPasteboardStatus status));
 #endif /* __BLOCKS__ */
 	// Tells a client its generation of a board ended. May be NULL.
 #if __BLOCKS__
-	void (^ownerLost)(CFPBClient previousOwner, CFStringRef name);
+	void (^ownerLost)(CFPBClient previousOwner, CFStringRef name, uint64_t nextGeneration);
 #endif /* __BLOCKS__ */
 	// A client wants to hear about changes of a board (a host bridge).
 #if __BLOCKS__

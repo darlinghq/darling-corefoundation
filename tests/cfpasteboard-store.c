@@ -33,7 +33,7 @@ static int provided, allProvided, ownerChanged, released;
 static CFPasteboardStatus provide(CFPasteboardRef pb, CFPasteboardItemID item, CFStringRef flavor, void *info) {
 	provided++;
 	CFDataRef data = bytes(info);
-	CFPasteboardStatus status = CFPasteboardSetData(pb, item, flavor, data, kCFPasteboardFlavorNoFlags);
+	CFPasteboardStatus status = DarlingPasteboardSetData(pb, item, flavor, data, kCFPasteboardFlavorNoFlags);
 	CFRelease(data);
 	return status;
 }
@@ -53,19 +53,19 @@ static void testBasics(void) {
 	// a board has no contents and no owner until a generation begins
 	CFIndex count = -1;
 	CHECK(CFPasteboardGetItemCount(a, &count) == kCFPasteboardSuccess && count == 0);
-	CHECK(CFPasteboardSetData(a, 1, kText, NULL, 0) == kCFPasteboardNotOwner);
+	CHECK(DarlingPasteboardSetData(a, 1, kText, NULL, 0) == kCFPasteboardNotOwner);
 
 	CFIndex c0 = CFPasteboardGetChangeCount(a);
 	CHECK(c0 > 0);
-	CFIndex c1 = CFPasteboardBeginGeneration(a);
+	CFIndex c1 = DarlingPasteboardBeginGeneration(a);
 	CHECK(c1 == c0 + 1 && CFPasteboardGetChangeCount(a) == c1);
 	CHECK(CFPasteboardGetChangeCount(b) == CFPasteboardGetChangeCount(b));   // boards are independent
 
 	CFPasteboardItemID item = 0;
 	CHECK(CFPasteboardAddItem(a, &item) == kCFPasteboardSuccess);
 	CFDataRef hello = bytes("hello"), page = bytes("<b>x</b>");
-	CHECK(CFPasteboardSetData(a, item, kText, hello, kCFPasteboardFlavorNoFlags) == kCFPasteboardSuccess);
-	CHECK(CFPasteboardSetData(a, item, kHTML, page, kCFPasteboardFlavorSenderOnly | kCFPasteboardFlavorNotSaved) == kCFPasteboardSuccess);
+	CHECK(DarlingPasteboardSetData(a, item, kText, hello, kCFPasteboardFlavorNoFlags) == kCFPasteboardSuccess);
+	CHECK(DarlingPasteboardSetData(a, item, kHTML, page, kCFPasteboardFlavorSenderOnly | kCFPasteboardFlavorNotSaved) == kCFPasteboardSuccess);
 	CHECK(CFPasteboardGetChangeCount(a) == c1);   // adding flavors does not change the count
 
 	CHECK(CFPasteboardGetItemCount(a, &count) == kCFPasteboardSuccess && count == 1);
@@ -81,10 +81,10 @@ static void testBasics(void) {
 	CHECK(CFPasteboardCopyFlavorsForItem(a, item + 77, &flavors) == kCFPasteboardBadItem);
 
 	CFDataRef data = NULL;
-	CHECK(CFPasteboardCopyData(a, item, kText, &data) == kCFPasteboardSuccess && dataEquals(data, "hello"));
+	CHECK(DarlingPasteboardCopyData(a, item, kText, &data) == kCFPasteboardSuccess && dataEquals(data, "hello"));
 	CFRelease(data);
-	CHECK(CFPasteboardCopyData(a, item, kPNG, &data) == kCFPasteboardBadFlavor);
-	CHECK(CFPasteboardCopyData(a, item + 77, kText, &data) == kCFPasteboardBadItem);
+	CHECK(DarlingPasteboardCopyData(a, item, kPNG, &data) == kCFPasteboardBadFlavor);
+	CHECK(DarlingPasteboardCopyData(a, item + 77, kText, &data) == kCFPasteboardBadItem);
 
 	CFPasteboardFlavorFlags flags = 0;
 	CHECK(CFPasteboardGetDataFlags(a, item, kHTML, &flags) == kCFPasteboardSuccess && flags == (kCFPasteboardFlavorSenderOnly | kCFPasteboardFlavorNotSaved));
@@ -93,19 +93,19 @@ static void testBasics(void) {
 
 	// setting a flavor again replaces it, in place
 	CFDataRef replacement = bytes("bye");
-	CHECK(CFPasteboardSetData(a, item, kText, replacement, kCFPasteboardFlavorNoFlags) == kCFPasteboardSuccess);
-	CHECK(CFPasteboardCopyData(a, item, kText, &data) == kCFPasteboardSuccess && dataEquals(data, "bye"));
+	CHECK(DarlingPasteboardSetData(a, item, kText, replacement, kCFPasteboardFlavorNoFlags) == kCFPasteboardSuccess);
+	CHECK(DarlingPasteboardCopyData(a, item, kText, &data) == kCFPasteboardSuccess && dataEquals(data, "bye"));
 	CFRelease(data);
 	CHECK(CFPasteboardCopyFlavorsForItem(a, item, &flavors) == kCFPasteboardSuccess && CFArrayGetCount(flavors) == 2 && CFEqual(CFArrayGetValueAtIndex(flavors, 0), kText));
 	CFRelease(flavors);
 
 	// empty data is data
-	CHECK(CFPasteboardSetData(a, item, kPNG, NULL, 0) == kCFPasteboardSuccess);
-	CHECK(CFPasteboardCopyData(a, item, kPNG, &data) == kCFPasteboardSuccess && CFDataGetLength(data) == 0);
+	CHECK(DarlingPasteboardSetData(a, item, kPNG, NULL, 0) == kCFPasteboardSuccess);
+	CHECK(DarlingPasteboardCopyData(a, item, kPNG, &data) == kCFPasteboardSuccess && CFDataGetLength(data) == 0);
 	CFRelease(data);
 
 	// a caller-chosen identifier creates the item
-	CHECK(CFPasteboardSetData(a, 5, kText, hello, 0) == kCFPasteboardSuccess);
+	CHECK(DarlingPasteboardSetData(a, 5, kText, hello, 0) == kCFPasteboardSuccess);
 	CHECK(CFPasteboardGetItemCount(a, &count) == kCFPasteboardSuccess && count == 2);
 	CFPasteboardItemID second = 0;
 	CHECK(CFPasteboardAddItem(a, &second) == kCFPasteboardSuccess && second != item && second != 5);
@@ -113,7 +113,7 @@ static void testBasics(void) {
 	// another reference to the same board sees the same contents
 	CFPasteboardRef same = CFPasteboardCreate(NULL, an);
 	CHECK(same != NULL && CFPasteboardGetChangeCount(same) == c1);
-	CHECK(CFPasteboardCopyData(same, item, kText, &data) == kCFPasteboardSuccess && dataEquals(data, "bye"));
+	CHECK(DarlingPasteboardCopyData(same, item, kText, &data) == kCFPasteboardSuccess && dataEquals(data, "bye"));
 	CFRelease(data);
 	CFRelease(same);
 
@@ -121,9 +121,9 @@ static void testBasics(void) {
 	CHECK(CFPasteboardGetItemCount(b, &count) == kCFPasteboardSuccess && count == 0);
 
 	// a new generation drops everything
-	CHECK(CFPasteboardBeginGeneration(a) == c1 + 1);
+	CHECK(DarlingPasteboardBeginGeneration(a) == c1 + 1);
 	CHECK(CFPasteboardGetItemCount(a, &count) == kCFPasteboardSuccess && count == 0);
-	CHECK(CFPasteboardCopyData(a, item, kText, &data) == kCFPasteboardBadItem);
+	CHECK(DarlingPasteboardCopyData(a, item, kText, &data) == kCFPasteboardBadItem);
 
 	CFRelease(hello); CFRelease(page); CFRelease(replacement);
 	CFPasteboardReleaseGlobally(a);
@@ -142,14 +142,14 @@ static void testInvalid(void) {
 	CFRelease(tooLong);
 
 	CFPasteboardRef pb = CFPasteboardCreateUnique(NULL);
-	CFPasteboardBeginGeneration(pb);
+	DarlingPasteboardBeginGeneration(pb);
 	CFStringRef longFlavor = CFStringCreateWithCString(NULL, longName, kCFStringEncodingASCII);
-	CHECK(CFPasteboardSetData(pb, 1, longFlavor, NULL, 0) == kCFPasteboardInvalid);
-	CHECK(CFPasteboardSetData(pb, 1, CFSTR(""), NULL, 0) == kCFPasteboardInvalid);
+	CHECK(DarlingPasteboardSetData(pb, 1, longFlavor, NULL, 0) == kCFPasteboardInvalid);
+	CHECK(DarlingPasteboardSetData(pb, 1, CFSTR(""), NULL, 0) == kCFPasteboardInvalid);
 	CFRelease(longFlavor);
 	// the Promised bit is the store's to set
 	CFDataRef data = bytes("x");
-	CHECK(CFPasteboardSetData(pb, 1, kText, data, kCFPasteboardFlavorPromised) == kCFPasteboardSuccess);
+	CHECK(DarlingPasteboardSetData(pb, 1, kText, data, kCFPasteboardFlavorPromised) == kCFPasteboardSuccess);
 	CHECK(!CFPasteboardIsDataPromised(pb, 1, kText));
 	CFRelease(data);
 	CFPasteboardReleaseGlobally(pb);
@@ -159,11 +159,11 @@ static void testInvalid(void) {
 static void testPromises(void) {
 	CFPasteboardRef pb = CFPasteboardCreateUnique(NULL);
 	provided = allProvided = ownerChanged = released = 0;
-	CFPasteboardBeginGeneration(pb);
+	DarlingPasteboardBeginGeneration(pb);
 	CFPasteboardItemID item = 0;
 	CHECK(CFPasteboardAddItem(pb, &item) == kCFPasteboardSuccess);
 	CFDataRef plain = bytes("plain");
-	CHECK(CFPasteboardSetData(pb, item, kHTML, plain, 0) == kCFPasteboardSuccess);
+	CHECK(DarlingPasteboardSetData(pb, item, kHTML, plain, 0) == kCFPasteboardSuccess);
 	// a promise made visible reads as flagged Promised (the Pasteboard Manager's), one made without it reads as made
 	// (NSPasteboard's); both are promised as far as CFPasteboardIsDataPromised goes
 	CHECK(CFPasteboardPromiseData(pb, item, kText, kCFPasteboardFlavorPromiseVisible, &provider, "lazy text") == kCFPasteboardSuccess);
@@ -178,12 +178,12 @@ static void testPromises(void) {
 	CHECK(CFPasteboardIsDataPromised(pb, item, kPNG));
 
 	CFDataRef data = NULL;
-	CHECK(CFPasteboardCopyData(pb, item, kText, &data) == kCFPasteboardSuccess && dataEquals(data, "lazy text"));
+	CHECK(DarlingPasteboardCopyData(pb, item, kText, &data) == kCFPasteboardSuccess && dataEquals(data, "lazy text"));
 	CFRelease(data);
 	CHECK(provided == 1 && allProvided == 0);   // the png promise is still open
 	CHECK(!CFPasteboardIsDataPromised(pb, item, kText));
 	CHECK(CFPasteboardGetDataFlags(pb, item, kText, &flags) == kCFPasteboardSuccess && flags == 0);
-	CHECK(CFPasteboardCopyData(pb, item, kText, &data) == kCFPasteboardSuccess);   // not asked again
+	CHECK(DarlingPasteboardCopyData(pb, item, kText, &data) == kCFPasteboardSuccess);   // not asked again
 	CFRelease(data);
 	CHECK(provided == 1);
 
@@ -192,7 +192,7 @@ static void testPromises(void) {
 	CHECK(ownerChanged == 0 && released == 0);
 
 	// a new generation ends the provider's registration
-	CFPasteboardBeginGeneration(pb);
+	DarlingPasteboardBeginGeneration(pb);
 	CHECK(ownerChanged == 1 && released == 1);
 
 	// a promise needs a provider that can supply data
@@ -202,11 +202,11 @@ static void testPromises(void) {
 
 	// promises of an abandoned generation are gone
 	provided = 0;
-	CFPasteboardBeginGeneration(pb);
+	DarlingPasteboardBeginGeneration(pb);
 	CFPasteboardAddItem(pb, &item);
 	CHECK(CFPasteboardPromiseData(pb, item, kText, 0, &provider, "again") == kCFPasteboardSuccess);
-	CFPasteboardBeginGeneration(pb);
-	CHECK(CFPasteboardCopyData(pb, item, kText, &data) == kCFPasteboardBadItem);
+	DarlingPasteboardBeginGeneration(pb);
+	CHECK(DarlingPasteboardCopyData(pb, item, kText, &data) == kCFPasteboardBadItem);
 	CHECK(provided == 0);
 	CFRelease(plain);
 	CFPasteboardReleaseGlobally(pb);
@@ -222,7 +222,7 @@ static void testStoreLimits(void) {
 	for (int i = 0; i < boards; ++i) {
 		pb[i] = CFPasteboardCreateUnique(NULL);
 		CHECK(pb[i] != NULL);
-		CFPasteboardBeginGeneration(pb[i]);
+		DarlingPasteboardBeginGeneration(pb[i]);
 		CFIndex own = 0;
 		CFPasteboardItemID item;
 		while (CFPasteboardAddItem(pb[i], &item) == kCFPasteboardSuccess) own++;
@@ -238,7 +238,7 @@ static void testStoreLimits(void) {
 		CFRelease(pb[i]);
 	}
 	CFPasteboardRef again = CFPasteboardCreateUnique(NULL);
-	CFPasteboardBeginGeneration(again);
+	DarlingPasteboardBeginGeneration(again);
 	CHECK(CFPasteboardAddItem(again, &item) == kCFPasteboardSuccess);
 	CFPasteboardReleaseGlobally(again);
 	CFRelease(again);
@@ -271,14 +271,14 @@ static void testStandardBoardsReserved(void) {
 
 static void testPasteLocation(void) {
 	CFPasteboardRef pb = CFPasteboardCreateUnique(NULL);
-	CFPasteboardBeginGeneration(pb);
+	DarlingPasteboardBeginGeneration(pb);
 	CFURLRef url = NULL;
 	CHECK(CFPasteboardCopyPasteLocation(pb, &url) == kCFPasteboardSuccess && url == NULL);
 	CFURLRef place = CFURLCreateWithString(NULL, CFSTR("file:///tmp/dropped/"), NULL);
 	CHECK(CFPasteboardSetPasteLocation(pb, place) == kCFPasteboardSuccess);
 	CHECK(CFPasteboardCopyPasteLocation(pb, &url) == kCFPasteboardSuccess && url != NULL && CFEqual(url, place));
 	CFRelease(url);
-	CFPasteboardBeginGeneration(pb);   // a new generation forgets it
+	DarlingPasteboardBeginGeneration(pb);   // a new generation forgets it
 	CHECK(CFPasteboardCopyPasteLocation(pb, &url) == kCFPasteboardSuccess && url == NULL);
 	CFRelease(place);
 	CFPasteboardReleaseGlobally(pb);
@@ -331,11 +331,11 @@ static void testPeers(xpc_endpoint_t endpoint) {
 	CFPasteboardRef pb = CFPasteboardCreateUnique(NULL);
 	CFStringRef name = CFPasteboardCopyName(pb);
 	provided = allProvided = ownerChanged = released = 0;
-	CFIndex c1 = CFPasteboardBeginGeneration(pb);
+	CFIndex c1 = DarlingPasteboardBeginGeneration(pb);
 	CFPasteboardItemID item = 0;
 	CFPasteboardAddItem(pb, &item);
 	CFDataRef hello = bytes("hello");
-	CFPasteboardSetData(pb, item, kText, hello, 0);
+	DarlingPasteboardSetData(pb, item, kText, hello, 0);
 	CFRelease(hello);
 	CHECK(CFPasteboardPromiseData(pb, item, kPNG, 0, &provider, "peer-asked") == kCFPasteboardSuccess);
 
@@ -381,7 +381,7 @@ static void testPeers(xpc_endpoint_t endpoint) {
 	CHECK(ownerChanged == 1 && released == 1);
 	CHECK(CFPasteboardGetChangeCount(pb) == c1 + 1);
 	CFDataRef data = bytes("mine");
-	CHECK(CFPasteboardSetData(pb, 1, kText, data, 0) == kCFPasteboardNotOwner);
+	CHECK(DarlingPasteboardSetData(pb, 1, kText, data, 0) == kCFPasteboardNotOwner);
 	CFRelease(data);
 	r = request(CFPB_OP_SET, name);
 	xpc_dictionary_set_uint64(r, CFPB_KEY_ITEM, 9);
@@ -389,7 +389,7 @@ static void testPeers(xpc_endpoint_t endpoint) {
 	xpc_dictionary_set_uint64(r, CFPB_KEY_FLAGS, 0);
 	xpc_dictionary_set_data(r, CFPB_KEY_DATA, "theirs", 6);
 	CHECK(simple(peer, r) == 0);
-	CHECK(CFPasteboardCopyData(pb, 9, kText, &data) == kCFPasteboardSuccess && dataEquals(data, "theirs"));
+	CHECK(DarlingPasteboardCopyData(pb, 9, kText, &data) == kCFPasteboardSuccess && dataEquals(data, "theirs"));
 	CFRelease(data);
 
 	// a promise by a client that goes away is dropped with it
@@ -404,8 +404,8 @@ static void testPeers(xpc_endpoint_t endpoint) {
 	CHECK(CFPasteboardIsDataPromised(pb, 3, kText));
 	xpc_connection_cancel(peer);
 	CFDataRef none = NULL;
-	for (int i = 0; i < 200 && CFPasteboardCopyData(pb, 3, kText, &none) != kCFPasteboardBadFlavor; i++) usleep(10000);
-	CHECK(CFPasteboardCopyData(pb, 3, kText, &none) == kCFPasteboardBadFlavor);
+	for (int i = 0; i < 200 && DarlingPasteboardCopyData(pb, 3, kText, &none) != kCFPasteboardBadFlavor; i++) usleep(10000);
+	CHECK(DarlingPasteboardCopyData(pb, 3, kText, &none) == kCFPasteboardBadFlavor);
 	xpc_release(peer);
 
 	CFPasteboardReleaseGlobally(pb);
@@ -518,7 +518,7 @@ static void testBridgeThroughService(xpc_endpoint_t endpoint, CFPasteboardRef ge
 	CFPasteboardItemID item = 0;
 	CHECK(CFPasteboardGetItemCount(general, &n) == kCFPasteboardSuccess && n == 1);
 	CHECK(CFPasteboardGetItemAtIndex(general, 0, &item) == kCFPasteboardSuccess && item == id);
-	CHECK(CFPasteboardCopyData(general, item, kText, &data) == kCFPasteboardSuccess && dataEquals(data, "windowless"));
+	CHECK(DarlingPasteboardCopyData(general, item, kText, &data) == kCFPasteboardSuccess && dataEquals(data, "windowless"));
 	CFRelease(data);
 
 	// the bridge imports from the host again; the peer reads the lazy flavor and the bridge's provider supplies it
@@ -555,15 +555,15 @@ static void testBridge(xpc_endpoint_t endpoint) {
 	CFRelease(name);
 
 	changed = 0;
-	CFPasteboardBeginGeneration(general);
+	DarlingPasteboardBeginGeneration(general);
 	CHECK(changed == 1);
 	CFPasteboardItemID item;
 	CFPasteboardAddItem(general, &item);
 	CFDataRef text = bytes("local");
-	CFPasteboardSetData(general, item, kText, text, 0);
+	DarlingPasteboardSetData(general, item, kText, text, 0);
 	CHECK(changed == 3);
 	CFRelease(text);
-	CFPasteboardBeginGeneration(find);   // not bridged
+	DarlingPasteboardBeginGeneration(find);   // not bridged
 	CHECK(changed == 3);
 
 	// the host's clipboard changed: two items, the second one's png is fetched on demand
@@ -584,10 +584,10 @@ static void testBridge(xpc_endpoint_t endpoint) {
 	CFPasteboardItemID one = 0, two = 0;
 	CHECK(CFPasteboardGetItemAtIndex(general, 0, &one) == kCFPasteboardSuccess && CFPasteboardGetItemAtIndex(general, 1, &two) == kCFPasteboardSuccess);
 	CFDataRef data = NULL;
-	CHECK(CFPasteboardCopyData(general, one, kText, &data) == kCFPasteboardSuccess && dataEquals(data, "from host"));
+	CHECK(DarlingPasteboardCopyData(general, one, kText, &data) == kCFPasteboardSuccess && dataEquals(data, "from host"));
 	CFRelease(data);
 	CHECK(CFPasteboardIsDataPromised(general, two, kPNG) && lazyAsked == 0);
-	CHECK(CFPasteboardCopyData(general, two, kPNG, &data) == kCFPasteboardSuccess && dataEquals(data, "png-from-host") && lazyAsked == 1);
+	CHECK(DarlingPasteboardCopyData(general, two, kPNG, &data) == kCFPasteboardSuccess && dataEquals(data, "png-from-host") && lazyAsked == 1);
 	CFRelease(data);
 	// the process may not write into what the host put there without starting a generation
 	CHECK(CFPasteboardHostBridgeReplaceContents(kCFPasteboardFind, items) == 0);

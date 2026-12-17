@@ -62,7 +62,8 @@ enum {
 	kCFPasteboardNoProvider = 5,     /* a promise was made without a provider, or the provider did not supply data */
 	kCFPasteboardTooLarge = 6,       /* a size limit of the store was exceeded */
 	kCFPasteboardInvalid = 7,        /* bad argument */
-	kCFPasteboardUnavailable = 8     /* the service did not answer */
+	kCFPasteboardUnavailable = 8,    /* the service did not answer */
+	kCFPasteboardStaleGeneration = 9 /* the store changed since the caller observed it */
 };
 
 /* Flavor flags. The values are those of the Pasteboard Manager's flavor flags, which the store keeps without
@@ -108,16 +109,21 @@ CF_EXPORT CFIndex CFPasteboardGetChangeCount(CFPasteboardRef pasteboard);
 CF_EXPORT CFIndex CFPasteboardGetGenerationCount(CFPasteboardRef pasteboard);
 
 #if __BLOCKS__
-/* Visits the flavors in generation order. The callback receives the one-based item position, and data is
+/* Visits the flavors in generation order. The callback receives CoreFoundation's item key, and data is
  * NULL for an unresolved promise. Returns zero on success or -6 when the generation is unavailable. */
-typedef void (^CFPasteboardEnumerationBlock)(CFIndex generation, CFIndex itemPosition, CFStringRef flavor,
+typedef void (^CFPasteboardEnumerationBlock)(CFIndex generation, CFIndex itemKey, CFStringRef flavor,
 	CFDataRef data, CFPasteboardFlavorFlags flags);
 CF_EXPORT SInt32 CFPasteboardEnumeratePasteboardUsingBlock(CFPasteboardRef pasteboard, CFIndex generation,
 	CFPasteboardEnumerationBlock block);
 #endif
 
-/* Drops the contents of the board and makes the caller its owner. Returns the new change count, or 0 on failure. */
+/* Drops the contents of the board and makes the caller its owner. The native LP64 call returns a status. */
+#if __LP64__
+CF_EXPORT SInt32 CFPasteboardBeginGeneration(CFPasteboardRef pasteboard);
+#else
 CF_EXPORT CFIndex CFPasteboardBeginGeneration(CFPasteboardRef pasteboard);
+#endif
+/* Returns the new change count, or 0 on failure. */
 CF_EXPORT CFIndex DarlingPasteboardBeginGeneration(CFPasteboardRef pasteboard);
 
 CF_EXPORT CFPasteboardStatus CFPasteboardGetItemCount(CFPasteboardRef pasteboard, CFIndex *count);
@@ -134,18 +140,41 @@ CF_EXPORT Boolean CFPasteboardIsDataPromised(CFPasteboardRef pasteboard, CFPaste
 /* Returns the data of a flavor. If the data is promised, the provider of the promise is asked for it first (in the
  * process that owns the generation); *data is NULL if the provider did not supply any (the status is then
  * kCFPasteboardNoProvider). On success *data is retained. */
+#if __LP64__
+typedef struct {
+	SInt32 status;
+	CFIndex generation;
+	CFDataRef data;
+} CFPasteboardDataResult;
+/* Returns the board's observed generation and a retained data reference on success. */
+CF_EXPORT CFPasteboardDataResult CFPasteboardCopyData(CFPasteboardRef pasteboard, CFIndex generation, CFIndex itemKey, CFStringRef flavor);
+#else
 CF_EXPORT CFPasteboardStatus CFPasteboardCopyData(CFPasteboardRef pasteboard, CFPasteboardItemID item, CFStringRef flavor, CFDataRef *data);
+#endif
 CF_EXPORT CFPasteboardStatus DarlingPasteboardCopyData(CFPasteboardRef pasteboard, CFPasteboardItemID item, CFStringRef flavor, CFDataRef *data);
 
 /* Adds the flavor to the item, creating the item if needed, or replaces the data and flags of an existing flavor.
  * Caller must own the generation. Does not change the change count. */
+#if __LP64__
+CF_EXPORT SInt32 CFPasteboardSetData(CFPasteboardRef pasteboard, CFIndex generation, CFIndex itemKey, CFStringRef flavor,
+	CFDataRef data, CFPasteboardFlavorFlags flags);
+#else
 CF_EXPORT CFPasteboardStatus CFPasteboardSetData(CFPasteboardRef pasteboard, CFPasteboardItemID item, CFStringRef flavor, CFDataRef data, CFPasteboardFlavorFlags flags);
+#endif
 CF_EXPORT CFPasteboardStatus DarlingPasteboardSetData(CFPasteboardRef pasteboard, CFPasteboardItemID item, CFStringRef flavor, CFDataRef data, CFPasteboardFlavorFlags flags);
+
+#if __LP64__ && __BLOCKS__
+/* Registers one flavor's provider for the specified generation. The callback completes the promise by setting the
+ * data for its item key and flavor, then returning true. The block is copied and generation-owned. */
+typedef Boolean (^CFPasteboardPromiseBlock)(CFPasteboardRef pasteboard, CFIndex generation, CFIndex itemKey, CFStringRef flavor);
+CF_EXPORT SInt32 CFPasteboardPromiseDataUsingBlock(CFPasteboardRef pasteboard, CFIndex generation, CFIndex itemKey,
+	CFStringRef flavor, CFPasteboardPromiseBlock block);
+#endif
 
 /* Callbacks of the party that promised data. Any may be NULL except provide. */
 typedef struct {
 	CFIndex version;   /* 0 */
-	/* Supplies the data of the flavor by calling CFPasteboardSetData; returns kCFPasteboardSuccess if it did. */
+	/* Supplies the data of the flavor by calling DarlingPasteboardSetData; returns kCFPasteboardSuccess if it did. */
 	CFPasteboardStatus (*provide)(CFPasteboardRef pasteboard, CFPasteboardItemID item, CFStringRef flavor, void *info);
 	/* Called once when no promise of the generation is unresolved any more. */
 	void (*allProvided)(CFPasteboardRef pasteboard, void *info);

@@ -202,7 +202,8 @@ static CFArrayRef msgCopyStringArray(CFPBMessage message, const char *key) {
 static int gRemoteState;                 // 0 unknown, 1 reachable, 2 not reachable
 static Boolean nameIsBridged(CFStringRef name);
 // What the service tells this process: a promise to keep (the status is the answer), a generation it lost, a change
-static CFPasteboardStatus pushReceived(int64_t op, CFStringRef name, CFStringRef flavor, uint64_t item, bool host);
+static CFPasteboardStatus pushReceived(int64_t op, CFStringRef name, CFStringRef flavor, uint64_t item,
+	uint64_t generation, uint64_t token, bool host);
 
 #define HELLO_TIMEOUT_SECONDS 5
 
@@ -248,7 +249,8 @@ static void *pushThread(void *unused) {
 		CFPasteboardStatus status = kCFPasteboardInvalid;
 		if (name != NULL) {
 			status = pushReceived(msgGetInt((CFPBMessage)message, CFPB_KEY_OP), name, flavor,
-				msgGetUInt((CFPBMessage)message, CFPB_KEY_ITEM), msgGetBool((CFPBMessage)message, CFPB_KEY_HOST));
+				msgGetUInt((CFPBMessage)message, CFPB_KEY_ITEM), msgGetUInt((CFPBMessage)message, CFPB_KEY_COUNT),
+				msgGetUInt((CFPBMessage)message, CFPB_KEY_PROMISE_TOKEN), msgGetBool((CFPBMessage)message, CFPB_KEY_HOST));
 		}
 		if (replyPort != MACH_PORT_NULL) {
 			CFPBMessage answer = msgCreate();
@@ -449,6 +451,166 @@ static CFPasteboardStatus perform(CFPasteboardRef pasteboard, CFPBMessage reques
 
 // ---- providers ----
 
+#if __LP64__ && __BLOCKS__
+typedef struct {
+	CFPasteboardRef pasteboard;
+	CFIndex itemKey;
+	CFPasteboardPromiseBlock block;
+	Boolean calling;
+} BlockPromise;
+
+typedef struct BlockPromiseGeneration {
+	uint64_t count;
+	CFMutableDictionaryRef promises;
+	struct BlockPromiseGeneration *next;
+} BlockPromiseGeneration;
+
+// A service-issued resolve request names a client token, so replacing a flavor cannot run the new block for an
+// old request. Entries are registered before the promise becomes visible on the service.
+static CFMutableDictionaryRef gBlockPromiseBoards; // name -> BlockPromiseGeneration list
+static uint64_t gNextPromiseToken;
+
+static BlockPromiseGeneration *blockPromiseBoard(CFStringRef name) {
+	return gBlockPromiseBoards == NULL ? NULL : (BlockPromiseGeneration *)CFDictionaryGetValue(gBlockPromiseBoards, name);
+}
+
+static void releaseBlockPromise(const void *key, const void *value, void *context) {
+	(void)key;
+	(void)context;
+	BlockPromise *promise = (BlockPromise *)value;
+	Block_release(promise->block);
+	CFRelease(promise->pasteboard);
+	free(promise);
+}
+
+static uint64_t registerBlockPromise(CFPasteboardRef pasteboard, uint64_t count, CFIndex key, CFPasteboardPromiseBlock block) {
+	BlockPromise *promise = malloc(sizeof(*promise));
+	if (promise == NULL) return 0;
+	*promise = (BlockPromise){ .pasteboard = (CFPasteboardRef)CFRetain(pasteboard), .itemKey = key, .block = Block_copy(block) };
+	if (promise->block == NULL) {
+		CFRelease(promise->pasteboard);
+		free(promise);
+		return 0;
+	}
+	pthread_mutex_lock(&gLock);
+	if (gBlockPromiseBoards == NULL)
+		gBlockPromiseBoards = CFDictionaryCreateMutable(kCFAllocatorSystemDefault, 0, &kCFTypeDictionaryKeyCallBacks, NULL);
+	BlockPromiseGeneration *head = blockPromiseBoard(pasteboard->name);
+	BlockPromiseGeneration *generation = head;
+	while (generation != NULL && generation->count != count) generation = generation->next;
+	if (generation == NULL && gBlockPromiseBoards != NULL) {
+		generation = malloc(sizeof(*generation));
+		if (generation != NULL) {
+			*generation = (BlockPromiseGeneration){ count, CFDictionaryCreateMutable(kCFAllocatorSystemDefault, 0, NULL, NULL), head };
+			if (generation->promises == NULL) {
+				free(generation);
+				generation = NULL;
+			} else {
+				CFDictionarySetValue(gBlockPromiseBoards, pasteboard->name, generation);
+			}
+		}
+	}
+	uint64_t token = 0;
+	if (generation != NULL) {
+		token = ++gNextPromiseToken;
+		if (token == 0) token = ++gNextPromiseToken;
+		CFDictionarySetValue(generation->promises, (const void *)(uintptr_t)token, promise);
+	}
+	pthread_mutex_unlock(&gLock);
+	if (token == 0) releaseBlockPromise(NULL, promise, NULL);
+	return token;
+}
+
+static void dropBlockPromise(CFStringRef name, uint64_t count, uint64_t token) {
+	if (token == 0) return;
+	const void *key = (const void *)(uintptr_t)token;
+	BlockPromise *promise = NULL;
+	BlockPromiseGeneration *empty = NULL;
+	pthread_mutex_lock(&gLock);
+	BlockPromiseGeneration *head = blockPromiseBoard(name);
+	BlockPromiseGeneration **link = &head;
+	while (*link != NULL && (*link)->count != count) link = &(*link)->next;
+	if (*link != NULL) {
+		BlockPromiseGeneration *entry = *link;
+		promise = (BlockPromise *)CFDictionaryGetValue(entry->promises, key);
+		if (promise != NULL) CFDictionaryRemoveValue(entry->promises, key);
+		if (CFDictionaryGetCount(entry->promises) == 0) {
+			*link = entry->next;
+			empty = entry;
+			if (head == NULL) CFDictionaryRemoveValue(gBlockPromiseBoards, name);
+			else CFDictionarySetValue(gBlockPromiseBoards, name, head);
+		}
+	}
+	pthread_mutex_unlock(&gLock);
+	if (promise != NULL) releaseBlockPromise(NULL, promise, NULL);
+	if (empty != NULL) {
+		CFRelease(empty->promises);
+		free(empty);
+	}
+}
+
+static void discardBlockPromises(CFStringRef name, uint64_t nextGeneration) {
+	BlockPromiseGeneration *expired = NULL;
+	pthread_mutex_lock(&gLock);
+	BlockPromiseGeneration *head = blockPromiseBoard(name);
+	BlockPromiseGeneration **link = &head;
+	while (*link != NULL) {
+		BlockPromiseGeneration *current = *link;
+		if (nextGeneration != 0 && current->count >= nextGeneration) {
+			link = &current->next;
+			continue;
+		}
+		*link = current->next;
+		current->next = expired;
+		expired = current;
+	}
+	if (head != NULL) CFDictionarySetValue(gBlockPromiseBoards, name, head);
+	else if (gBlockPromiseBoards != NULL) CFDictionaryRemoveValue(gBlockPromiseBoards, name);
+	pthread_mutex_unlock(&gLock);
+	while (expired != NULL) {
+		BlockPromiseGeneration *next = expired->next;
+		CFDictionaryApplyFunction(expired->promises, releaseBlockPromise, NULL);
+		CFRelease(expired->promises);
+		free(expired);
+		expired = next;
+	}
+}
+
+static CFPasteboardStatus invokeBlockPromise(CFStringRef name, CFStringRef flavor, uint64_t token) {
+	const void *key = (const void *)(uintptr_t)token;
+	CFPasteboardPromiseBlock block = NULL;
+	CFPasteboardRef pasteboard = NULL;
+	CFIndex count = 0, itemKey = 0;
+	pthread_mutex_lock(&gLock);
+	for (BlockPromiseGeneration *entry = blockPromiseBoard(name); entry != NULL; entry = entry->next) {
+		BlockPromise *promise = (BlockPromise *)CFDictionaryGetValue(entry->promises, key);
+		if (promise == NULL) continue;
+		if (!promise->calling) {
+			promise->calling = true;
+			block = Block_copy(promise->block);
+			pasteboard = (CFPasteboardRef)CFRetain(promise->pasteboard);
+			count = (CFIndex)entry->count;
+			itemKey = promise->itemKey;
+		}
+		break;
+	}
+	pthread_mutex_unlock(&gLock);
+	if (block == NULL) return kCFPasteboardNoProvider;
+	Boolean provided = block(pasteboard, count, itemKey, flavor);
+	pthread_mutex_lock(&gLock);
+	for (BlockPromiseGeneration *entry = blockPromiseBoard(name); entry != NULL; entry = entry->next) {
+		if (entry->count != (uint64_t)count) continue;
+		BlockPromise *promise = (BlockPromise *)CFDictionaryGetValue(entry->promises, key);
+		if (promise != NULL) promise->calling = false;
+		break;
+	}
+	pthread_mutex_unlock(&gLock);
+	Block_release(block);
+	CFRelease(pasteboard);
+	return provided ? kCFPasteboardSuccess : kCFPasteboardNoProvider;
+}
+#endif
+
 static void providerEntryDrop(ProviderEntry *entry, Boolean notifyOwnerChanged) {
 	if (notifyOwnerChanged && entry->callbacks.ownerChanged != NULL) entry->callbacks.ownerChanged(entry->pasteboard, entry->info);
 	if (entry->callbacks.release != NULL) entry->callbacks.release(entry->info);
@@ -457,12 +619,15 @@ static void providerEntryDrop(ProviderEntry *entry, Boolean notifyOwnerChanged) 
 }
 
 // Removes and returns the board's provider entry (NULL if none), optionally only if it is of an older generation
-static ProviderEntry *providerEntryTake(CFStringRef name) {
+static ProviderEntry *providerEntryTake(CFStringRef name, uint64_t nextGeneration) {
 	ProviderEntry *entry = NULL;
 	pthread_mutex_lock(&gLock);
 	if (gProviders != NULL) {
 		entry = (ProviderEntry *)CFDictionaryGetValue(gProviders, name);
-		if (entry != NULL) CFDictionaryRemoveValue(gProviders, name);
+		if (entry != NULL && (nextGeneration == 0 || entry->changeCount < nextGeneration))
+			CFDictionaryRemoveValue(gProviders, name);
+		else
+			entry = NULL;
 	}
 	pthread_mutex_unlock(&gLock);
 	return entry;
@@ -484,8 +649,11 @@ static Boolean providerEntryCopy(CFStringRef name, ProviderEntry *copy) {
 }
 
 // A new generation began for the board (here or elsewhere): the promises of the old one are void
-static void generationEnded(CFStringRef name) {
-	ProviderEntry *entry = providerEntryTake(name);
+static void generationEnded(CFStringRef name, uint64_t nextGeneration) {
+#if __LP64__ && __BLOCKS__
+	discardBlockPromises(name, nextGeneration);
+#endif
+	ProviderEntry *entry = providerEntryTake(name, nextGeneration);
 	if (entry != NULL) providerEntryDrop(entry, true);
 }
 
@@ -497,9 +665,10 @@ static void notifyBridge(CFPasteboardRef pasteboard) {
 	if (bridge.boardChanged != NULL) bridge.boardChanged(pasteboard->name, pasteboard, bridge.info);
 }
 
-static CFPasteboardStatus pushReceived(int64_t op, CFStringRef name, CFStringRef flavor, uint64_t item, bool host) {
+static CFPasteboardStatus pushReceived(int64_t op, CFStringRef name, CFStringRef flavor, uint64_t item,
+		uint64_t generation, uint64_t token, bool host) {
 	if (op == CFPB_OP_PUSH_OWNER_LOST) {
-		generationEnded(name);
+		generationEnded(name, generation);
 		return kCFPasteboardSuccess;
 	}
 	if (op == CFPB_OP_PUSH_CHANGED) {
@@ -514,6 +683,11 @@ static CFPasteboardStatus pushReceived(int64_t op, CFStringRef name, CFStringRef
 		return kCFPasteboardSuccess;
 	}
 	if (op != CFPB_OP_PUSH_RESOLVE) return kCFPasteboardInvalid;
+#if __LP64__ && __BLOCKS__
+	if (token != 0) return flavor != NULL ? invokeBlockPromise(name, flavor, token) : kCFPasteboardInvalid;
+#else
+	(void)token;
+#endif
 	CFPasteboardStatus status = kCFPasteboardNoProvider;
 	ProviderEntry entry;
 	if (flavor != NULL && providerEntryCopy(name, &entry) && entry.callbacks.provide != NULL) {
@@ -545,6 +719,7 @@ static void handlePush(xpc_object_t message) {
 		}
 		CFStringRef flavor = msgCopyString(message, CFPB_KEY_FLAVOR);
 		CFPasteboardStatus status = pushReceived(op, name, flavor, xpc_dictionary_get_uint64(message, CFPB_KEY_ITEM),
+			xpc_dictionary_get_uint64(message, CFPB_KEY_COUNT), xpc_dictionary_get_uint64(message, CFPB_KEY_PROMISE_TOKEN),
 			xpc_dictionary_get_bool(message, CFPB_KEY_HOST));
 		if (op == CFPB_OP_PUSH_RESOLVE) {
 			xpc_object_t answer = xpc_dictionary_create_reply(message);
@@ -648,7 +823,7 @@ CFPasteboardRef CFPasteboardCreateUnique(CFAllocatorRef allocator) {
 }
 
 void CFPasteboardReleaseGlobally(CFPasteboardRef pasteboard) {
-	generationEnded(pasteboard->name);
+	generationEnded(pasteboard->name, 0);
 	perform(pasteboard, newRequest(CFPB_OP_RELEASE, pasteboard->name), NULL);
 }
 
@@ -692,11 +867,13 @@ SInt32 CFPasteboardEnumeratePasteboardUsingBlock(CFPasteboardRef pasteboard, CFI
 		}
 		itemIndex = (CFIndex)msgGetInt(reply, CFPB_KEY_INDEX);
 		flavorIndex = (CFIndex)msgGetInt(reply, CFPB_KEY_FLAVOR_INDEX);
+		CFIndex itemKey = (CFIndex)msgGetUInt(reply, CFPB_KEY_ITEM);
+		if (itemKey == 0 && !msgGetBool(reply, CFPB_KEY_NATIVE_KEY)) itemKey = itemIndex + 1;
 		CFDataRef data = msgCopyData(reply, CFPB_KEY_DATA);
 		CFPasteboardFlavorFlags flags = (CFPasteboardFlavorFlags)msgGetUInt(reply, CFPB_KEY_FLAGS);
 		msgRelease(reply);
 
-		block(generation, itemIndex + 1, flavor, data, flags);
+		block(generation, itemKey, flavor, data, flags);
 		if (data != NULL) CFRelease(data);
 		CFRelease(flavor);
 		++flavorIndex;
@@ -712,14 +889,21 @@ static CFIndex beginGeneration(CFPasteboardRef pasteboard, Boolean notify, Boole
 	CFIndex count = (CFIndex)msgGetUInt(reply, CFPB_KEY_COUNT);
 	msgRelease(reply);
 	// whatever this process promised for the board in the earlier generation is void now
-	generationEnded(pasteboard->name);
+	generationEnded(pasteboard->name, (uint64_t)count);
 	if (notify) notifyBridge(pasteboard);
 	return count;
 }
 
+#if __LP64__
+SInt32 CFPasteboardBeginGeneration(CFPasteboardRef pasteboard) {
+	// The native entry point returns a status. The new generation is read separately.
+	return pasteboard != NULL && DarlingPasteboardBeginGeneration(pasteboard) != 0 ? 0 : -1;
+}
+#else
 CFIndex CFPasteboardBeginGeneration(CFPasteboardRef pasteboard) {
 	return DarlingPasteboardBeginGeneration(pasteboard);
 }
+#endif
 
 CFIndex DarlingPasteboardBeginGeneration(CFPasteboardRef pasteboard) {
 	return beginGeneration(pasteboard, true, false);
@@ -808,43 +992,99 @@ static void promiseKept(CFPasteboardRef pasteboard, Boolean promisesLeft) {
 	if (fire && entry.callbacks.allProvided != NULL) entry.callbacks.allProvided(entry.pasteboard, entry.info);
 }
 
-static CFPasteboardStatus copyData(CFPasteboardRef pasteboard, CFPasteboardItemID item, CFStringRef flavor, Boolean resolve, CFDataRef *data, Boolean *self) {
-	CFPBMessage request = newRequest(CFPB_OP_DATA, pasteboard->name);
+static CFPasteboardStatus copyData(CFPasteboardRef pasteboard, CFPasteboardItemID item, CFStringRef flavor, Boolean resolve,
+		CFDataRef *data, Boolean *self, CFPBPromiseInfo *promise, const CFIndex *expected) {
+	CFPBMessage request = newRequest(expected == NULL ? CFPB_OP_DATA : CFPB_OP_COPY_NATIVE, pasteboard->name);
 	msgSetUInt(request, CFPB_KEY_ITEM, item);
+	if (expected != NULL) msgSetUInt(request, CFPB_KEY_COUNT, (uint64_t)*expected);
 	msgSetBool(request, CFPB_KEY_RESOLVE, resolve);
 	setFlavorArg(request, flavor);
 	CFPBMessage reply = NULL;
 	CFPasteboardStatus status = perform(pasteboard, request, &reply);
 	*data = NULL;
 	*self = false;
-	if (status != kCFPasteboardSuccess) return status;
-	*data = msgCopyData(reply, CFPB_KEY_DATA);
-	if (*data == NULL) *self = msgGetBool(reply, CFPB_KEY_SELF);
-	msgRelease(reply);
-	return kCFPasteboardSuccess;
-}
-
-CFPasteboardStatus CFPasteboardCopyData(CFPasteboardRef pasteboard, CFPasteboardItemID item, CFStringRef flavor, CFDataRef *data) {
-	return DarlingPasteboardCopyData(pasteboard, item, flavor, data);
-}
-
-CFPasteboardStatus DarlingPasteboardCopyData(CFPasteboardRef pasteboard, CFPasteboardItemID item, CFStringRef flavor, CFDataRef *data) {
-	Boolean self;
-	CFPasteboardStatus status = copyData(pasteboard, item, flavor, true, data, &self);
-	if (status != kCFPasteboardSuccess || *data != NULL) return status;
-	if (!self) return kCFPasteboardNoProvider;
-
-	// promised by this process: ask the provider here, then read what it stored
-	ProviderEntry entry;
-	if (!providerEntryCopy(pasteboard->name, &entry) || entry.callbacks.provide == NULL) return kCFPasteboardNoProvider;
-	entry.callbacks.provide(entry.pasteboard, item, flavor, entry.info);
-	status = copyData(pasteboard, item, flavor, false, data, &self);
-	if (status == kCFPasteboardSuccess && *data == NULL) status = kCFPasteboardNoProvider;
+	*promise = (CFPBPromiseInfo){0};
+	if (reply != NULL) {
+		promise->generation = msgGetUInt(reply, CFPB_KEY_COUNT);
+		if (status == kCFPasteboardSuccess) {
+			*data = msgCopyData(reply, CFPB_KEY_DATA);
+			if (*data == NULL) *self = msgGetBool(reply, CFPB_KEY_SELF);
+			promise->token = msgGetUInt(reply, CFPB_KEY_PROMISE_TOKEN);
+			promise->item = expected == NULL ? item : msgGetUInt(reply, CFPB_KEY_ITEM);
+		}
+		msgRelease(reply);
+	}
 	return status;
 }
 
-static CFPasteboardStatus setFlavor(CFPasteboardRef pasteboard, CFPasteboardItemID item, CFStringRef flavor, CFDataRef data, CFPasteboardFlavorFlags flags, Boolean promised, Boolean host, uint64_t *changeCount, Boolean *promisesLeft) {
-	CFPBMessage request = newRequest(CFPB_OP_SET, pasteboard->name);
+static CFPasteboardStatus copyResolvedData(CFPasteboardRef pasteboard, CFPasteboardItemID item, CFStringRef flavor,
+		CFDataRef *data, const CFIndex *expected, CFIndex *observed) {
+	Boolean self;
+	CFPBPromiseInfo promise;
+	CFPasteboardStatus status = copyData(pasteboard, item, flavor, true, data, &self, &promise, expected);
+	if (observed != NULL) *observed = (CFIndex)promise.generation;
+	if (status != kCFPasteboardSuccess || *data != NULL) return status;
+	if (!self) return kCFPasteboardNoProvider;
+
+	// A local provider has to be called on this thread before the store can supply its data.
+	Boolean providerRefused = false;
+#if __LP64__ && __BLOCKS__
+	if (promise.token != 0) {
+		providerRefused = invokeBlockPromise(pasteboard->name, flavor, promise.token) != kCFPasteboardSuccess;
+	} else
+#endif
+	{
+		ProviderEntry entry;
+		if (!providerEntryCopy(pasteboard->name, &entry) || entry.callbacks.provide == NULL) return kCFPasteboardNoProvider;
+		entry.callbacks.provide(entry.pasteboard, promise.item, flavor, entry.info);
+	}
+
+	CFPBPromiseInfo current;
+	status = copyData(pasteboard, item, flavor, false, data, &self, &current, expected);
+	if (observed != NULL) *observed = (CFIndex)current.generation;
+	if (status == kCFPasteboardSuccess && (providerRefused ||
+		(promise.token != 0 && current.generation != promise.generation))) {
+		if (*data != NULL) CFRelease(*data);
+		*data = NULL;
+		return kCFPasteboardNoProvider;
+	}
+	return status == kCFPasteboardSuccess && *data == NULL ? kCFPasteboardNoProvider : status;
+}
+
+#if __LP64__
+CFPasteboardDataResult CFPasteboardCopyData(CFPasteboardRef pasteboard, CFIndex generation, CFIndex itemKey, CFStringRef flavor) {
+	CFPasteboardDataResult result = {0};
+	CFPasteboardStatus status = kCFPasteboardInvalid;
+	if (pasteboard != NULL && flavor != NULL) {
+		status = copyResolvedData(pasteboard, (CFPasteboardItemID)itemKey, flavor, &result.data, &generation, &result.generation);
+	}
+	// The native result contains a status, the observed generation, and a retained data reference.
+	switch (status) {
+		case kCFPasteboardSuccess: result.status = 0; break;
+		case kCFPasteboardStaleGeneration: result.status = -6; break;
+		case kCFPasteboardBadItem: result.status = -8; break;
+		case kCFPasteboardBadFlavor: result.status = -9; break;
+		case kCFPasteboardNoProvider: result.status = -11; break;
+		default: result.status = -1; break;
+	}
+	return result;
+}
+#else
+CFPasteboardStatus CFPasteboardCopyData(CFPasteboardRef pasteboard, CFPasteboardItemID item, CFStringRef flavor, CFDataRef *data) {
+	return DarlingPasteboardCopyData(pasteboard, item, flavor, data);
+}
+#endif
+
+CFPasteboardStatus DarlingPasteboardCopyData(CFPasteboardRef pasteboard, CFPasteboardItemID item, CFStringRef flavor, CFDataRef *data) {
+	return copyResolvedData(pasteboard, item, flavor, data, NULL, NULL);
+}
+
+static CFPasteboardStatus setFlavor(CFPasteboardRef pasteboard, CFPasteboardItemID item, CFStringRef flavor, CFDataRef data, CFPasteboardFlavorFlags flags, Boolean promised, Boolean host, uint64_t *changeCount, Boolean *promisesLeft, const CFPBFlavorWrite *nativeWrite) {
+	CFPBMessage request = newRequest(nativeWrite == NULL ? CFPB_OP_SET : CFPB_OP_SET_NATIVE, pasteboard->name);
+	if (nativeWrite != NULL) {
+		msgSetUInt(request, CFPB_KEY_COUNT, nativeWrite->generation);
+		if (nativeWrite->promiseToken != 0) msgSetUInt(request, CFPB_KEY_PROMISE_TOKEN, nativeWrite->promiseToken);
+	}
 	if (host) msgSetBool(request, CFPB_KEY_HOST, true);
 	msgSetUInt(request, CFPB_KEY_ITEM, item);
 	msgSetUInt(request, CFPB_KEY_FLAGS, flags);
@@ -856,17 +1096,21 @@ static CFPasteboardStatus setFlavor(CFPasteboardRef pasteboard, CFPasteboardItem
 	if (status == kCFPasteboardSuccess) {
 		*changeCount = msgGetUInt(reply, CFPB_KEY_COUNT);
 		*promisesLeft = msgGetInt(reply, CFPB_KEY_LEFT) != 0;
-		msgRelease(reply);
+#if __LP64__ && __BLOCKS__
+		dropBlockPromise(pasteboard->name, *changeCount, msgGetUInt(reply, CFPB_KEY_PROMISE_TOKEN));
+#endif
 	}
+	if (reply != NULL) msgRelease(reply);
 	return status;
 }
 
-static CFPasteboardStatus setData(CFPasteboardRef pasteboard, CFPasteboardItemID item, CFStringRef flavor, CFDataRef data, CFPasteboardFlavorFlags flags, Boolean notify, Boolean host) {
+static CFPasteboardStatus setData(CFPasteboardRef pasteboard, CFPasteboardItemID item, CFStringRef flavor, CFDataRef data, CFPasteboardFlavorFlags flags, Boolean notify, Boolean host, const CFPBFlavorWrite *nativeWrite) {
 	if (data == NULL) data = CFDataCreate(kCFAllocatorSystemDefault, NULL, 0);
 	else CFRetain(data);
+	if (data == NULL) return kCFPasteboardTooLarge;
 	uint64_t count = 0;
 	Boolean promisesLeft = false;
-	CFPasteboardStatus status = setFlavor(pasteboard, item, flavor, data, flags, false, host, &count, &promisesLeft);
+	CFPasteboardStatus status = setFlavor(pasteboard, item, flavor, data, flags, false, host, &count, &promisesLeft, nativeWrite);
 	CFRelease(data);
 	if (status == kCFPasteboardSuccess) {
 		promiseKept(pasteboard, promisesLeft);
@@ -875,12 +1119,44 @@ static CFPasteboardStatus setData(CFPasteboardRef pasteboard, CFPasteboardItemID
 	return status;
 }
 
+#if __LP64__
+static SInt32 nativeWriteStatus(CFPasteboardStatus status) {
+	if (status == kCFPasteboardSuccess) return 0;
+	if (status == kCFPasteboardStaleGeneration) return -6;
+	return -1;
+}
+
+SInt32 CFPasteboardSetData(CFPasteboardRef pasteboard, CFIndex generation, CFIndex itemKey, CFStringRef flavor,
+		CFDataRef data, CFPasteboardFlavorFlags flags) {
+	if (pasteboard == NULL || generation < 0 || flavor == NULL) return -6;
+	CFPBFlavorWrite write = { .generation = (uint64_t)generation };
+	return nativeWriteStatus(setData(pasteboard, (CFPasteboardItemID)itemKey, flavor, data, flags, true, false, &write));
+}
+#else
 CFPasteboardStatus CFPasteboardSetData(CFPasteboardRef pasteboard, CFPasteboardItemID item, CFStringRef flavor, CFDataRef data, CFPasteboardFlavorFlags flags) {
 	return DarlingPasteboardSetData(pasteboard, item, flavor, data, flags);
 }
+#endif
+
+#if __LP64__ && __BLOCKS__
+SInt32 CFPasteboardPromiseDataUsingBlock(CFPasteboardRef pasteboard, CFIndex generation, CFIndex itemKey,
+		CFStringRef flavor, CFPasteboardPromiseBlock block) {
+	if (pasteboard == NULL || generation < 0 || flavor == NULL || block == NULL) return -6;
+	uint64_t token = registerBlockPromise(pasteboard, (uint64_t)generation, itemKey, block);
+	if (token == 0) return -1;
+	CFPBFlavorWrite write = { .generation = (uint64_t)generation, .promiseToken = token };
+	uint64_t count = 0;
+	Boolean promisesLeft = false;
+	CFPasteboardStatus status = setFlavor(pasteboard, (CFPasteboardItemID)itemKey, flavor, NULL, 0, true, false,
+		&count, &promisesLeft, &write);
+	if (status != kCFPasteboardSuccess) dropBlockPromise(pasteboard->name, (uint64_t)generation, token);
+	else notifyBridge(pasteboard);
+	return nativeWriteStatus(status);
+}
+#endif
 
 CFPasteboardStatus DarlingPasteboardSetData(CFPasteboardRef pasteboard, CFPasteboardItemID item, CFStringRef flavor, CFDataRef data, CFPasteboardFlavorFlags flags) {
-	return setData(pasteboard, item, flavor, data, flags, true, false);
+	return setData(pasteboard, item, flavor, data, flags, true, false, NULL);
 }
 
 static CFPasteboardStatus promiseData(CFPasteboardRef pasteboard, CFPasteboardItemID item, CFStringRef flavor, CFPasteboardFlavorFlags flags,
@@ -888,7 +1164,7 @@ static CFPasteboardStatus promiseData(CFPasteboardRef pasteboard, CFPasteboardIt
 	if (provider == NULL || provider->provide == NULL || provider->version != 0) return kCFPasteboardNoProvider;
 	uint64_t count = 0;
 	Boolean promisesLeft = false;
-	CFPasteboardStatus status = setFlavor(pasteboard, item, flavor, NULL, flags, true, host, &count, &promisesLeft);
+	CFPasteboardStatus status = setFlavor(pasteboard, item, flavor, NULL, flags, true, host, &count, &promisesLeft, NULL);
 	if (status != kCFPasteboardSuccess) return status;
 
 	ProviderEntry *fresh = malloc(sizeof(*fresh));
@@ -994,7 +1270,7 @@ static CFPasteboardStatus bridgeProvide(CFPasteboardRef pasteboard, CFPasteboard
 	// the item's position is its identifier minus the first one handed out by ReplaceContents
 	CFDataRef data = bridge.copyData(pasteboard->name, (CFIndex)(item - 1), flavor, bridge.info);
 	if (data == NULL) return kCFPasteboardNoProvider;
-	CFPasteboardStatus status = setData(pasteboard, item, flavor, data, kCFPasteboardFlavorNoFlags, false, true);
+	CFPasteboardStatus status = setData(pasteboard, item, flavor, data, kCFPasteboardFlavorNoFlags, false, true, NULL);
 	CFRelease(data);
 	return status;
 }
@@ -1018,7 +1294,7 @@ CFIndex CFPasteboardHostBridgeReplaceContents(CFStringRef name, CFArrayRef items
 				// items of a replaced board are numbered from 1 in array order so that a lazy flavor can be
 				// mapped back to its position
 				if (values[k] == kCFNull) promiseData(pasteboard, (CFPasteboardItemID)(i + 1), keys[k], kCFPasteboardFlavorNoFlags, &provider, NULL, false, true);
-				else if (CFGetTypeID(values[k]) == CFDataGetTypeID()) setData(pasteboard, (CFPasteboardItemID)(i + 1), keys[k], values[k], kCFPasteboardFlavorNoFlags, false, true);
+				else if (CFGetTypeID(values[k]) == CFDataGetTypeID()) setData(pasteboard, (CFPasteboardItemID)(i + 1), keys[k], values[k], kCFPasteboardFlavorNoFlags, false, true, NULL);
 			}
 		}
 		free(keys);
