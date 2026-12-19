@@ -32,6 +32,7 @@
 #include "CFStringEncodingConverterExt.h"
 
 extern  const CFStringEncodingConverter __CFConverterASCII;
+extern  const CFStringEncodingConverter __CFConverterMacCJKASCIISubset;
 extern  const CFStringEncodingConverter __CFConverterISOLatin1;
 extern  const CFStringEncodingConverter __CFConverterMacRoman;
 extern  const CFStringEncodingConverter __CFConverterWinLatin1;

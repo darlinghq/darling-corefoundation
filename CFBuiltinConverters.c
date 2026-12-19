@@ -111,6 +111,37 @@ CF_PRIVATE const CFStringEncodingConverter __CFConverterASCII = {
     NULL, NULL, NULL, NULL, NULL, NULL,
 };
 
+/* The 7-bit range of the double-byte Mac script encodings (Japanese, Traditional and Simplified Chinese, Korean).
+   Their real converters are not available here, but their single-byte range is ASCII (every character is the same
+   one and the same byte) apart from a few punctuation marks that the script variants map differently (the backslash
+   and tilde positions). A string made of the unambiguous part of that range converts, so that text such as hex
+   digits in such an encoding is not refused; the double-byte part has no mapping and fails like an unavailable
+   encoding does. */
+static bool __CFToMacCJKASCIISubset(uint32_t flags, UniChar character, uint8_t *byte) {
+    if (character < 0x80 && character != '\\' && character != '~') {
+        *byte = (uint8_t)character;
+    } else if (__CFIsParagraphSeparator(character)) {
+        *byte = ASCIINewLine;
+    } else {
+        return false;
+    }
+    return true;
+}
+
+static bool __CFFromMacCJKASCIISubset(uint32_t flags, uint8_t byte, UniChar *character) {
+    if (byte < 0x80 && byte != '\\' && byte != '~') {
+        *character = (UniChar)byte;
+        return true;
+    } else {
+        return false;
+    }
+}
+
+CF_PRIVATE const CFStringEncodingConverter __CFConverterMacCJKASCIISubset = {
+    __CFToMacCJKASCIISubset, __CFFromMacCJKASCIISubset, 1, 1, kCFStringEncodingConverterCheapEightBit,
+    NULL, NULL, NULL, NULL, NULL, NULL,
+};
+
 /* ISO Latin 1 (8859-1) */
 static bool __CFToISOLatin1(uint32_t flags, UniChar character, uint8_t *byte) {
     if (character <= 0xFF) {
