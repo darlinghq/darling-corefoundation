@@ -74,6 +74,16 @@ CF_PRIVATE const CFStringEncodingConverter *__CFStringEncodingGetExternalConvert
             return &__CFICUBootstrap;
         }
 #endif
+        switch (encoding) {
+            case kCFStringEncodingMacJapanese:
+            case kCFStringEncodingMacChineseTrad:
+            case kCFStringEncodingMacKorean:
+            case kCFStringEncodingMacChineseSimp:
+                // no full converter: the ASCII part still converts
+                return &__CFConverterMacCJKASCIISubset;
+            default:
+                break;
+        }
         return NULL;
     }
 }
