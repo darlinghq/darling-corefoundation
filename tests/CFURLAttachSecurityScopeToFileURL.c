@@ -29,16 +29,14 @@ int main(void)
     const UInt8 bytes[] = { 1, 2, 3 };
     CFDataRef ext = CFDataCreate(NULL, bytes, sizeof bytes);
 
+    // Darling keeps no scope state, so these calls can only be checked for returning
+    // without a crash (the log for bad URLs is not captured here).
     attach(file, ext);
-    expect(1, "attach to a file URL returns");
     attach(file, ext);
-    expect(1, "attach again replaces");
     attach(file, NULL);
-    expect(1, "NULL removes the extension");
     attach(web, ext);
-    expect(1, "non-file URL returns after logging an error");
     attach(NULL, NULL);
-    expect(1, "NULL URL returns after logging an error");
+    expect(1, "attach, re-attach, remove, non-file URL and NULL URL all return");
     expect(CFGetRetainCount(file) == 1 && CFGetRetainCount(ext) == 1, "no retain or release imbalance");
 
     CFRelease(file);
