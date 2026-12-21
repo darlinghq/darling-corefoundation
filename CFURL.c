@@ -198,8 +198,9 @@ struct __CFURL {
 
 CF_INLINE void* _getReserved ( const struct __CFURL* url )
 {
-    if ( url && url->_extra ) {
-        return ( url->_extra->_reserved );
+    struct _CFURLAdditionalData* extra = url ? __atomic_load_n(&url->_extra, __ATOMIC_ACQUIRE) : NULL;
+    if ( extra ) {
+        return ( extra->_reserved );
     }
     else {
         return ( NULL );
@@ -208,8 +209,9 @@ CF_INLINE void* _getReserved ( const struct __CFURL* url )
 
 CF_INLINE CFStringRef _getSanitizedString(const struct __CFURL* url)
 {
-    if ( url && url->_extra ) {
-        return ( url->_extra->_sanitizedString );
+    struct _CFURLAdditionalData* extra = url ? __atomic_load_n(&url->_extra, __ATOMIC_ACQUIRE) : NULL;
+    if ( extra ) {
+        return ( __atomic_load_n(&extra->_sanitizedString, __ATOMIC_ACQUIRE) );
     }
     else {
 	return ( NULL );
@@ -218,8 +220,9 @@ CF_INLINE CFStringRef _getSanitizedString(const struct __CFURL* url)
 
 CF_INLINE UInt32 _getAdditionalDataFlags(const struct __CFURL* url)
 {
-    if ( url && url->_extra ) {
-        return ( url->_extra->_additionalDataFlags );
+    struct _CFURLAdditionalData* extra = url ? __atomic_load_n(&url->_extra, __ATOMIC_ACQUIRE) : NULL;
+    if ( extra ) {
+        return ( extra->_additionalDataFlags );
     }
     else {
 	return ( 0 );
@@ -236,21 +239,43 @@ CF_INLINE void* _getResourceInfo ( const struct __CFURL* url )
     }
 }
 
-static void _CFURLAllocateExtraDataspace( struct __CFURL* url )
-{	
-    if ( url && ! url->_extra )
-    {	struct _CFURLAdditionalData* extra = (struct _CFURLAdditionalData*) CFAllocatorAllocate( CFGetAllocator( url), sizeof( struct _CFURLAdditionalData ), __kCFAllocatorGCScannedMemory);
-	
-	extra->_reserved = _getReserved( url );
-        extra->_additionalDataFlags = _getAdditionalDataFlags(url);
-	extra->_sanitizedString = _getSanitizedString(url);
-	
-	url->_extra = extra;
-	
+// Guards the lazily published state of a URL: _extra, _sanitizedString, _additionalDataFlags and the
+// ORIGINAL_AND_URL_STRINGS_MATCH bit of _flags. Held only for the publication, never while scanning.
+static CFLock_t __CFURLLazyLock = CFLockInit;
+
+// The block is allocated before taking the lock, so no allocator callback runs under it. A new block is
+// empty: _extra is NULL until it is installed, so there is no state to copy into it.
+static struct _CFURLAdditionalData* _CFURLNewExtraData( struct __CFURL* url )
+{
+    struct _CFURLAdditionalData* extra = (struct _CFURLAdditionalData*) CFAllocatorAllocate( CFGetAllocator( url), sizeof( struct _CFURLAdditionalData ), __kCFAllocatorGCScannedMemory);
+    extra->_reserved = NULL;
+    extra->_additionalDataFlags = 0;
+    extra->_sanitizedString = NULL;
+    return extra;
+}
+
+// Caller holds __CFURLLazyLock. Installs *extra unless another thread installed one first, and sets
+// *extra to NULL when it was installed. The block is complete before the release store, so lock-free
+// readers (acquire loads of _extra) never see a half-initialized one.
+static void _CFURLInstallExtraDataLocked( struct __CFURL* url, struct _CFURLAdditionalData** extra )
+{
+    if ( !url->_extra ) {
+        __atomic_store_n(&url->_extra, *extra, __ATOMIC_RELEASE);
+        *extra = NULL;
 	#if DEBUG_URL_MEMORY_USAGE
 	numExtraDataAllocated ++;
 	#endif
     }
+}
+
+static void _CFURLAllocateExtraDataspace( struct __CFURL* url )
+{
+    if ( !url || __atomic_load_n(&url->_extra, __ATOMIC_ACQUIRE) ) return;
+    struct _CFURLAdditionalData* extra = _CFURLNewExtraData(url);
+    __CFLock(&__CFURLLazyLock);
+    _CFURLInstallExtraDataLocked(url, &extra);
+    __CFUnlock(&__CFURLLazyLock);
+    if ( extra ) CFAllocatorDeallocate(CFGetAllocator(url), extra);
 }
 
 CF_INLINE void _setReserved ( struct __CFURL* url, void* reserved )
@@ -263,40 +288,6 @@ CF_INLINE void _setReserved ( struct __CFURL* url, void* reserved )
         
         if ( url->_extra )
             __CFAssignWithWriteBarrier((void **)&url->_extra->_reserved, reserved);
-    }
-}
-
-CF_INLINE void _setSanitizedString( struct __CFURL* url, CFMutableStringRef sanitizedString )
-{
-    if ( url )
-    {
-        // Don't allocate extra space if we're just going to be storing NULL
-        if ( !url->_extra && sanitizedString ) {
-            _CFURLAllocateExtraDataspace( url );
-        }
-        
-        if ( url->_extra ) {
-            if ( url->_extra->_sanitizedString ) {
-                CFRelease(url->_extra->_sanitizedString);
-            }
-            url->_extra->_sanitizedString = CFStringCreateCopy(CFGetAllocator(url), sanitizedString);
-
-        }
-    }
-}
-
-CF_INLINE void _setAdditionalDataFlags(struct __CFURL* url, UInt32 additionalDataFlags)
-{
-    if ( url )
-    {
-        // Don't allocate extra space if we're just going to be storing 0
-        if ( !url->_extra && (additionalDataFlags != 0) ) {
-            _CFURLAllocateExtraDataspace( url );
-        }
-        
-        if ( url->_extra ) {
-            url->_extra->_additionalDataFlags = additionalDataFlags;
-        }
     }
 }
 
@@ -510,7 +501,30 @@ CF_INLINE Boolean _translateBytes(UniChar ch1, UniChar ch2, uint8_t *result) {
 }
 
 CF_INLINE Boolean _haveTestedOriginalString(CFURLRef url) {
-    return ((url->_flags & ORIGINAL_AND_URL_STRINGS_MATCH) != 0) || (_getSanitizedString(url) != NULL);
+    return ((__atomic_load_n(&url->_flags, __ATOMIC_ACQUIRE) & ORIGINAL_AND_URL_STRINGS_MATCH) != 0) || (_getSanitizedString(url) != NULL);
+}
+
+// Publishes the result of computeSanitizedString. Takes ownership of sanitizedCopy (may be NULL). If
+// another thread already published, this result is discarded.
+static void _publishSanitizedString(struct __CFURL* url, CFStringRef sanitizedCopy, UInt32 additionalDataFlags, Boolean stringsMatch)
+{
+    struct _CFURLAdditionalData* extra = NULL;
+    if (sanitizedCopy && !__atomic_load_n(&url->_extra, __ATOMIC_ACQUIRE)) extra = _CFURLNewExtraData(url);
+    __CFLock(&__CFURLLazyLock);
+    if (!_haveTestedOriginalString(url)) {
+        if (sanitizedCopy) {
+            if (extra) _CFURLInstallExtraDataLocked(url, &extra);
+            url->_extra->_additionalDataFlags = additionalDataFlags;
+            __atomic_store_n(&url->_extra->_sanitizedString, sanitizedCopy, __ATOMIC_RELEASE);
+            sanitizedCopy = NULL;
+        }
+        if (stringsMatch) {
+            __atomic_fetch_or(&url->_flags, ORIGINAL_AND_URL_STRINGS_MATCH, __ATOMIC_RELEASE);
+        }
+    }
+    __CFUnlock(&__CFURLLazyLock);
+    if (extra) CFAllocatorDeallocate(CFGetAllocator(url), extra);
+    if (sanitizedCopy) CFRelease(sanitizedCopy);
 }
 
 enum {
@@ -1774,6 +1788,7 @@ static void computeSanitizedString(CFURLRef url) {
     STACK_BUFFER_DECL(UInt8, stackBuffer, stackBufferSize);
     CFMutableStringRef sanitizedString = NULL;
     UInt32 additionalDataFlags = 0;
+    Boolean stringsMatch = false;
 
     constructBuffers(alloc, url->_string, stackBuffer, stackBufferSize, &cstring, &ustring, &useCString, &freeCharacters);
     if (!(url->_flags & IS_DECOMPOSABLE)) {
@@ -1781,10 +1796,7 @@ static void computeSanitizedString(CFURLRef url) {
         base = _rangeForComponent(url->_flags, url->_ranges, HAS_SCHEME).length + 1;
         mark = 0;
         if (!scanCharacters(alloc, &sanitizedString, &additionalDataFlags, cstring, ustring, useCString, base, string_length, &mark, 0, url->_encoding)) {
-            ((struct __CFURL *)url)->_flags |= ORIGINAL_AND_URL_STRINGS_MATCH;
-        }
-        if ( sanitizedString ) {
-            _setAdditionalDataFlags((struct __CFURL*)url, additionalDataFlags);
+            stringsMatch = true;
         }
     } else {
         // Go component by component
@@ -1797,10 +1809,8 @@ static void computeSanitizedString(CFURLRef url) {
             }
             currentComponent = currentComponent << 1;
         }
-        if (sanitizedString) {
-            _setAdditionalDataFlags((struct __CFURL*)url, additionalDataFlags);
-        } else {
-            ((struct __CFURL *)url)->_flags |= ORIGINAL_AND_URL_STRINGS_MATCH;
+        if (!sanitizedString) {
+            stringsMatch = true;
         }
     }
     if (sanitizedString && mark != string_length) {
@@ -1810,10 +1820,12 @@ static void computeSanitizedString(CFURLRef url) {
             CFStringAppendCharacters(sanitizedString, &(ustring[mark]), string_length - mark);
         }
     }
+    CFStringRef sanitizedCopy = NULL;
     if ( sanitizedString ) {
-        _setSanitizedString((struct __CFURL*) url, sanitizedString);
+        sanitizedCopy = CFStringCreateCopy(alloc, sanitizedString);
         CFRelease(sanitizedString);
     }
+    _publishSanitizedString((struct __CFURL*) url, sanitizedCopy, additionalDataFlags, stringsMatch);
     if (freeCharacters) {
         CFAllocatorDeallocate(alloc, useCString ? (void *)cstring : (void *)ustring);
     }
