@@ -5105,3 +5105,14 @@ CFURLRef _CFURLCopyPromiseURLOfLogicalURL(CFURLRef logicalURL)
     CFRelease(parent);
     return promiseURL;
 }
+
+// Security scopes grant access past the sandbox. Darling has no sandbox, so access is never restricted and there is
+// no per-URL state to keep: the arguments are validated and the extension is dropped. Test: tests/CFURLAttachSecurityScopeToFileURL.c
+void _CFURLAttachSecurityScopeToFileURL(CFURLRef url, CFDataRef sandboxExtension)
+{
+    if (url == NULL || !_CFURLIsFileURL(url)) {
+        CFLog(kCFLogLevelError, CFSTR("%s(): the URL must be a file URL: %@"), __PRETTY_FUNCTION__, url);
+        return;
+    }
+    (void)sandboxExtension;
+}
