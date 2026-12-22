@@ -74,7 +74,7 @@ int main(void)
         c = [calendar components:NSCalendarUnitYear | NSCalendarUnitYearForWeekOfYear | NSCalendarUnitMonth fromDate:date];
         check_result("decompose 2021-02-10 years and month", [c year] == 2021 && [c yearForWeekOfYear] == 2021 && [c month] == 2);
 
-        // Nanosecond ('S') is counted in ICU milliseconds, so use a whole number of them.
+        // 1.5 s is exact in a double; calendar-nanosecond.m covers finer remainders.
         NSDate *from = [NSDate dateWithTimeIntervalSince1970:kStart];
         NSDate *to = [NSDate dateWithTimeIntervalSince1970:kStart + 1.5];
         c = [calendar components:NSCalendarUnitSecond | NSCalendarUnitNanosecond fromDate:from toDate:to options:0];
