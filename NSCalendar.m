@@ -113,7 +113,7 @@ const NSCalendarIdentifier NSCalendarIdentifierVikram = @"vikram";
 
 #define MAX_COMPS 17
 
-static int makeCFCalendarComponentVector(NSDateComponents *comps, int *componentVector, char *format)
+static int makeCFCalendarComponentVector(NSDateComponents *comps, int *componentVector, char *format, BOOL forAdding)
 {
     NSInteger era = [comps era];
     NSInteger year = [comps year];
@@ -139,6 +139,12 @@ static int makeCFCalendarComponentVector(NSDateComponents *comps, int *component
     {
         componentVector[count] = year;
         format[count++] = 'y';
+    }
+    // Adding must apply both years before month, as differences take them; composing keeps its order.
+    if (forAdding && yearForWeekOfYear != NSDateComponentUndefined)
+    {
+        componentVector[count] = yearForWeekOfYear;
+        format[count++] = 'Y';
     }
     if (month != NSDateComponentUndefined)
     {
@@ -180,7 +186,7 @@ static int makeCFCalendarComponentVector(NSDateComponents *comps, int *component
         componentVector[count] = weekOfMonth;
         format[count++] = 'W';
     }
-    if (yearForWeekOfYear != NSDateComponentUndefined)
+    if (!forAdding && yearForWeekOfYear != NSDateComponentUndefined)
     {
         componentVector[count] = yearForWeekOfYear;
         format[count++] = 'Y';
@@ -236,17 +242,17 @@ static int makeCFCalendarComponentsVector(NSUInteger unitFlags, int *componentVe
     {
         format[count++] = 'y';
     }
+    if ((unitFlags & NSCalendarUnitYearForWeekOfYear) != 0)
+    {
+        format[count++] = 'Y';
+    }
     if ((unitFlags & NSCalendarUnitMonth) != 0 ||
         (unitFlags & NSCalendarUnitQuarter) != 0)
     {
         format[count++] = 'M';
     }
-    // Differences are taken in format order, so week units must precede
-    // day or the day count absorbs them. Keep in sync with componentsFromVector.
-    if ((unitFlags & NSCalendarUnitYearForWeekOfYear) != 0)
-    {
-        format[count++] = 'Y';
-    }
+    // Differences are taken in format order, so both years must precede month, and week
+    // units day, or the smaller unit absorbs them. Keep in sync with componentsFromVector.
     if ((unitFlags & NSCalendarUnitWeekOfYear) != 0)
     {
         format[count++] = 'w';
@@ -306,6 +312,10 @@ static NSDateComponents *componentsFromVector(NSCalendar *self, NSUInteger unitF
     {
         [comps setYear:componentVector[count++]];
     }
+    if ((unitFlags & NSCalendarUnitYearForWeekOfYear) != 0)
+    {
+        [comps setYearForWeekOfYear:componentVector[count++]];
+    }
     int month = -1;
     if ((unitFlags & NSCalendarUnitMonth) != 0 ||
         (unitFlags & NSCalendarUnitQuarter) != 0)
@@ -315,10 +325,6 @@ static NSDateComponents *componentsFromVector(NSCalendar *self, NSUInteger unitF
         {
             [comps setMonth:month];
         }
-    }
-    if ((unitFlags & NSCalendarUnitYearForWeekOfYear) != 0)
-    {
-        [comps setYearForWeekOfYear:componentVector[count++]];
     }
     if ((unitFlags & NSCalendarUnitWeekOfYear) != 0)
     {
@@ -462,7 +468,7 @@ US Locale Fiscal Quarters:
     char format[MAX_COMPS];
     int componentVector[MAX_COMPS];
 
-    int count = makeCFCalendarComponentVector(comps, componentVector, format);
+    int count = makeCFCalendarComponentVector(comps, componentVector, format, YES);
 
     // TODO handle "yMldHms" for day of week - also era, nanoseconds, etc.
     if (!_CFCalendarAddComponentsV((CFCalendarRef)self, &absTime, opts, format, componentVector, strlen(format)))
@@ -506,7 +512,7 @@ US Locale Fiscal Quarters:
     char format[MAX_COMPS];
     int componentVector[MAX_COMPS];
 
-    int count = makeCFCalendarComponentVector(comps, componentVector, format);
+    int count = makeCFCalendarComponentVector(comps, componentVector, format, NO);
 
     CFAbsoluteTime absTime;
 
