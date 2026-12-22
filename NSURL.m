@@ -29,6 +29,9 @@
 #include <stdio.h>
 #include <string.h>
 #include <errno.h>
+#include <fcntl.h>
+#include <stdlib.h>
+#include <unistd.h>
 
 #define STACK_BUFFER_SIZE 100 // pretty safe bet this will be quite unlikely to use more than this since there are only 94 properties
 
@@ -369,6 +372,8 @@ static Boolean CFURLIsMountRoot(CFURLRef url)
         && strcmp(resolved, st.f_mntonname) == 0;
 }
 
+static Boolean CFURLIsAliasFile(const UInt8 *path, const struct stat *info);
+
 // Links, volumes (a mount point is public.volume, whatever its name), folders, directory types that
 // are declared (.app) and files; a path with no extension is public.data (public.unix-executable
 // when executable).
@@ -391,6 +396,10 @@ static CFStringRef CFURLCreateTypeIdentifier(CFURLRef url, CFErrorRef *error)
 
     if (S_ISLNK(info.st_mode))
         return CFRetain(CFSTR("public.symlink"));
+
+    UInt8 itemPath[PATH_MAX] = { 0 };
+    if (CFURLGetFileSystemRepresentation(url, true, itemPath, PATH_MAX) && CFURLIsAliasFile(itemPath, &info))
+        return CFRetain(CFSTR("com.apple.alias-file"));
 
     CFStringRef extension = CFURLCopyPathExtension(url);
     Boolean hasExtension = extension != NULL && CFStringGetLength(extension) > 0;
@@ -468,6 +477,7 @@ enum {
     kFinderExtensionIsHidden = 0x0010,
     kFinderHasBundle = 0x2000,
     kFinderIsInvisible = 0x4000,
+    kFinderIsAlias = 0x8000,
 };
 
 // Reads the FinderInfo of the item itself (a symbolic link is not followed). Returns false
@@ -494,6 +504,16 @@ static Boolean CFURLReadFinderInfo(CFURLRef url, UInt8 *info)
         return false;
     }
     return true;
+}
+
+// Whether the item is an alias file: a regular file with the Finder's alias flag.
+static Boolean CFURLIsAliasFile(const UInt8 *path, const struct stat *info)
+{
+    UInt8 finderInfo[kFinderInfoSize] = { 0 };
+
+    return S_ISREG(info->st_mode)
+        && getxattr((const char *)path, XATTR_FINDERINFO_NAME, finderInfo, kFinderInfoSize, 0, XATTR_NOFOLLOW) >= kFinderFlagsOffset + 2
+        && (((finderInfo[kFinderFlagsOffset] << 8) | finderInfo[kFinderFlagsOffset + 1]) & kFinderIsAlias) != 0;
 }
 
 static Boolean CFURLCopyExtensionIsHidden(CFURLRef url, Boolean *hidden)
@@ -1097,6 +1117,16 @@ static CFTypeRef CFURLCreatePropertyForKey(CFURLRef url, CFStringRef key, CFErro
         {
             value = CFURLCreateCopyDeletingLastPathComponent(kCFAllocatorDefault, url);
         }
+    }
+    else if (CFEqual(key, kCFURLIsAliasFileKey))
+    {
+        // True for an alias file and for a symbolic link.
+        UInt8 path[PATH_MAX] = { 0 };
+        struct stat info;
+        if (CFURLGetFileSystemRepresentation(url, true, path, PATH_MAX) && lstat((const char *)path, &info) == 0)
+            value = CFRetain(S_ISLNK(info.st_mode) || CFURLIsAliasFile(path, &info) ? kCFBooleanTrue : kCFBooleanFalse);
+        else
+            resourceReadError(error);
     }
     else if (CFEqual(key, kCFURLTypeIdentifierKey))
     {
@@ -2019,18 +2049,6 @@ Boolean CFURLSetResourcePropertiesForKeys(CFURLRef url, CFDictionaryRef keyedPro
     return success;
 }
 
-CFDataRef CFURLCreateBookmarkDataFromFile(CFAllocatorRef allocator, CFURLRef fileURL, CFErrorRef *errorRef)
-{
-#warning TODO: FIXME
-    return NULL;
-}
-
-Boolean CFURLWriteBookmarkDataToFile(CFDataRef bookmarkRef, CFURLRef fileURL, CFURLBookmarkFileCreationOptions options, CFErrorRef *errorRef)
-{
-#warning TODO: FIXME
-    return false;
-}
-
 // Bookmark data is opaque to callers and is not compatible with macOS bookmark data (it cannot be
 // exchanged with a Mac). It is the four bytes "DLBK" and a binary property list of: the item's POSIX path,
 // its path relative to the URL the bookmark was made relative to (when it lies below it), its inode
@@ -2042,6 +2060,8 @@ static const CFStringRef CFURLBookmarkRelativePathKey = CFSTR("relativePath");
 static const CFStringRef CFURLBookmarkInodeKey = CFSTR("inode");
 static const CFStringRef CFURLBookmarkURLKey = CFSTR("url");
 static const CFStringRef CFURLBookmarkResourceValuesKey = CFSTR("resourceValues");
+// Present when the data was made with kCFURLBookmarkCreationSuitableForBookmarkFile.
+static const CFStringRef CFURLBookmarkForFileKey = CFSTR("suitableForFile");
 // A CFURL resource value is kept as a dictionary with its string under this key.
 static const CFStringRef CFURLBookmarkURLValueKey = CFSTR("DLURL");
 
@@ -2336,6 +2356,8 @@ CFDataRef CFURLCreateBookmarkData(CFAllocatorRef allocator, CFURLRef url, CFURLB
                 CFRelease(pathString);
             }
             CFURLBookmarkSetSInt64(record, CFURLBookmarkInodeKey, (SInt64)info.st_ino);
+            if ((options & kCFURLBookmarkCreationSuitableForBookmarkFile) != 0)
+                CFDictionarySetValue(record, CFURLBookmarkForFileKey, S_ISDIR(info.st_mode) ? CFSTR("folder") : CFSTR("file"));
 
             CFStringRef relativePath = CFURLBookmarkCopyRelativePath(relativeToURL, path);
             if (relativePath != NULL)
@@ -2392,6 +2414,181 @@ CFDataRef CFURLCreateBookmarkData(CFAllocatorRef allocator, CFURLRef url, CFURLB
     CFDataAppendBytes(data, CFURLBookmarkMagic, sizeof(CFURLBookmarkMagic));
     CFDataAppendBytes(data, CFDataGetBytePtr(list), CFDataGetLength(list));
     CFRelease(list);
+    return data;
+}
+
+// An error of the Cocoa domain for a bookmark file; posixCode, when not 0, goes underneath.
+static void CFURLBookmarkFileError(CFErrorRef *error, CFIndex code, int posixCode)
+{
+    if (error == NULL)
+        return;
+    if (posixCode == 0)
+    {
+        *error = CFErrorCreate(kCFAllocatorDefault, kCFErrorDomainCocoa, code, NULL);
+        return;
+    }
+    CFErrorRef underlying = CFErrorCreate(kCFAllocatorDefault, kCFErrorDomainPOSIX, posixCode, NULL);
+    const CFStringRef keys[1] = { kCFErrorUnderlyingErrorKey };
+    CFTypeRef values[1] = { underlying };
+    *error = CFErrorCreateWithUserInfoKeysAndValues(kCFAllocatorDefault, kCFErrorDomainCocoa, code, (const void *const *)keys, (const void *const *)values, 1);
+    CFRelease(underlying);
+}
+
+static void CFURLBookmarkFileWriteError(CFErrorRef *error, int posixCode)
+{
+    CFIndex code = 512; // NSFileWriteUnknownError
+    if (posixCode == ENOENT)
+        code = 4; // NSFileNoSuchFileError
+    else if (posixCode == EACCES || posixCode == EPERM)
+        code = 513; // NSFileWriteNoPermissionError
+    else if (posixCode == ENOSPC || posixCode == EDQUOT)
+        code = 640; // NSFileWriteOutOfSpaceError
+    else if (posixCode == EROFS)
+        code = 642; // NSFileWriteVolumeReadOnlyError
+    CFURLBookmarkFileError(error, code, posixCode);
+}
+
+// A bookmark file (an alias file) is a file holding bookmark data, with the Finder's alias flag set and the
+// type 'alis' ('fdrp' for a folder) and the creator 'MACS'. The file is not exchangeable with a Mac, like
+// the data in it.
+// QUIRK: an existing file is replaced, and data made without kCFURLBookmarkCreationSuitableForBookmarkFile
+// is refused with NSCocoaErrorDomain 512. Not documented. Evidence: black-box observation on macOS 26.7.3
+// (x86_64), tier 2, as are the type and creator. Test: tests/bookmark-files.m.
+Boolean CFURLWriteBookmarkDataToFile(CFDataRef bookmarkRef, CFURLRef fileURL, CFURLBookmarkFileCreationOptions options, CFErrorRef *errorRef)
+{
+    if (errorRef != NULL)
+        *errorRef = NULL;
+
+    CFDictionaryRef record = bookmarkRef != NULL ? CFURLBookmarkCopyRecord(bookmarkRef, NULL) : NULL;
+    CFStringRef target = record != NULL ? CFURLBookmarkGetValue(record, CFURLBookmarkForFileKey, CFStringGetTypeID()) : NULL;
+    Boolean folder = target != NULL && CFStringCompare(target, CFSTR("folder"), 0) == kCFCompareEqualTo;
+    Boolean suitable = target != NULL;
+    if (record != NULL)
+        CFRelease(record);
+
+    char path[PATH_MAX];
+    CFStringRef scheme = fileURL != NULL ? CFURLCopyScheme(fileURL) : NULL;
+    Boolean isFile = scheme != NULL && CFStringCompare(scheme, CFSTR("file"), kCFCompareCaseInsensitive) == kCFCompareEqualTo;
+    if (scheme != NULL)
+        CFRelease(scheme);
+    if (!suitable || !isFile || !CFURLGetFileSystemRepresentation(fileURL, true, (UInt8 *)path, sizeof(path)))
+    {
+        CFURLBookmarkFileError(errorRef, 512, 0);
+        return false;
+    }
+
+    // Written beside the destination and moved over it, so a failure leaves what was there.
+    char temporary[PATH_MAX];
+    const char *slash = strrchr(path, '/');
+    int directoryLength = slash != NULL ? (int)(slash - path) + 1 : 0;
+    int fd = -1;
+    for (int attempt = 0; fd < 0 && attempt < 100; attempt++)
+    {
+        if (snprintf(temporary, sizeof(temporary), "%.*s.bookmark-%08x", directoryLength, path, arc4random()) >= (int)sizeof(temporary))
+        {
+            CFURLBookmarkFileWriteError(errorRef, ENAMETOOLONG);
+            return false;
+        }
+        fd = open(temporary, O_WRONLY | O_CREAT | O_EXCL, 0666);
+        if (fd < 0 && errno != EEXIST)
+            break;
+    }
+    if (fd < 0)
+    {
+        CFURLBookmarkFileWriteError(errorRef, errno);
+        return false;
+    }
+
+    UInt8 finderInfo[kFinderInfoSize] = { 0 };
+    memcpy(finderInfo, folder ? "fdrpMACS" : "alisMACS", 8);
+    finderInfo[kFinderFlagsOffset] = kFinderIsAlias >> 8;
+
+    const UInt8 *bytes = CFDataGetBytePtr(bookmarkRef);
+    CFIndex remaining = CFDataGetLength(bookmarkRef);
+    int failure = 0;
+    while (remaining > 0 && failure == 0)
+    {
+        ssize_t written = write(fd, bytes, remaining);
+        if (written >= 0)
+        {
+            bytes += written;
+            remaining -= written;
+        }
+        else if (errno != EINTR)
+        {
+            failure = errno;
+        }
+    }
+    if (failure == 0 && fsetxattr(fd, XATTR_FINDERINFO_NAME, finderInfo, kFinderInfoSize, 0, 0) != 0)
+        failure = errno;
+    if (close(fd) != 0 && failure == 0)
+        failure = errno;
+    if (failure == 0 && rename(temporary, path) != 0)
+        failure = errno;
+    if (failure != 0)
+    {
+        unlink(temporary);
+        CFURLBookmarkFileWriteError(errorRef, failure);
+        return false;
+    }
+    return true;
+}
+
+// The data of a bookmark file. An item that is not one is NSCocoaErrorDomain 256, a missing one 260, as
+// observed on macOS 26.7.3.
+CFDataRef CFURLCreateBookmarkDataFromFile(CFAllocatorRef allocator, CFURLRef fileURL, CFErrorRef *errorRef)
+{
+    if (errorRef != NULL)
+        *errorRef = NULL;
+
+    char path[PATH_MAX];
+    struct stat info;
+    if (fileURL == NULL || !CFURLGetFileSystemRepresentation(fileURL, true, (UInt8 *)path, sizeof(path)))
+    {
+        CFURLBookmarkFileError(errorRef, 256, 0);
+        return NULL;
+    }
+    // Not opened before it is known to be a file: opening a FIFO or a device would block or act on it.
+    if (stat(path, &info) != 0)
+    {
+        cocoaReadError(errorRef, errno);
+        return NULL;
+    }
+    // Bookmark data is small; anything large is not a bookmark file.
+    if (!S_ISREG(info.st_mode) || info.st_size <= (off_t)sizeof(CFURLBookmarkMagic) || info.st_size > 16 * 1024 * 1024)
+    {
+        CFURLBookmarkFileError(errorRef, 256, 0);
+        return NULL;
+    }
+
+    int fd = open(path, O_RDONLY | O_NONBLOCK);
+    if (fd < 0)
+    {
+        cocoaReadError(errorRef, errno);
+        return NULL;
+    }
+    CFMutableDataRef data = CFDataCreateMutable(allocator, 0);
+    UInt8 buffer[4096];
+    ssize_t length;
+    while ((length = read(fd, buffer, sizeof(buffer))) > 0 || (length < 0 && errno == EINTR))
+    {
+        if (length > 0)
+            CFDataAppendBytes(data, buffer, length);
+        if (CFDataGetLength(data) > 16 * 1024 * 1024)
+            break;
+    }
+    close(fd);
+
+    CFDictionaryRef record = NULL;
+    if (length == 0 && CFDataGetLength(data) > (CFIndex)sizeof(CFURLBookmarkMagic) && memcmp(CFDataGetBytePtr(data), CFURLBookmarkMagic, sizeof(CFURLBookmarkMagic)) == 0)
+        record = CFURLBookmarkCopyRecord(data, NULL);
+    if (record == NULL)
+    {
+        CFRelease(data);
+        CFURLBookmarkFileError(errorRef, 256, 0);
+        return NULL;
+    }
+    CFRelease(record);
     return data;
 }
 
@@ -2510,12 +2707,24 @@ static void CFURLReturnError(CFErrorRef cfError, NSError **error)
 
 + (NSData *)bookmarkDataWithContentsOfURL:(NSURL *)bookmarkFileURL error:(NSError **)error
 {
-    return [(NSData *)CFURLCreateBookmarkDataFromFile(kCFAllocatorDefault, (CFURLRef)bookmarkFileURL, (CFErrorRef *)error) autorelease];
+    CFErrorRef cfError = NULL;
+    NSData *data = (NSData *)CFURLCreateBookmarkDataFromFile(kCFAllocatorDefault, (CFURLRef)bookmarkFileURL, &cfError);
+    if (cfError != NULL && error != NULL)
+        *error = [(NSError *)cfError autorelease];
+    else if (cfError != NULL)
+        CFRelease(cfError);
+    return [data autorelease];
 }
 
 + (BOOL)writeBookmarkData:(NSData *)bookmarkData toURL:(NSURL *)bookmarkFileURL options:(NSURLBookmarkFileCreationOptions)options error:(NSError **)error
 {
-    return CFURLWriteBookmarkDataToFile((CFDataRef)bookmarkData, (CFURLRef)bookmarkFileURL, options, (CFErrorRef *)error);
+    CFErrorRef cfError = NULL;
+    Boolean written = CFURLWriteBookmarkDataToFile((CFDataRef)bookmarkData, (CFURLRef)bookmarkFileURL, options, &cfError);
+    if (cfError != NULL && error != NULL)
+        *error = [(NSError *)cfError autorelease];
+    else if (cfError != NULL)
+        CFRelease(cfError);
+    return written;
 }
 
 + (NSDictionary *)resourceValuesForKeys:(NSArray *)keys fromBookmarkData:(NSData *)bookmarkData
@@ -2531,9 +2740,9 @@ static void CFURLReturnError(CFErrorRef cfError, NSError **error)
 // QUIRK: an item that is not an alias file resolves to the URL given, without an error (also a
 // directory, a missing item and a non-file URL), and a symbolic link resolves to its target.
 // The documentation only describes resolving real alias files. Evidence: black-box observation
-// on Mac OS X 10.14.4 and macOS 26.7.3 (tier 2), vd-upstream MC-NSURL-V430A. Alias files made
-// by writeBookmarkData:toURL:options:error: are not supported here, so the quirk is the whole
-// behaviour. Test: nsurl-alias-file-resolution.
+// on Mac OS X 10.14.4 and macOS 26.7.3 (tier 2). Tests: nsurl-alias-file-resolution,
+// tests/bookmark-files.m.
+// An alias file made by writeBookmarkData:toURL:options:error: resolves to the item it names.
 + (id)URLByResolvingAliasFileAtURL:(NSURL *)url options:(NSURLBookmarkResolutionOptions)options error:(NSError **)error
 {
     if (error != NULL)
@@ -2548,7 +2757,19 @@ static void CFURLReturnError(CFErrorRef cfError, NSError **error)
     UInt8 path[PATH_MAX] = { 0 };
     char target[PATH_MAX];
     struct stat info;
-    if (![url isFileURL] || !CFURLGetFileSystemRepresentation((CFURLRef)url, true, path, PATH_MAX) || lstat((const char *)path, &info) != 0 || !S_ISLNK(info.st_mode))
+    if (![url isFileURL] || !CFURLGetFileSystemRepresentation((CFURLRef)url, true, path, PATH_MAX) || lstat((const char *)path, &info) != 0)
+    {
+        return url;
+    }
+    if (CFURLIsAliasFile(path, &info))
+    {
+        NSData *data = [self bookmarkDataWithContentsOfURL:url error:NULL];
+        // An alias file of another kind (a classic alias record) is not resolved here.
+        if (data == nil)
+            return url;
+        return [self URLByResolvingBookmarkData:data options:options relativeToURL:nil bookmarkDataIsStale:NULL error:error];
+    }
+    if (!S_ISLNK(info.st_mode))
     {
         return url;
     }
