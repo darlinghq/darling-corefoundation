@@ -532,25 +532,32 @@ US Locale Fiscal Quarters:
 
 - (NSUInteger)ordinalityOfUnit:(NSCalendarUnit)smaller inUnit:(NSCalendarUnit)larger forDate:(NSDate *)date
 {
-    return CFCalendarGetOrdinalityOfUnit((CFCalendarRef)self, (CFCalendarUnit)smaller, (CFCalendarUnit)larger, [date timeIntervalSinceReferenceDate]);
+    CFIndex ordinality = CFCalendarGetOrdinalityOfUnit((CFCalendarRef)self, (CFCalendarUnit)smaller, (CFCalendarUnit)larger, [date timeIntervalSinceReferenceDate]);
+    return ordinality == kCFNotFound ? NSNotFound : ordinality;
+}
+
+// CF reports "no range" as kCFNotFound, which as an NSUInteger is not NSNotFound.
+static NSRange rangeFromCFRange(CFRange r)
+{
+    return NSMakeRange(r.location == kCFNotFound ? NSNotFound : r.location, r.length == kCFNotFound ? NSNotFound : r.length);
 }
 
 - (NSRange)rangeOfUnit:(NSCalendarUnit)smaller inUnit:(NSCalendarUnit)larger forDate:(NSDate *)date
 {
     CFRange r = CFCalendarGetRangeOfUnit((CFCalendarRef)self, (CFCalendarUnit)smaller, (CFCalendarUnit)larger, [date timeIntervalSinceReferenceDate]);
-    return NSMakeRange(r.location, r.length);
+    return rangeFromCFRange(r);
 }
 
 - (NSRange)minimumRangeOfUnit:(NSCalendarUnit)unit
 {
     CFRange r = CFCalendarGetMinimumRangeOfUnit((CFCalendarRef)self, (CFCalendarUnit)unit);
-    return NSMakeRange(r.location, r.length);
+    return rangeFromCFRange(r);
 }
 
 - (NSRange)maximumRangeOfUnit:(NSCalendarUnit)unit
 {
     CFRange r = CFCalendarGetMaximumRangeOfUnit((CFCalendarRef)self, (CFCalendarUnit)unit);
-    return NSMakeRange(r.location, r.length);
+    return rangeFromCFRange(r);
 }
 
 - (NSDate *)gregorianStartDate
@@ -682,6 +689,12 @@ US Locale Fiscal Quarters:
     CFCalendarSetTimeZone(copy, timeZone);
     CFRelease(locale);
     CFRelease(timeZone);
+    CFDateRef gregorianStart = CFCalendarCopyGregorianStartDate(original);
+    if (gregorianStart)
+    {
+        CFCalendarSetGregorianStartDate(copy, gregorianStart);
+        CFRelease(gregorianStart);
+    }
     // After the locale and time zone: changing either rebuilds the ICU calendar, which resets these two.
     CFCalendarSetFirstWeekday(copy, CFCalendarGetFirstWeekday(original));
     CFCalendarSetMinimumDaysInFirstWeek(copy, CFCalendarGetMinimumDaysInFirstWeek(original));
