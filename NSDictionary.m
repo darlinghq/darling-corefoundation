@@ -15,6 +15,7 @@
 #include <Foundation/NSError.h>
 
 #import "CFInternal.h"
+#import "ForFoundationOnly.h"
 #import "CFSortFunctions.h"
 #import "NSFastEnumerationEnumerator.h"
 #import <Foundation/NSKeyValueObserving.h>
@@ -411,6 +412,11 @@ SINGLETON_RR()
     if (self == mutablePlaceholder)
     {
         CFMutableDictionaryRef mdict = CFDictionaryCreateMutable(kCFAllocatorDefault, cnt, &sNSCFDictionaryKeyCallBacks, &sNSCFDictionaryValueCallBacks);
+        if (cnt > 0)
+        {
+            // CFDictionaryCreateMutable ignores its capacity argument.
+            _CFDictionarySetCapacity(mdict, cnt);
+        }
         for (NSUInteger idx = 0; idx < cnt; idx++)
         {
             CFDictionarySetValue(mdict, copies[idx], objects[idx]);

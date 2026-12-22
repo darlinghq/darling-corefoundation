@@ -10,6 +10,7 @@
 
 #import <Foundation/NSArray.h>
 #import "NSObjectInternal.h"
+#import "ForFoundationOnly.h"
 #import "NSFastEnumerationEnumerator.h"
 
 CF_PRIVATE
@@ -287,6 +288,11 @@ SINGLETON_RR()
     if (self == mutablePlaceholder)
     {
         CFMutableSetRef set = CFSetCreateMutable(kCFAllocatorDefault, cnt, &sNSCFSetCallBacks);
+        if (cnt > 0)
+        {
+            // CFSetCreateMutable ignores its capacity argument.
+            _CFSetSetCapacity(set, cnt);
+        }
 
         for (int i = 0; i < cnt; i++)
         {
