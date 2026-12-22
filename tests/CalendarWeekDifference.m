@@ -50,7 +50,7 @@ int main(void)
         check_result("decompose 2021-02-10 week fields",
                      [c yearForWeekOfYear] == 2021 && [c weekOfYear] == 7 && [c weekOfMonth] == 2 && [c day] == 10);
 
-        // Nanosecond ('S') is counted in ICU milliseconds, so use a whole number of them.
+        // 1.5 s is exact in a double; calendar-nanosecond.m covers finer remainders.
         NSDate *from = [NSDate dateWithTimeIntervalSince1970:kStart];
         NSDate *to = [NSDate dateWithTimeIntervalSince1970:kStart + 1.5];
         c = [calendar components:NSCalendarUnitSecond | NSCalendarUnitNanosecond fromDate:from toDate:to options:0];

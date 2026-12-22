@@ -14,6 +14,8 @@
 #import <Foundation/NSString.h>
 #import "NSCalendarInternal.h"
 #import "NSObjectInternal.h"
+#include <math.h>
+#include <stdlib.h>
 
 NSString *const NSCalendarDayChangedNotification = @"NSCalendarDayChangedNotification";
 
@@ -433,17 +435,71 @@ US Locale Fiscal Quarters:
     CFAbsoluteTime startingAT = [startingDate timeIntervalSinceReferenceDate];
     CFAbsoluteTime resultAT = [resultDate timeIntervalSinceReferenceDate];
 
+    // CF counts nanoseconds as int milliseconds, so take them from the dates and ask it for seconds.
+    const int64_t perSecond = NSEC_PER_SEC;
+    BOOL wantsNanosecond = (unitFlags & NSCalendarUnitNanosecond) != 0;
+    BOOL onlyNanosecond = wantsNanosecond &&
+        (unitFlags & ~(NSUInteger)(NSCalendarUnitNanosecond | NSCalendarUnitCalendar | NSCalendarUnitTimeZone)) == 0;
+    NSUInteger cfFlags = unitFlags;
+    double wholeSeconds = 0;
+    int64_t nanosecond = 0;
+    if (wantsNanosecond)
+    {
+        double interval = resultAT - startingAT;
+        if (!isfinite(interval))
+        {
+            return nil;
+        }
+        nanosecond = llround(modf(interval, &wholeSeconds) * perSecond);
+        if (llabs(nanosecond) == perSecond)
+        {
+            wholeSeconds += copysign(1, interval);
+            nanosecond = 0;
+        }
+        cfFlags &= ~(NSUInteger)NSCalendarUnitNanosecond;
+        if (!onlyNanosecond)
+        {
+            cfFlags |= NSCalendarUnitSecond;
+        }
+        // Same larger units, and no rounding in CF that could disagree with the remainder.
+        startingAT = floor(startingAT);
+        resultAT = startingAT + wholeSeconds;
+    }
+
     char format[MAX_COMPS];
     int componentVector[MAX_COMPS];
     int *v[MAX_COMPS];
-    int count = makeCFCalendarComponentsVector(unitFlags, componentVector, v, format);
+    int count = makeCFCalendarComponentsVector(cfFlags, componentVector, v, format);
 
-    if (!_CFCalendarGetComponentDifferenceV((CFCalendarRef)self, startingAT, resultAT, (CFOptionFlags)opts, format, v, count))
+    if (!onlyNanosecond && !_CFCalendarGetComponentDifferenceV((CFCalendarRef)self, startingAT, resultAT, (CFOptionFlags)opts, format, v, count))
     {
         return nil;
     }
 
-    return componentsFromVector(self, unitFlags, componentVector);
+    NSDateComponents *comps = componentsFromVector(self, cfFlags, componentVector);
+    if (wantsNanosecond)
+    {
+        // Seconds the caller did not ask for belong to the nanosecond field.
+        if ((unitFlags & NSCalendarUnitSecond) == 0)
+        {
+            double seconds = onlyNanosecond ? wholeSeconds : [comps second];
+            if (fabs(seconds) >= INT64_MAX / perSecond)
+            {
+                return nil;
+            }
+            nanosecond += (int64_t)seconds * perSecond;
+            if (nanosecond > NSIntegerMax || nanosecond < NSIntegerMin)
+            {
+                return nil;
+            }
+            if (!onlyNanosecond)
+            {
+                [comps setSecond:NSDateComponentUndefined];
+            }
+        }
+        [comps setNanosecond:nanosecond];
+    }
+    return comps;
 }
 
 - (NSDate *)dateByAddingComponents:(NSDateComponents *)comps toDate:(NSDate *)date options:(NSUInteger)opts
