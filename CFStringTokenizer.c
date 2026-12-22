@@ -14,6 +14,7 @@
 #include <unicode/uchar.h>
 #include <unicode/ustring.h>
 #include <unicode/utf16.h>
+#include "CFStringTokenizerCache.h"
 
 #define TYPE_MASK 0x000000FF
 
@@ -58,20 +59,6 @@ static UChar *__CFStringTokenizerCopyText(CFStringRef string, CFRange range) {
     CFStringGetCharacters(string, range, (UniChar *)text);
     text[range.length] = 0;
     return text;
-}
-
-// GUESS: a paragraph token runs up to and including its separator, and the separators are CR, LF,
-// CRLF and U+2029 (not NEL or U+2028). The separator set is the one CFStringGetParagraphBounds uses
-// in this repository (isALineSeparatorTypeCharacter with includeLineEndings false, CFString.c)
-// and documents publicly; the tokenizer reference says neither for the paragraph unit.
-static UBreakIterator *__CFStringTokenizerOpenParagraphIterator(const UChar *text, CFIndex len) {
-    static const char rules[] = "$Sep = [\\u000A\\u000D\\u2029];\n"
-                                "[^$Sep]* (\\u000D \\u000A | $Sep) | [^$Sep]+;\n";
-    UChar urules[sizeof(rules)];
-    u_uastrcpy(urules, rules);
-    UParseError parseError;
-    UErrorCode err = U_ZERO_ERROR;
-    return ubrk_openRules(urules, -1, text, len, &parseError, &err);
 }
 
 static CFStringTokenizerTokenType __CFStringTokenizerInvalidateToken(struct __CFStringTokenizer *tokenizer) {
@@ -194,11 +181,9 @@ CFStringTokenizerRef CFStringTokenizerCreate(CFAllocatorRef allocator, CFStringR
         return NULL;
     }
     if ((options & TYPE_MASK) == kCFStringTokenizerUnitParagraph) {
-        tokenizer->_break_itr = __CFStringTokenizerOpenParagraphIterator(tokenizer->_text, range.length);
-    } else {
-        UErrorCode err = U_ZERO_ERROR;
-        tokenizer->_break_itr = ubrk_open(type, cstr, tokenizer->_text, range.length, &err);
+        type = __CFSTCACHE_PARAGRAPH;
     }
+    tokenizer->_break_itr = __CFSTCopyBreakIterator(type, cstr, tokenizer->_text, (int32_t)range.length);
 
     if (tokenizer->_break_itr == NULL) {
         CFRelease(tokenizer);
