@@ -839,11 +839,9 @@ SINGLETON_RR()
     if (self == mutablePlaceholder)
     {
         CFMutableArrayRef array = CFArrayCreateMutable(kCFAllocatorDefault, cnt, &sNSCFArrayCallBacks);
-        for (CFIndex idx = 0; idx < cnt; idx++)
-        {
-            id object = objects[idx];
-            CFArrayInsertValueAtIndex(array, idx, (const void *)object);
-        }
+        // One bulk insert sizes the store once; CFArrayCreateMutable leaves it empty.
+        if (cnt > 0)
+            CFArrayReplaceValues(array, CFRangeMake(0, 0), (const void **)objects, cnt);
         return (id)array;
     }
     else
