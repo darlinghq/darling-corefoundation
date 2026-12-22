@@ -42,6 +42,28 @@ int main(void)
         check_difference(calendar, NSCalendarUnitWeekOfYear, 24, 3, 3);
         check_difference(calendar, NSCalendarUnitWeekOfYear, 424, 60, 4);
 
+        // Month must not absorb the week-based years: 104 weeks and 10 days are two of them and no whole month.
+        NSDateComponents *y = [calendar components:NSCalendarUnitYearForWeekOfYear | NSCalendarUnitMonth
+                                          fromDate:[NSDate dateWithTimeIntervalSince1970:kStart]
+                                            toDate:[NSDate dateWithTimeIntervalSince1970:kStart + (104 * 7 + 10) * kSecondsPerDay]
+                                           options:0];
+        printf("yearForWeekOfYear %ld month %ld\n", (long)[y yearForWeekOfYear], (long)[y month]);
+        check_result("yearForWeekOfYear+month over two years", y != nil && [y yearForWeekOfYear] == 2 && [y month] == 0);
+
+        // Adding a difference back must give the end date, so adding takes the week-based years before month too.
+        static const struct { int start, length; } trips[] = { { 2472, 558 }, { 3513, 1426 }, { 0, 738 } };
+        for (size_t i = 0; i < sizeof(trips) / sizeof(trips[0]); i++)
+        {
+            NSDate *a = [NSDate dateWithTimeIntervalSince1970:kStart + trips[i].start * kSecondsPerDay];
+            NSDate *b = [a dateByAddingTimeInterval:trips[i].length * kSecondsPerDay];
+            NSDateComponents *d = [calendar components:NSCalendarUnitYearForWeekOfYear | NSCalendarUnitMonth | NSCalendarUnitDay
+                                              fromDate:a toDate:b options:0];
+            NSDate *back = [calendar dateByAddingComponents:d toDate:a options:0];
+            printf("round trip %d+%d: %ld years %ld months %ld days, off by %.0f days\n", trips[i].start, trips[i].length,
+                   (long)[d yearForWeekOfYear], (long)[d month], (long)[d day], [back timeIntervalSinceDate:b] / kSecondsPerDay);
+            check_result("yearForWeekOfYear+month+day round trip", back != nil && [back isEqualToDate:b]);
+        }
+
         // Decomposition reads the same reordered vector; 2021-02-10 is a Wednesday.
         NSDate *date = [NSDate dateWithTimeIntervalSince1970:kStart + 40 * kSecondsPerDay];
         NSDateComponents *c = [calendar components:NSCalendarUnitYearForWeekOfYear | NSCalendarUnitWeekOfYear |
@@ -49,6 +71,8 @@ int main(void)
                                           fromDate:date];
         check_result("decompose 2021-02-10 week fields",
                      [c yearForWeekOfYear] == 2021 && [c weekOfYear] == 7 && [c weekOfMonth] == 2 && [c day] == 10);
+        c = [calendar components:NSCalendarUnitYear | NSCalendarUnitYearForWeekOfYear | NSCalendarUnitMonth fromDate:date];
+        check_result("decompose 2021-02-10 years and month", [c year] == 2021 && [c yearForWeekOfYear] == 2021 && [c month] == 2);
 
         // Nanosecond ('S') is counted in ICU milliseconds, so use a whole number of them.
         NSDate *from = [NSDate dateWithTimeIntervalSince1970:kStart];
