@@ -91,6 +91,13 @@ static LD f_mixmany(long a, long b, long c, long d, long e, long f, LD x) { retu
 
 int main(void)
 {
+    // The calls below pass even if the parser drops field padding or widens int.
+    NSUInteger size = 0, alignment = 0;
+    __NSGetSizeAndAlignment("i", &size, &alignment, 0);
+    report("size of int", size == 4);
+    size = alignment = 0;
+    __NSGetSizeAndAlignment("{?=cic}", &size, &alignment, 0);
+    report("size of a padded struct", size == 12);
     {   L2 p = {1, 2}, q = {10, 20}, r; const char *t[] = { "{L2=qq}", "{L2=qq}" }; const void *v[] = { &p, &q };
         invoke(f_l2, "{L2=qq}", t, v, 2, &r); IS("16-byte INTEGER struct", r.a == 11 && r.b == 22); }
     {   D2 p = {1.5, 2.5}, r; double k = 2; const char *t[] = { "{D2=dd}", "d" }; const void *v[] = { &p, &k };

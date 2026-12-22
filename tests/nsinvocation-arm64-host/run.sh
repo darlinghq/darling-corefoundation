@@ -3,8 +3,8 @@
 # Builds and runs the arm64 host tests (invoke.c, forward.c) natively on an arm64 Darwin host
 # (a Mac). The code under test is extracted from the CoreFoundation sources at build time:
 # the argument classification and placement helpers from NSMethodSignature.m,
-# __NSGetSizeAndAlignment from NSObjCRuntime.m, and the arm64 parts of NSInvoke-x86.S and
-# CFForwardingPrep.S.
+# __NSGetSizeAndAlignment from NSObjCRuntime.m (with the static parser it calls), and the arm64
+# parts of NSInvoke-x86.S and CFForwardingPrep.S.
 # Usage: run.sh [scratch-dir]   (needs clang and python3)
 set -e
 here=$(cd "$(dirname "$0")" && pwd)
@@ -12,15 +12,15 @@ src=$(cd "$here/../.." && pwd)
 out=${1:-$(mktemp -d)}
 mkdir -p "$out"
 python3 - "$src" "$out" <<'PY'
-import sys
+import re, sys
 src, out = sys.argv[1] + '/', sys.argv[2] + '/'
 ms = open(src + 'NSMethodSignature.m').read()
 start = ms.index('#if defined(__arm64__)\n// Flattens')
 end = ms.index('#endif\n\n// The arm64, x86_64 and i386 ABIs')
 helpers = ms[start + len('#if defined(__arm64__)\n'):end]
 rt = open(src + 'NSObjCRuntime.m').read()
-gs = rt[rt.index('const char *__NSGetSizeAndAlignment('):rt.index('const char *NSGetSizeAndAlignment(')]
-gs = gs.replace('@throw [NSException exceptionWithName:NSInvalidArgumentException reason:nil userInfo:nil];', 'abort();')
+gs = rt[rt.index('static const char *skipObjectAnnotation('):rt.index('const char *NSGetSizeAndAlignment(')]
+gs = re.sub(r'@throw \[NSException [^\]]*\];', 'abort();', gs)
 consts = {'CHR': 'c', 'SHT': 's', 'INT': 'i', 'LNG': 'l', 'LNG_LNG': 'q', 'UCHR': 'C', 'USHT': 'S', 'UINT': 'I',
           'ULNG': 'L', 'ULNG_LNG': 'Q', 'BOOL': 'B', 'FLT': 'f', 'DBL': 'd', 'LNG_DBL': 'D', 'VOID': 'v',
           'CHARPTR': '*', 'ID': '@', 'CLASS': '#', 'SEL': ':', 'PTR': '^', 'UNDEF': '?', 'ARY_B': '[',

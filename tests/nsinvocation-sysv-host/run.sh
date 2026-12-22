@@ -4,7 +4,8 @@
 # (invoke32.c, forward32.c) when 32-bit code can be built, on a Linux x86_64 host.
 # The code under test is extracted from the CoreFoundation sources at build time:
 # the classification helpers from NSMethodSignature.m, __NSGetSizeAndAlignment from
-# NSObjCRuntime.m, and the x86_64 parts of NSInvoke-x86.S and CFForwardingPrep.S.
+# NSObjCRuntime.m (with the static parser it calls), and the x86_64 parts of NSInvoke-x86.S and
+# CFForwardingPrep.S.
 # Usage: run.sh [scratch-dir]   (run from anywhere; needs clang and python3)
 set -e
 here=$(cd "$(dirname "$0")" && pwd)
@@ -12,7 +13,7 @@ src=$(cd "$here/../.." && pwd)
 out=${1:-$(mktemp -d)}
 mkdir -p "$out"
 python3 - "$src" "$out" <<'PY'
-import sys
+import re, sys
 src, out = sys.argv[1] + '/', sys.argv[2] + '/'
 ms = open(src + 'NSMethodSignature.m').read()
 def between(text, start, end):
@@ -25,8 +26,8 @@ classify = '// System V AMD64' + classify
 i386 = between(ms, '#if defined(__i386__)\n// i386 (Darwin) results', '#endif\n\n@implementation NSMethodSignature')
 i386 = '// i386 (Darwin) results' + i386
 rt = open(src + 'NSObjCRuntime.m').read()
-gs = rt[rt.index('const char *__NSGetSizeAndAlignment('):rt.index('const char *NSGetSizeAndAlignment(')]
-gs = gs.replace('@throw [NSException exceptionWithName:NSInvalidArgumentException reason:nil userInfo:nil];', 'abort();')
+gs = rt[rt.index('static const char *skipObjectAnnotation('):rt.index('const char *NSGetSizeAndAlignment(')]
+gs = re.sub(r'@throw \[NSException [^\]]*\];', 'abort();', gs)
 consts = {'CHR': 'c', 'SHT': 's', 'INT': 'i', 'LNG': 'l', 'LNG_LNG': 'q', 'UCHR': 'C', 'USHT': 'S', 'UINT': 'I',
           'ULNG': 'L', 'ULNG_LNG': 'Q', 'BOOL': 'B', 'FLT': 'f', 'DBL': 'd', 'LNG_DBL': 'D', 'VOID': 'v',
           'CHARPTR': '*', 'ID': '@', 'CLASS': '#', 'SEL': ':', 'PTR': '^', 'UNDEF': '?', 'ARY_B': '[',
