@@ -525,6 +525,19 @@ SINGLETON_RR()
 #if __BLOCKS__
 - (void)enumerateObjectsWithOptions:(NSEnumerationOptions)opts usingBlock:(void (^)(id obj, BOOL *stop))block
 {
+    if (!(opts & (NSEnumerationConcurrent | NSEnumerationReverse)))
+    {
+        BOOL stop = NO;
+        for (id obj in self)
+        {
+            block(obj, &stop);
+            if (stop)
+            {
+                break;
+            }
+        }
+        return;
+    }
     [[self allObjects] enumerateObjectsWithOptions:opts usingBlock:^(id obj, NSUInteger idx, BOOL *stop){
         block(obj, stop);
     }];

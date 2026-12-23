@@ -13,7 +13,9 @@
 #import <Foundation/NSSet.h>
 #import <Foundation/NSURL.h>
 #include <Foundation/NSError.h>
+#include <stdint.h>
 
+#import "CFBasicHash.h"
 #import "CFInternal.h"
 #import "ForFoundationOnly.h"
 #import "CFSortFunctions.h"
@@ -26,6 +28,78 @@ CF_EXPORT Boolean _CFDictionaryIsMutable(CFDictionaryRef ref);
 CF_EXPORT void _CFDictionarySetKVOBit(CFDictionaryRef hc, CFIndex bit);
 CF_EXPORT NSUInteger _CFDictionaryFastEnumeration(CFDictionaryRef hc, NSFastEnumerationState *state, id __unsafe_unretained stackbuffer[], NSUInteger count);
 CF_EXPORT CFDataRef _CFPropertyListCreateXMLData(CFAllocatorRef allocator, CFPropertyListRef propertyList, Boolean checkValidPlist);
+extern void objc_enumerationMutation(id obj);
+
+static const NSUInteger kDictStackObjectsSize = 64;
+
+static id *grow_dict_buf(id *buf, id *stack_buf, NSUInteger count, NSUInteger *cap_io)
+{
+    if (*cap_io > SIZE_MAX / 2 / sizeof(id))
+    {
+        return NULL;
+    }
+    NSUInteger newCap = (*cap_io) * 2;
+    id *tmp = (buf == stack_buf)
+        ? malloc(sizeof(id) * newCap)
+        : realloc(buf, sizeof(id) * newCap);
+    if (tmp == NULL)
+    {
+        return NULL;
+    }
+    if (buf == stack_buf)
+    {
+        memcpy(tmp, stack_buf, sizeof(id) * count);
+    }
+    *cap_io = newCap;
+    return tmp;
+}
+
+static NSArray *copy_cfdict_elements(CFDictionaryRef dict, BOOL wantKeys)
+{
+    NSUInteger count = CFDictionaryGetCount(dict);
+    if (count == 0)
+    {
+        return [NSArray array];
+    }
+    if (count > SIZE_MAX / sizeof(id))
+    {
+        [NSException raise:NSMallocException format:@"unable to allocate space to store %lu objects", (unsigned long)count];
+        return nil;
+    }
+    id stack_objects[kDictStackObjectsSize];
+    id *buf = stack_objects;
+    if (count > kDictStackObjectsSize)
+    {
+        buf = malloc(sizeof(id) * count);
+        if (buf == NULL)
+        {
+            [NSException raise:NSMallocException format:@"unable to allocate space to store %lu objects", (unsigned long)count];
+            return nil;
+        }
+    }
+
+    NSArray *array = nil;
+    @try
+    {
+        if (wantKeys)
+        {
+            CFDictionaryGetKeysAndValues(dict, (const void **)buf, NULL);
+        }
+        else
+        {
+            CFDictionaryGetKeysAndValues(dict, NULL, (const void **)buf);
+        }
+        array = [[NSArray alloc] initWithObjects:buf count:count];
+    }
+    @finally
+    {
+        if (buf != stack_objects)
+        {
+            free(buf);
+        }
+    }
+    return [array autorelease];
+}
 
 @interface NSDictionary (Internal)
 + (id)newWithContentsOf:(id)source immutable:(BOOL)immutable;
@@ -157,8 +231,47 @@ static CFComparisonResult __NSCompareValuesUsingSelector(CFIndex i1, CFIndex i2,
 
 - (NSUInteger)countByEnumeratingWithState:(NSFastEnumerationState *)state objects:(id __unsafe_unretained [])buffer count:(NSUInteger)len
 {
-    // this is technically incorrect and should be refactored to use [self keyEnumerator] instead and manage it's own state
-    return [[self allKeys] countByEnumeratingWithState:state objects:buffer count:len];
+    if (buffer == NULL && len != 0)
+    {
+        [NSException raise:NSInvalidArgumentException format:@"Cannot enumerate into NULL buffer"];
+        return 0;
+    }
+    if (state->state == 1)
+    {
+        return 0;
+    }
+
+    NSEnumerator *enumerator;
+    if (state->state == 0)
+    {
+        state->mutationsPtr = &state->extra[0];
+        enumerator = [self keyEnumerator];
+        if (enumerator == nil)
+        {
+            state->state = 1;
+            return 0;
+        }
+        memcpy(&state->extra[1], &enumerator, sizeof(enumerator));
+        state->state = 2;
+    }
+    else
+    {
+        memcpy(&enumerator, &state->extra[1], sizeof(enumerator));
+    }
+
+    state->itemsPtr = buffer;
+    NSUInteger returnedLength = 0;
+    while (returnedLength < len)
+    {
+        id key = [enumerator nextObject];
+        if (key == nil)
+        {
+            state->state = 1;
+            break;
+        }
+        buffer[returnedLength++] = key;
+    }
+    return returnedLength;
 }
 
 - (CFTypeID)_cfTypeID
@@ -835,18 +948,37 @@ SINGLETON_RR()
 
 - (NSArray *)allKeys
 {
-    NSUInteger count = [self count];
-    NSMutableArray *keys = [[NSMutableArray alloc] initWithCapacity:count];
-    NSEnumerator *enumerator = [self keyEnumerator];
-    id key = nil;
+    id stack_objects[kDictStackObjectsSize];
+    id * volatile keys = stack_objects;
+    NSUInteger cap = kDictStackObjectsSize;
+    NSUInteger n = 0;
+    NSArray *retval = nil;
 
-    while (key = [enumerator nextObject])
+    @try
     {
-        [keys addObject:key];
+        for (id key in self)
+        {
+            if (n == cap)
+            {
+                id *tmp = grow_dict_buf(keys, stack_objects, n, &cap);
+                if (tmp == NULL)
+                {
+                    [NSException raise:NSMallocException format:@"unable to allocate space to store dictionary keys"];
+                    return nil;
+                }
+                keys = tmp;
+            }
+            keys[n++] = key;
+        }
+        retval = [[NSArray alloc] initWithObjects:keys count:n];
     }
-
-    NSArray *retval = [keys copy];
-    [keys release];
+    @finally
+    {
+        if (keys != stack_objects)
+        {
+            free(keys);
+        }
+    }
     return [retval autorelease];
 }
 
@@ -872,17 +1004,37 @@ SINGLETON_RR()
 
 - (NSArray *)allValues
 {
-    NSArray *keys = [self allKeys];
-    NSMutableArray *values = [[NSMutableArray alloc] initWithCapacity:[keys count]];
+    id stack_objects[kDictStackObjectsSize];
+    id * volatile values = stack_objects;
+    NSUInteger cap = kDictStackObjectsSize;
+    NSUInteger n = 0;
+    NSArray *retval = nil;
 
-    for (id key in keys)
+    @try
     {
-        id value = [self objectForKey:key];
-        [values addObject:value];
+        for (id key in self)
+        {
+            if (n == cap)
+            {
+                id *tmp = grow_dict_buf(values, stack_objects, n, &cap);
+                if (tmp == NULL)
+                {
+                    [NSException raise:NSMallocException format:@"unable to allocate space to store dictionary values"];
+                    return nil;
+                }
+                values = tmp;
+            }
+            values[n++] = [self objectForKey:key];
+        }
+        retval = [[NSArray alloc] initWithObjects:values count:n];
     }
-
-    NSArray *retval = [values copy];
-    [values release];
+    @finally
+    {
+        if (values != stack_objects)
+        {
+            free(values);
+        }
+    }
     return [retval autorelease];
 }
 
@@ -1164,6 +1316,21 @@ static NSString *_getDescription(id obj, id locale, int level)
 #if __BLOCKS__
 - (void)enumerateKeysAndObjectsWithOptions:(NSEnumerationOptions)opts usingBlock:(void (^)(id key, id obj, BOOL *stop))block
 {
+    if (!(opts & (NSEnumerationConcurrent | NSEnumerationReverse)))
+    {
+        BOOL stop = NO;
+        for (id key in self)
+        {
+            id obj = [self objectForKey:key];
+            block(key, obj, &stop);
+            if (stop)
+            {
+                break;
+            }
+        }
+        return;
+    }
+
     NSArray *keys = nil;
     if (opts & NSEnumerationReverse)
     {
@@ -1456,6 +1623,39 @@ static NSString *_getDescription(id obj, id locale, int level)
 {
     CFDictionaryGetKeysAndValues((CFDictionaryRef)self, (const void **)keys, (const void **)objects);
 }
+
+- (NSArray *)allKeys
+{
+    return copy_cfdict_elements((CFDictionaryRef)self, YES);
+}
+
+- (NSArray *)allValues
+{
+    return copy_cfdict_elements((CFDictionaryRef)self, NO);
+}
+
+#if __BLOCKS__
+- (void)enumerateKeysAndObjectsWithOptions:(NSEnumerationOptions)opts usingBlock:(void (^)(id key, id obj, BOOL *stop))block
+{
+    if (opts & (NSEnumerationConcurrent | NSEnumerationReverse))
+    {
+        [super enumerateKeysAndObjectsWithOptions:opts usingBlock:block];
+        return;
+    }
+    if (CFDictionaryGetCount((CFDictionaryRef)self) == 0)
+    {
+        return;
+    }
+    if (!CFBasicHashApplyChecked((CFConstBasicHashRef)self, ^(CFBasicHashBucket bkt) {
+        BOOL stop = NO;
+        block((id)bkt.weak_key, (id)bkt.weak_value, &stop);
+        return (Boolean)!stop;
+    }))
+    {
+        objc_enumerationMutation(self);
+    }
+}
+#endif /* __BLOCKS__ */
 
 - (id)mutableCopyWithZone:(NSZone *)zone
 {
