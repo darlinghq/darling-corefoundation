@@ -35,6 +35,9 @@
 #include <unicode/uloc.h>
 #include <stdlib.h>
 #include <ctype.h>
+#if DEPLOYMENT_TARGET_MACOSX
+#include <mach-o/dyld_priv.h>
+#endif
 
 static CFStringRef _CFBundleCopyLanguageFoundInLocalizations(CFArrayRef localizations, CFStringRef language);
 
@@ -438,10 +441,27 @@ static CFArrayRef _CFBundleCopyLProjDirectoriesForURL(CFAllocatorRef allocator, 
     return (CFArrayRef)result;
 }
 
+// QUIRK: whether the development region (CFBundleDevelopmentRegion) counts as one of a bundle's
+// localizations even when the bundle has no Base.lproj. Not documented. Evidence: black-box
+// observation (tier 2). On macOS 26.7.3 (x86_64) a program built against the macOS 13 SDK or later
+// gets the development region appended to CFBundleCopyBundleLocalizations(): a bundle with only
+// es.lproj and zh-Hans.lproj and English as its development region gives English to an English
+// user, and its strings fall back to their keys. A program built against the macOS 12 SDK or earlier
+// does not, and gets the bundle's first localization instead; macOS 10.14.4 does that for every
+// program. Test: tests/BundleDevelopmentRegion.c (run it built against both kinds of SDK).
+static Boolean _CFBundleDevelopmentRegionIsAlwaysALocalization(void) {
+#if DEPLOYMENT_TARGET_MACOSX
+    uint32_t sdk = dyld_get_program_sdk_version();
+    return sdk != 0 && sdk >= 0x000d0000; // macOS 13.0, packed as dyld reports it
+#else
+    return false;
+#endif
+}
+
 /* This function returns:
     1. The predefined localizations in the Info.plist (CFBundleLocalizations)
     2. Additionally, the .lproj directories inside the bundle
-    3. Additionally, the development region of the bundle (CFBundleDevelopmentRegion) -- although if it's already in #1, or #2, we don't append it again
+    3. Additionally, the development region of the bundle (CFBundleDevelopmentRegion) -- although if it's already in #1, or #2, we don't append it again. Only for a bundle with a Base.lproj, unless the program was built against the macOS 13 SDK or later (see _CFBundleDevelopmentRegionIsAlwaysALocalization())
     4. As an ultimate fallback, an empty array
  
  This doesn't attempt to include a list of localizations supported by a bundle by way of a fallback path; e.g., if the bundle has en_GB then we do not include en_IN (which falls back to en_GB if not present).
@@ -498,7 +518,7 @@ CF_EXPORT CFArrayRef CFBundleCopyBundleLocalizations(CFBundleRef bundle) {
     if (result) {
         if (developmentLocalization) {
             CFRange entireRange = CFRangeMake(0, CFArrayGetCount(result));
-            if (CFArrayContainsValue(result, entireRange, _CFBundleBaseDirectory)) {
+            if (CFArrayContainsValue(result, entireRange, _CFBundleBaseDirectory) || _CFBundleDevelopmentRegionIsAlwaysALocalization()) {
                 // Base.lproj contains localizations for the development region. Insert the development region into the existing array if there isn't already a match so that resource lookup doesn't default to another language.
                 // We need to make sure that we don't add "en" if "English" exists. (14006652)
                 CFStringRef foundInLocalizations = _CFBundleCopyLanguageFoundInLocalizations(result, developmentLocalization);
