@@ -103,6 +103,7 @@ set(cf_c_sources
 	CFURLAccess.c
 	CFURL.c
 	CFURLConstants.c
+	CFURLResourceKeys.c
 	CFUserNotification.c
 	CFUtilities.c
 	CFUUID.c
