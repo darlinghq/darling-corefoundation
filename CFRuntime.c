@@ -512,6 +512,8 @@ CFTypeID CFGetTypeID(CFTypeRef cf) {
 }
 
 CFStringRef CFCopyTypeIDDescription(CFTypeID type) {
+    // CoreGraphics and others use a class as the type ID, which isn't in the table.
+    if (type >= __CFRuntimeClassTableSize) return CFStringCreateWithCString(kCFAllocatorSystemDefault, class_getName((Class)type), kCFStringEncodingUTF8);
     CFAssert2((NULL != __CFRuntimeClassTable[type]) && __kCFNotATypeTypeID != type && __kCFTypeTypeID != type, __kCFLogAssertion, "%s(): type %d is not a CF type ID", __PRETTY_FUNCTION__, type);
     return CFStringCreateWithCString(kCFAllocatorSystemDefault, __CFRuntimeClassTable[type]->className, kCFStringEncodingASCII);
 }
