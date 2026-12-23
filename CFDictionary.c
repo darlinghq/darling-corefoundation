@@ -585,11 +585,15 @@ CF_EXPORT void _CFDictionarySetCapacity(CFMutableHashRef hc, CFIndex cap) {
 }
 
 CF_INLINE CFIndex __CFDictionaryGetKVOBit(CFHashRef hc) {
-    return __CFBitfieldGetValue(((CFRuntimeBase *)hc)->_cfinfo[CF_INFO_BITS], 0, 0);
+    return (CFIndex)(__atomic_load_n(&((CFRuntimeBase *)hc)->_cfinfo[CF_INFO_BITS], __ATOMIC_ACQUIRE) & 0x1u);
 }
 
 CF_INLINE void __CFDictionarySetKVOBit(CFHashRef hc, CFIndex bit) {
-    __CFBitfieldSetValue(((CFRuntimeBase *)hc)->_cfinfo[CF_INFO_BITS], 0, 0, ((uintptr_t)bit & 0x1));
+    if (bit) {
+        __atomic_fetch_or(&((CFRuntimeBase *)hc)->_cfinfo[CF_INFO_BITS], (uint8_t)0x1u, __ATOMIC_RELEASE);
+    } else {
+        __atomic_fetch_and(&((CFRuntimeBase *)hc)->_cfinfo[CF_INFO_BITS], (uint8_t)~0x1u, __ATOMIC_RELEASE);
+    }
 }
 
 // This function is for Foundation's benefit; no one else should use it.
