@@ -35,6 +35,7 @@ CF_EXPORT NSUInteger _CFSetFastEnumeration(CFSetRef set, NSFastEnumerationState 
 
 static const NSUInteger kRemoveAllObjectsStackSize = 32;
 static const NSUInteger kSetStackObjectsSize = 64;
+static const NSUInteger kSetPresizeMax = (1UL << 24);
 
 static id *grow_object_buf(id *buf, id *stack_buf, NSUInteger count, NSUInteger *cap_io)
 {
@@ -1059,6 +1060,165 @@ SINGLETON_RR()
         }
     }
     return [array autorelease];
+}
+
+- (void)minusSet:(NSSet *)other
+{
+    if (!_CFSetIsMutable((CFSetRef)self))
+    {
+        NSInvalidMutation();
+        return;
+    }
+    if (other == nil || CFSetGetCount((CFSetRef)self) == 0)
+    {
+        return;
+    }
+    if (other == self)
+    {
+        CFSetRemoveAllValues((CFMutableSetRef)self);
+        return;
+    }
+    if ([other count] == 0)
+    {
+        return;
+    }
+    for (id obj in other)
+    {
+        if (obj != nil)
+        {
+            CFSetRemoveValue((CFMutableSetRef)self, (const void *)obj);
+        }
+    }
+}
+
+- (void)intersectSet:(NSSet *)other
+{
+    if (!_CFSetIsMutable((CFSetRef)self))
+    {
+        NSInvalidMutation();
+        return;
+    }
+    if (other == self)
+    {
+        return;
+    }
+    if (CFSetGetCount((CFSetRef)self) == 0)
+    {
+        return;
+    }
+    if (other == nil || [other count] == 0)
+    {
+        CFSetRemoveAllValues((CFMutableSetRef)self);
+        return;
+    }
+    // Re-read after [other count], which may have mutated self.
+    NSUInteger count = CFSetGetCount((CFSetRef)self);
+    if (count == 0)
+    {
+        return;
+    }
+    id stack_objects[kSetStackObjectsSize];
+    id *objects = stack_objects;
+    if (count > kSetStackObjectsSize)
+    {
+        objects = malloc(sizeof(id) * count);
+        if (objects == NULL)
+        {
+            [NSException raise:NSMallocException format:@"unable to allocate space to store %lu objects", (unsigned long)count];
+            return;
+        }
+    }
+    volatile NSUInteger retained = 0;
+    @try
+    {
+        CFSetGetValues((CFSetRef)self, (const void **)objects);
+        for (NSUInteger idx = 0; idx < count; idx++)
+        {
+            objects[idx] = [objects[idx] retain];
+            retained++;
+        }
+        for (NSUInteger idx = 0; idx < count; idx++)
+        {
+            if ([other member:objects[idx]] == nil)
+            {
+                CFSetRemoveValue((CFMutableSetRef)self, (const void *)objects[idx]);
+            }
+        }
+    }
+    @finally
+    {
+        for (NSUInteger idx = 0; idx < retained; idx++)
+        {
+            [objects[idx] release];
+        }
+        if (objects != stack_objects && objects != NULL)
+        {
+            free(objects);
+        }
+    }
+}
+
+- (void)unionSet:(NSSet *)other
+{
+    if (!_CFSetIsMutable((CFSetRef)self))
+    {
+        NSInvalidMutation();
+        return;
+    }
+    if (other == self || other == nil)
+    {
+        return;
+    }
+    NSUInteger otherCount = [other count];
+    if (otherCount == 0)
+    {
+        return;
+    }
+    if (CFSetGetCount((CFSetRef)self) == 0 && otherCount <= kSetPresizeMax)
+    {
+        _CFSetSetCapacity((CFMutableSetRef)self, otherCount);
+    }
+    for (id obj in other)
+    {
+        if (obj == nil)
+        {
+            [NSException raise:NSInvalidArgumentException format:@"attempt to insert nil object into NSMutableSet"];
+            return;
+        }
+        CFSetAddValue((CFMutableSetRef)self, (const void *)obj);
+    }
+}
+
+- (void)setSet:(NSSet *)other
+{
+    if (!_CFSetIsMutable((CFSetRef)self))
+    {
+        NSInvalidMutation();
+        return;
+    }
+    if (other == self)
+    {
+        return;
+    }
+    // Read [other count] before clearing self so any mutation inside count cannot break the presize invariant.
+    NSUInteger otherCount = (other != nil) ? [other count] : 0;
+    CFSetRemoveAllValues((CFMutableSetRef)self);
+    if (otherCount > 0)
+    {
+        if (otherCount <= kSetPresizeMax)
+        {
+            _CFSetSetCapacity((CFMutableSetRef)self, otherCount);
+        }
+        for (id obj in other)
+        {
+            if (obj == nil)
+            {
+                [NSException raise:NSInvalidArgumentException format:@"attempt to insert nil object into NSMutableSet"];
+                return;
+            }
+            CFSetAddValue((CFMutableSetRef)self, (const void *)obj);
+        }
+    }
 }
 
 - (void)getObjects:(id *)objects
