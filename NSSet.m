@@ -12,6 +12,7 @@
 #import "NSObjectInternal.h"
 #import "ForFoundationOnly.h"
 #import "NSFastEnumerationEnumerator.h"
+#include <stdint.h>
 
 CF_PRIVATE
 @interface __NSPlaceholderSet : NSMutableSet
@@ -33,6 +34,29 @@ CF_EXPORT NSUInteger _CFSetFastEnumeration(CFSetRef set, NSFastEnumerationState 
 
 
 static const NSUInteger kRemoveAllObjectsStackSize = 32;
+static const NSUInteger kSetStackObjectsSize = 64;
+
+static id *grow_object_buf(id *buf, id *stack_buf, NSUInteger count, NSUInteger *cap_io)
+{
+    if (*cap_io > SIZE_MAX / 2 / sizeof(id))
+    {
+        return NULL;
+    }
+    NSUInteger newCap = (*cap_io) * 2;
+    id *tmp = (buf == stack_buf)
+        ? malloc(sizeof(id) * newCap)
+        : realloc(buf, sizeof(id) * newCap);
+    if (tmp == NULL)
+    {
+        return NULL;
+    }
+    if (buf == stack_buf)
+    {
+        memcpy(tmp, stack_buf, sizeof(id) * count);
+    }
+    *cap_io = newCap;
+    return tmp;
+}
 
 @implementation NSSet
 
@@ -683,40 +707,65 @@ SINGLETON_RR()
 - (id)initWithSet:(NSSet *)set copyItems:(BOOL)flag
 {
     NSUInteger count = [set count];
+    id stack_objects[kSetStackObjectsSize];
     id *objects = NULL;
+    volatile NSUInteger copiedCount = 0;
 
     if (count > 0)
     {
-        objects = calloc(sizeof(id), count);
-        if (UNLIKELY(objects == NULL))
+        if (count > SIZE_MAX / sizeof(id))
         {
             [self release];
             return nil;
         }
-    }
-
-    [set getObjects:objects count:count];
-    if (flag)
-    {
-        for (NSUInteger idx = 0; idx < count; idx++)
+        if (count <= kSetStackObjectsSize)
         {
-            objects[idx] = [objects[idx] copy];
+            objects = stack_objects;
+            memset(objects, 0, sizeof(id) * count);
+        }
+        else
+        {
+            objects = calloc(sizeof(id), count);
+            if (UNLIKELY(objects == NULL))
+            {
+                [self release];
+                return nil;
+            }
         }
     }
 
-    NSSet *retVal = [self initWithObjects:objects count:count];
-
-    if (flag)
+    NSSet *retVal = nil;
+    @try
     {
-        for (NSUInteger idx = 0; idx < count; idx++)
+        if (count > 0)
         {
-            [objects[idx] release];
+            [set getObjects:objects count:count];
         }
-    }
 
-    if (objects != NULL)
+        if (flag)
+        {
+            for (NSUInteger idx = 0; idx < count; idx++)
+            {
+                objects[idx] = [objects[idx] copy];
+                copiedCount++;
+            }
+        }
+
+        retVal = [self initWithObjects:objects count:count];
+    }
+    @finally
     {
-        free(objects);
+        if (flag)
+        {
+            for (NSUInteger idx = 0; idx < copiedCount; idx++)
+            {
+                [objects[idx] release];
+            }
+        }
+        if (objects != NULL && objects != stack_objects)
+        {
+            free(objects);
+        }
     }
 
     return retVal;
@@ -725,25 +774,46 @@ SINGLETON_RR()
 - (id)initWithArray:(NSArray *)array
 {
     NSUInteger count = [array count];
+    id stack_objects[kSetStackObjectsSize];
     id *objects = NULL;
 
     if (count > 0)
     {
-        objects = malloc(sizeof(id) * count);
-
-        if (UNLIKELY(objects == NULL))
+        if (count > SIZE_MAX / sizeof(id))
         {
             [self release];
             return nil;
         }
+        if (count <= kSetStackObjectsSize)
+        {
+            objects = stack_objects;
+        }
+        else
+        {
+            objects = malloc(sizeof(id) * count);
+            if (UNLIKELY(objects == NULL))
+            {
+                [self release];
+                return nil;
+            }
+        }
     }
 
-    [array getObjects:objects range:NSMakeRange(0, count)];
-    NSSet *set = [self initWithObjects:objects count:count];
-
-    if (objects != NULL)
+    NSSet *set = nil;
+    @try
     {
-        free(objects);
+        if (count > 0)
+        {
+            [array getObjects:objects range:NSMakeRange(0, count)];
+        }
+        set = [self initWithObjects:objects count:count];
+    }
+    @finally
+    {
+        if (objects != NULL && objects != stack_objects)
+        {
+            free(objects);
+        }
     }
 
     return set;
@@ -764,47 +834,119 @@ SINGLETON_RR()
 
 - (void)minusSet:(NSSet *)other
 {
-    NSMutableArray *remove = [NSMutableArray array];
+    if (other == nil || [self count] == 0)
+    {
+        return;
+    }
+    if (other == self)
+    {
+        id stack_objects[kSetStackObjectsSize];
+        id * volatile objects = stack_objects;
+        NSUInteger cap = kSetStackObjectsSize;
+        volatile NSUInteger n = 0;
+        @try
+        {
+            for (id obj in self)
+            {
+                if (n == cap)
+                {
+                    id *tmp = grow_object_buf(objects, stack_objects, n, &cap);
+                    if (tmp == NULL)
+                    {
+                        [NSException raise:NSMallocException format:@"unable to allocate space for minusSet"];
+                        return;
+                    }
+                    objects = tmp;
+                }
+                objects[n++] = [obj retain];
+            }
+            for (NSUInteger i = 0; i < n; i++)
+            {
+                [self removeObject:objects[i]];
+            }
+        }
+        @finally
+        {
+            for (NSUInteger i = 0; i < n; i++)
+            {
+                [objects[i] release];
+            }
+            if (objects != stack_objects)
+            {
+                free(objects);
+            }
+        }
+        return;
+    }
     for (id obj in other)
     {
         if ([self countForObject:obj] > 0)
         {
-            [remove addObject:obj];
+            [self removeObject:obj];
         }
-    }
-    for (id obj in remove)
-    {
-        [self removeObject:obj];
     }
 }
 
 - (void)intersectSet:(NSSet *)other
 {
-    NSMutableArray *remove = [NSMutableArray array];
-    for (id obj in self)
+    if (other == self || [self count] == 0)
     {
-        if ([other countForObject:obj] == 0)
+        return;
+    }
+    id stack_objects[kSetStackObjectsSize];
+    id * volatile remove = stack_objects;
+    NSUInteger cap = kSetStackObjectsSize;
+    volatile NSUInteger n = 0;
+    @try
+    {
+        for (id obj in self)
         {
-            [remove addObject:obj];
+            if ([other countForObject:obj] == 0)
+            {
+                if (n == cap)
+                {
+                    id *tmp = grow_object_buf(remove, stack_objects, n, &cap);
+                    if (tmp == NULL)
+                    {
+                        [NSException raise:NSMallocException format:@"unable to allocate space for intersectSet"];
+                        return;
+                    }
+                    remove = tmp;
+                }
+                remove[n++] = [obj retain];
+            }
+        }
+        for (NSUInteger i = 0; i < n; i++)
+        {
+            [self removeObject:remove[i]];
         }
     }
-    for (id obj in remove)
+    @finally
     {
-        [self removeObject:obj];
+        for (NSUInteger i = 0; i < n; i++)
+        {
+            [remove[i] release];
+        }
+        if (remove != stack_objects)
+        {
+            free(remove);
+        }
     }
 }
 
 - (void)unionSet:(NSSet *)other
 {
-    NSMutableArray *add = [NSMutableArray array];
+    if (other == self || other == nil)
+    {
+        return;
+    }
     for (id obj in other)
     {
         if ([self countForObject:obj] == 0)
         {
-            [add addObject:obj];
+            [self addObject:obj];
         }
     }
-    [self addObjectsFromArray:add];
 }
 
 - (void)removeAllObjects
@@ -846,6 +988,10 @@ SINGLETON_RR()
 
 - (void)setSet:(NSSet *)other
 {
+    if (other == self)
+    {
+        return;
+    }
     // this is less effecient than it should be...
     [self removeAllObjects];
     for (id obj in other)
@@ -883,15 +1029,35 @@ SINGLETON_RR()
 - (NSArray *)allObjects
 {
     NSUInteger count = [self count];
-    id *objects = malloc(sizeof(id) * count);
-    if (objects == NULL)
+    if (count == 0)
     {
-        [NSException raise:NSMallocException format:@"unable to allocate space to store %d objects", count];
+        return [NSArray array];
+    }
+    id stack_objects[kSetStackObjectsSize];
+    id *objects = stack_objects;
+    if (count > kSetStackObjectsSize)
+    {
+        objects = malloc(sizeof(id) * count);
+        if (objects == NULL)
+        {
+            [NSException raise:NSMallocException format:@"unable to allocate space to store %lu objects", (unsigned long)count];
+            return nil;
+        }
     }
 
-    CFSetGetValues((CFSetRef)self, (const void **)objects);
-    NSArray *array = [[NSArray alloc] initWithObjects:objects count:count];
-    free(objects);
+    NSArray *array = nil;
+    @try
+    {
+        CFSetGetValues((CFSetRef)self, (const void **)objects);
+        array = [[NSArray alloc] initWithObjects:objects count:count];
+    }
+    @finally
+    {
+        if (objects != stack_objects && objects != NULL)
+        {
+            free(objects);
+        }
+    }
     return [array autorelease];
 }
 

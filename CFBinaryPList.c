@@ -1407,6 +1407,7 @@ CF_PRIVATE bool __CFBinaryPlistCreateObjectFiltered(const uint8_t *databytes, ui
             } else {
                 if (mutabilityOption != kCFPropertyListImmutable) {
                     *plist = CFSetCreateMutable(allocator, 0, &kCFTypeSetCallBacks);
+                    if (*plist && arrayCount > 0) _CFSetSetCapacity((CFMutableSetRef)*plist, arrayCount);
                     for (CFIndex idx = 0; idx < arrayCount; idx++) {
                         CFSetAddValue((CFMutableSetRef)*plist, list[idx]);
                     }
@@ -1526,6 +1527,7 @@ CF_PRIVATE bool __CFBinaryPlistCreateObjectFiltered(const uint8_t *databytes, ui
             }            
             if (mutabilityOption != kCFPropertyListImmutable) {
                 *plist = CFDictionaryCreateMutable(allocator, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+                if (*plist && dictionaryCount > 0) _CFDictionarySetCapacity((CFMutableDictionaryRef)*plist, dictionaryCount / 2);
                 for (CFIndex idx = 0; idx < dictionaryCount / 2; idx++) {
                     CFDictionaryAddValue((CFMutableDictionaryRef)*plist, list[idx], list[idx + dictionaryCount / 2]);
                 }
