@@ -12,6 +12,9 @@ static void check(int ok, const char *name) {
     else { printf("FAIL %s\n", name); fails++; }
 }
 
+/* Exported by CoreFoundation, not in the public header. */
+extern void CFPreferencesFlushCaches(void);
+
 static CFStringRef g_suite = NULL;
 static pthread_mutex_t g_gate_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_gate_cv = PTHREAD_COND_INITIALIZER;
@@ -26,7 +29,7 @@ static void *worker(void *arg) {
     pthread_mutex_unlock(&g_gate_mu);
     for (int i = 0; i < 40; i++) {
         CFPropertyListRef v = CFPreferencesCopyAppValue(CFSTR("k"), g_suite);
-        if (!v || !CFEqual(v, CFSTR("any")))
+        if (!v || !CFEqual(v, CFSTR("cur")))
             __sync_fetch_and_add(&g_worker_mismatches, 1);
         if (v) CFRelease(v);
     }
