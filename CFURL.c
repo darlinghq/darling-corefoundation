@@ -48,6 +48,7 @@
 #include <errno.h>
 #include <sys/mount.h>
 #include <sys/fsgetpath.h>
+#include <sys/attr.h>
 #include <ctype.h>
 #endif
 #include <CoreFoundation/CFURLPriv.h>
@@ -2064,6 +2065,197 @@ static CFURLRef _CFURLCreateWithURLString(CFAllocatorRef allocator, CFStringRef 
     return ( result );
 }
 
+#if DEPLOYMENT_TARGET_MACOSX
+// HFS style paths ("Volume:folder:file") name the same files as POSIX paths: ':' separates the components and a
+// ':' of a POSIX name is a '/' in the HFS name. A path starting with ':' is relative and "::" is the parent folder.
+// Test: tests/CFURLHFSPathTests.m
+static const char kStartupVolumeHFSName[] = "Macintosh HD";  // the name CarbonCore gives the root volume
+
+typedef struct {
+    char mountPoint[PATH_MAX];
+    char name[NAME_MAX * 3 + 1];
+} _CFHFSVolume;
+
+// The mounted volumes a user sees: the root file system, and every other mount not marked as hidden.
+static int _CFCopyHFSVolumes(_CFHFSVolume **volumes) {
+    int count = getfsstat(NULL, 0, MNT_NOWAIT);
+    struct statfs *mounts = count > 0 ? (struct statfs *)malloc(count * sizeof(struct statfs)) : NULL;
+    if (mounts) count = getfsstat(mounts, count * sizeof(struct statfs), MNT_NOWAIT);
+    if (!mounts || count < 0) count = 0;
+    *volumes = (_CFHFSVolume *)calloc(count + 1, sizeof(_CFHFSVolume));
+    if (!*volumes) {
+        free(mounts);
+        return 0;
+    }
+    strlcpy((*volumes)[0].mountPoint, "/", PATH_MAX);
+    strlcpy((*volumes)[0].name, kStartupVolumeHFSName, sizeof((*volumes)[0].name));
+    int found = 1;
+    for (int i = 0; i < count; i++) {
+        const char *mountPoint = mounts[i].f_mntonname;
+        if (strcmp(mountPoint, "/") == 0 || (mounts[i].f_flags & MNT_DONTBROWSE)) continue;
+        _CFHFSVolume *volume = &(*volumes)[found++];
+        strlcpy(volume->mountPoint, mountPoint, PATH_MAX);
+
+        struct attrlist request = { .bitmapcount = ATTR_BIT_MAP_COUNT, .volattr = ATTR_VOL_INFO | ATTR_VOL_NAME };
+        struct {
+            uint32_t length;
+            attrreference_t name;
+            char space[NAME_MAX * 3 + 1];
+        } reply;
+        memset(&reply, 0, sizeof(reply));
+        if (getattrlist(mountPoint, &request, &reply, sizeof(reply), 0) == 0 && reply.name.attr_length > 1 &&
+            (const char *)&reply.name + reply.name.attr_dataoffset + reply.name.attr_length <= (const char *)&reply + sizeof(reply)) {
+            strlcpy(volume->name, (const char *)&reply.name + reply.name.attr_dataoffset, sizeof(volume->name));
+        } else {
+            const char *slash = strrchr(mountPoint, '/');
+            strlcpy(volume->name, slash && slash[1] ? slash + 1 : mountPoint, sizeof(volume->name));
+        }
+    }
+    free(mounts);
+    return found;
+}
+
+static void _CFAppendHFSComponents(CFMutableStringRef result, const char *path) {
+    while (*path) {
+        const char *end = strchr(path, '/');
+        size_t length = end ? (size_t)(end - path) : strlen(path);
+        if (length > 0) {
+            CFStringRef component = CFStringCreateWithBytes(NULL, (const UInt8 *)path, length, kCFStringEncodingUTF8, false);
+            if (component) {
+                CFMutableStringRef name = CFStringCreateMutableCopy(NULL, 0, component);
+                CFStringFindAndReplace(name, CFSTR(":"), CFSTR("/"), CFRangeMake(0, CFStringGetLength(name)), 0);
+                if (CFStringGetLength(result) == 0 || CFStringGetCharacterAtIndex(result, CFStringGetLength(result) - 1) != ':')
+                    CFStringAppend(result, CFSTR(":"));
+                CFStringAppend(result, name);
+                CFRelease(name);
+                CFRelease(component);
+            }
+        }
+        path += length + (end ? 1 : 0);
+    }
+}
+
+// Resolves the symbolic links of as much of an absolute path as exists.
+static void _CFResolveExistingPrefix(const char *path, char resolved[PATH_MAX]) {
+    char prefix[PATH_MAX];
+    strlcpy(prefix, path, PATH_MAX);
+    size_t length = strlen(prefix);
+    while (length > 1) {
+        char real[PATH_MAX];
+        if (realpath(prefix, real)) {
+            strlcpy(resolved, real, PATH_MAX);
+            strlcat(resolved, path + length, PATH_MAX);
+            return;
+        }
+        while (length > 1 && prefix[length - 1] != '/') length--;
+        while (length > 1 && prefix[length - 1] == '/') length--;
+        prefix[length] = '\0';
+    }
+    strlcpy(resolved, path, PATH_MAX);
+}
+
+static CFStringRef _CFCreateHFSPathFromPOSIXPath(CFAllocatorRef allocator, CFStringRef posixPath) {
+    char path[PATH_MAX], resolved[PATH_MAX];
+    if (!CFStringGetCString(posixPath, path, PATH_MAX, kCFStringEncodingUTF8)) return NULL;
+    CFMutableStringRef result = CFStringCreateMutable(allocator, 0);
+    if (path[0] == '/') {
+        // QUIRK: an absolute path is converted with its symbolic links resolved ("/tmp/x" gives
+        // "<volume>:private:tmp:x"), as far as it exists. Not documented. Evidence: black-box observation
+        // of CFURLCopyFileSystemPath on macOS 10.14.4 (tier 2). Test: tests/CFURLHFSPathTests.m
+        _CFResolveExistingPrefix(path, resolved);
+        _CFHFSVolume *volumes;
+        int count = _CFCopyHFSVolumes(&volumes);
+        const _CFHFSVolume *volume = NULL;
+        size_t mountLength = 0;
+        for (int i = 0; i < count; i++) {
+            size_t length = strcmp(volumes[i].mountPoint, "/") == 0 ? 0 : strlen(volumes[i].mountPoint);
+            if ((!volume || length > mountLength) && strncmp(resolved, volumes[i].mountPoint, length) == 0 &&
+                (length == 0 || resolved[length] == '/' || resolved[length] == '\0')) {
+                volume = &volumes[i];
+                mountLength = length;
+            }
+        }
+        CFStringAppendCString(result, volume ? volume->name : kStartupVolumeHFSName, kCFStringEncodingUTF8);
+        _CFAppendHFSComponents(result, resolved + mountLength);
+        free(volumes);
+    } else if (path[0]) {
+        CFStringAppend(result, CFSTR(":"));
+        _CFAppendHFSComponents(result, path);
+    }
+    return result;
+}
+
+// Returns the POSIX path an HFS path stands for, or NULL for an empty path. A trailing colon sets *isDirectory.
+static CFStringRef _CFCreatePOSIXPathFromHFSPath(CFAllocatorRef allocator, CFStringRef hfsPath, Boolean *isDirectory) {
+    CFIndex length = CFStringGetLength(hfsPath);
+    if (length == 0) return NULL;
+    Boolean relative = CFStringGetCharacterAtIndex(hfsPath, 0) == ':';
+    CFArrayRef parts = CFStringCreateArrayBySeparatingStrings(allocator, hfsPath, CFSTR(":"));
+    if (!parts) return NULL;
+    CFIndex count = CFArrayGetCount(parts);
+    CFMutableArrayRef names = CFArrayCreateMutable(allocator, 0, &kCFTypeArrayCallBacks);
+    for (CFIndex i = 1; i < count; i++) {
+        CFStringRef part = (CFStringRef)CFArrayGetValueAtIndex(parts, i);
+        if (CFStringGetLength(part) == 0) {
+            if (i == count - 1) {
+                *isDirectory = true;
+                continue;
+            }
+            CFIndex kept = CFArrayGetCount(names);
+            if (kept > 0 && !CFEqual(CFArrayGetValueAtIndex(names, kept - 1), CFSTR("..")))
+                CFArrayRemoveValueAtIndex(names, kept - 1);
+            else if (relative)
+                CFArrayAppendValue(names, CFSTR(".."));
+            continue;
+        }
+        CFMutableStringRef name = CFStringCreateMutableCopy(allocator, 0, part);
+        CFStringFindAndReplace(name, CFSTR("/"), CFSTR(":"), CFRangeMake(0, CFStringGetLength(name)), 0);
+        CFArrayAppendValue(names, name);
+        CFRelease(name);
+    }
+
+    CFMutableStringRef result = CFStringCreateMutable(allocator, 0);
+    if (!relative) {
+        CFMutableStringRef volumeName = CFStringCreateMutableCopy(allocator, 0, (CFStringRef)CFArrayGetValueAtIndex(parts, 0));
+        CFStringFindAndReplace(volumeName, CFSTR("/"), CFSTR(":"), CFRangeMake(0, CFStringGetLength(volumeName)), 0);
+        CFStringRef given = (CFStringRef)CFArrayGetValueAtIndex(parts, 0);
+        _CFHFSVolume *volumes;
+        int volumeCount = _CFCopyHFSVolumes(&volumes);
+        const char *mountPoint = NULL;
+        // QUIRK: volume names compare without regard to case, and a path on a volume that does not exist is
+        // a path below "/" with that name. Not documented. Evidence: black-box observation of
+        // CFURLCreateWithFileSystemPath on macOS 10.14.4 (tier 2). Test: tests/CFURLHFSPathTests.m
+        for (int i = 0; i < volumeCount && !mountPoint; i++) {
+            CFStringRef name = CFStringCreateWithCString(allocator, volumes[i].name, kCFStringEncodingUTF8);
+            if (name) {
+                if (CFStringCompare(name, given, kCFCompareCaseInsensitive) == kCFCompareEqualTo)
+                    mountPoint = volumes[i].mountPoint;
+                CFRelease(name);
+            }
+        }
+        if (mountPoint) {
+            if (strcmp(mountPoint, "/") != 0)
+                CFStringAppendCString(result, mountPoint, kCFStringEncodingUTF8);
+        } else {
+            CFStringAppend(result, CFSTR("/"));
+            CFStringAppend(result, volumeName);
+        }
+        free(volumes);
+        CFRelease(volumeName);
+    }
+    for (CFIndex i = 0; i < CFArrayGetCount(names); i++) {
+        if (!relative || i > 0)
+            CFStringAppend(result, CFSTR("/"));
+        CFStringAppend(result, (CFStringRef)CFArrayGetValueAtIndex(names, i));
+    }
+    if (CFStringGetLength(result) == 0)
+        CFStringAppend(result, relative ? CFSTR(".") : CFSTR("/"));
+    CFRelease(names);
+    CFRelease(parts);
+    return result;
+}
+#endif
+
 /* initializes a URL object with a file system path */
 static CFURLRef _CFURLCreateWithFileSystemPath(CFAllocatorRef allocator, CFStringRef fileSystemPath, CFURLPathStyle pathStyle, Boolean isDirectory, CFURLRef baseURL)
 {
@@ -2085,6 +2277,18 @@ static CFURLRef _CFURLCreateWithFileSystemPath(CFAllocatorRef allocator, CFStrin
     Boolean isFileReferencePath = false;
     Boolean posixAndUrlPathsMatch = false;
     Boolean releaseBaseURL = false;
+    CFStringRef convertedPath = NULL;
+#if DEPLOYMENT_TARGET_MACOSX
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated"
+    if (pathStyle == kCFURLHFSPathStyle) {
+#pragma GCC diagnostic pop
+        convertedPath = _CFCreatePOSIXPathFromHFSPath(allocator, fileSystemPath, &isDirectory);
+        if (!convertedPath) return NULL;
+        fileSystemPath = convertedPath;
+        pathStyle = kCFURLPOSIXPathStyle;
+    }
+#endif
     CFIndex len = CFStringGetLength(fileSystemPath);
     
     if (len > 0) {
@@ -2201,6 +2405,9 @@ static CFURLRef _CFURLCreateWithFileSystemPath(CFAllocatorRef allocator, CFStrin
     }
     else if ( baseURL ) {
         result = (struct __CFURL *)CFRetain(baseURL);
+    }
+    if ( convertedPath ) {
+        CFRelease(convertedPath);
     }
 #if DEBUG_URL_INITIALIZER_LOGGING
 #pragma GCC diagnostic push
@@ -4258,6 +4465,19 @@ static CFStringRef _CFURLCreatePathForFileReferencePath(CFAllocatorRef allocator
 
 // There is no matching ObjC method for this functionality; because this function sits on top of the CFURL primitives, it's o.k. not to check for the need to dispatch an ObjC method instead, but this means care must be taken that this function never call anything that will result in dereferencing anURL without first checking for an ObjC dispatch.  -- REW, 10/29/98
 CFStringRef CFURLCreateStringWithFileSystemPath(CFAllocatorRef allocator, CFURLRef anURL, CFURLPathStyle fsType, Boolean resolveAgainstBase) {
+#if DEPLOYMENT_TARGET_MACOSX
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated"
+    if (fsType == kCFURLHFSPathStyle) {
+#pragma GCC diagnostic pop
+        CFURLRef url = resolveAgainstBase && CFURLGetBaseURL(anURL) ? CFURLCopyAbsoluteURL(anURL) : (CFURLRef)CFRetain(anURL);
+        CFStringRef posixPath = url ? CFURLCreateStringWithFileSystemPath(allocator, url, kCFURLPOSIXPathStyle, false) : NULL;
+        CFStringRef hfsPath = posixPath ? _CFCreateHFSPathFromPOSIXPath(allocator, posixPath) : NULL;
+        if (posixPath) CFRelease(posixPath);
+        if (url) CFRelease(url);
+        return hfsPath;
+    }
+#endif
     CFURLRef base = resolveAgainstBase ? CFURLGetBaseURL(anURL) : NULL;
     CFStringRef basePath = base ? CFURLCreateStringWithFileSystemPath(allocator, base, fsType, false) : NULL;
     CFStringRef relPath = NULL;
