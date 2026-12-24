@@ -216,7 +216,7 @@ static void test_dictionary(void) {
     [d setObject:v1 forKey:k[1]];
     check([d objectForKey:k[1]] == v1 && [d count] == 1, "self-replacement at rc=1 safe");
 
-    /* Side keys: no KVO, throwing insert leaves _mutations unchanged */
+    /* Side keys: KVO, throwing insert leaves _mutations unchanged */
     TrackedObj *sideK1 = [TrackedObj keyWithName:"side1"];
     TrackedObj *sideK2 = [TrackedObj keyWithName:"side2"];
     TrackedObj *sv1 = [TrackedObj valueWithTag:201];
@@ -224,7 +224,7 @@ static void test_dictionary(void) {
     reset_counters();
     [d setObject:sv1 forKey:sideK1];
     [d setObject:sv2 forKey:sideK2];
-    check(g_kvo_calls == 0 && [d count] == 3, "side dict inserts avoid KVO and count is 3");
+    check(g_kvo_calls == 4 && [d count] == 3, "side dict inserts notify KVO and count is 3");
     [sv1 release]; [sv2 release];
     /* Side key self-replacement */
     [d setObject:sv1 forKey:sideK1];
