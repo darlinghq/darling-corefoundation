@@ -86,7 +86,42 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
 - (void)getObjects:(id *)objects count:(NSUInteger)count;
 @end
 
+#include <limits.h>
+#include <stdint.h>
+#include <string.h>
+
 #define STACK_BUFFER_SIZE 256
+
+static inline id *_acquireOrderedSetBuf(id *stackBuf, NSUInteger count)
+{
+    if (count <= STACK_BUFFER_SIZE)
+    {
+        return stackBuf;
+    }
+    if (count > SIZE_MAX / sizeof(id))
+    {
+        return NULL;
+    }
+    return (id *)malloc(count * sizeof(id));
+}
+
+static inline NSUInteger *_acquireIdxBuf(NSUInteger *stackBuf, NSUInteger count)
+{
+    if (count <= STACK_BUFFER_SIZE)
+    {
+        return stackBuf;
+    }
+    if (count > SIZE_MAX / sizeof(NSUInteger))
+    {
+        return NULL;
+    }
+    return (NSUInteger *)malloc(count * sizeof(NSUInteger));
+}
+
+static inline BOOL _rangeExceeds(NSRange range, NSUInteger count)
+{
+    return range.location > count || range.length > count - range.location;
+}
 
 @implementation NSOrderedSet
 
@@ -128,6 +163,11 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
 
 + (id)orderedSetWithObjects:(id)firstObj, ... NS_REQUIRES_NIL_TERMINATION
 {
+    if (firstObj == nil)
+    {
+        return [[[self alloc] initWithObjects:NULL count:0] autorelease];
+    }
+
     NSUInteger argCount = 1;
 
     va_list args;
@@ -143,10 +183,12 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
 
     va_end(args);
 
-    id *objects = malloc(argCount * sizeof(id));
+    id stackBuf[STACK_BUFFER_SIZE];
+    id *objects = _acquireOrderedSetBuf(stackBuf, argCount);
 
     if (objects == NULL)
     {
+        va_end(copy);
         [NSException raise:NSMallocException format:@"Could not allocate buffer"];
         return nil;
     }
@@ -160,9 +202,18 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
 
     va_end(copy);
 
-    NSOrderedSet *orderedSet = [[[self alloc] initWithObjects:objects count:argCount] autorelease];
-
-    free(objects);
+    NSOrderedSet *orderedSet = nil;
+    @try
+    {
+        orderedSet = [[[self alloc] initWithObjects:objects count:argCount] autorelease];
+    }
+    @finally
+    {
+        if (objects != stackBuf)
+        {
+            free(objects);
+        }
+    }
 
     return orderedSet;
 }
@@ -248,6 +299,11 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
 
 - (id)initWithObjects:(id)firstObj, ... NS_REQUIRES_NIL_TERMINATION
 {
+    if (firstObj == nil)
+    {
+        return [self initWithObjects:NULL count:0];
+    }
+
     NSUInteger argCount = 1;
 
     va_list args;
@@ -263,10 +319,13 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
 
     va_end(args);
 
-    id *objects = malloc(argCount * sizeof(id));
+    id stackBuf[STACK_BUFFER_SIZE];
+    id *objects = _acquireOrderedSetBuf(stackBuf, argCount);
 
     if (objects == NULL)
     {
+        va_end(copy);
+        [self release];
         [NSException raise:NSMallocException format:@"Could not allocate buffer"];
         return nil;
     }
@@ -280,9 +339,17 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
 
     va_end(copy);
 
-    self = [self initWithObjects:objects count:argCount];
-
-    free(objects);
+    @try
+    {
+        self = [self initWithObjects:objects count:argCount];
+    }
+    @finally
+    {
+        if (objects != stackBuf)
+        {
+            free(objects);
+        }
+    }
 
     return self;
 }
@@ -306,7 +373,7 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
 
 - (id)initWithOrderedSet:(NSOrderedSet *)orderedSet range:(NSRange)range copyItems:(BOOL)copyItems
 {
-    if (NSMaxRange(range) > [orderedSet count])
+    if (_rangeExceeds(range, [orderedSet count]))
     {
         [self release];
         [NSException raise:NSRangeException format:@"Range out of bounds for ordered set"];
@@ -325,7 +392,8 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
         return [self initWithObjects:NULL count:0];
     }
 
-    id *objects = malloc(range.length * sizeof(id));
+    id stackBuf[STACK_BUFFER_SIZE];
+    id *objects = _acquireOrderedSetBuf(stackBuf, range.length);
     if (objects == NULL)
     {
         [self release];
@@ -333,27 +401,42 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
         return nil;
     }
 
-    [orderedSet getObjects:objects range:range];
-
-    if (copyItems)
+    volatile NSUInteger copiedCount = 0;
+    volatile BOOL didInit = NO;
+    @try
     {
-        for (NSUInteger idx = 0; idx < range.length; idx++)
+        [orderedSet getObjects:objects range:range];
+
+        if (copyItems)
         {
-            objects[idx] = [objects[idx] copy];
+            for (NSUInteger idx = 0; idx < range.length; idx++)
+            {
+                objects[idx] = [objects[idx] copy];
+                copiedCount++;
+            }
+        }
+
+        didInit = YES;
+        self = [self initWithObjects:objects count:range.length];
+    }
+    @finally
+    {
+        if (copyItems)
+        {
+            for (NSUInteger idx = 0; idx < copiedCount; idx++)
+            {
+                [objects[idx] release];
+            }
+        }
+        if (objects != stackBuf)
+        {
+            free(objects);
+        }
+        if (!didInit)
+        {
+            [self release];
         }
     }
-
-    self = [self initWithObjects:objects count:range.length];
-
-    if (copyItems)
-    {
-        for (NSUInteger idx = 0; idx < range.length; idx++)
-        {
-            [objects[idx] release];
-        }
-    }
-
-    free(objects);
 
     return self;
 }
@@ -377,7 +460,7 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
 
 - (id)initWithArray:(NSArray *)array range:(NSRange)range copyItems:(BOOL)copyItems
 {
-    if (NSMaxRange(range) > [array count])
+    if (_rangeExceeds(range, [array count]))
     {
         [self release];
         [NSException raise:NSRangeException format:@"Range out of bounds for ordered set"];
@@ -396,8 +479,8 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
         return [self initWithObjects:NULL count:0];
     }
 
-    id *objects = malloc(range.length * sizeof(id));
-
+    id stackBuf[STACK_BUFFER_SIZE];
+    id *objects = _acquireOrderedSetBuf(stackBuf, range.length);
     if (objects == NULL)
     {
         [self release];
@@ -405,27 +488,42 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
         return nil;
     }
 
-    [array getObjects:objects range:range];
-
-    if (copyItems)
+    volatile NSUInteger copiedCount = 0;
+    volatile BOOL didInit = NO;
+    @try
     {
-        for (NSUInteger idx = 0; idx < range.length; idx++)
+        [array getObjects:objects range:range];
+
+        if (copyItems)
         {
-            objects[idx] = [objects[idx] copy];
+            for (NSUInteger idx = 0; idx < range.length; idx++)
+            {
+                objects[idx] = [objects[idx] copy];
+                copiedCount++;
+            }
+        }
+
+        didInit = YES;
+        self = [self initWithObjects:objects count:range.length];
+    }
+    @finally
+    {
+        if (copyItems)
+        {
+            for (NSUInteger idx = 0; idx < copiedCount; idx++)
+            {
+                [objects[idx] release];
+            }
+        }
+        if (objects != stackBuf)
+        {
+            free(objects);
+        }
+        if (!didInit)
+        {
+            [self release];
         }
     }
-
-    self = [self initWithObjects:objects count:range.length];
-
-    if (copyItems)
-    {
-        for (NSUInteger idx = 0; idx < range.length; idx++)
-        {
-            [objects[idx] release];
-        }
-    }
-
-    free(objects);
 
     return self;
 }
@@ -449,8 +547,8 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
         return [self initWithObjects:NULL count:0];
     }
 
-    id *objects = malloc(count * sizeof(id));
-
+    id stackBuf[STACK_BUFFER_SIZE];
+    id *objects = _acquireOrderedSetBuf(stackBuf, count);
     if (objects == NULL)
     {
         [self release];
@@ -458,27 +556,42 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
         return nil;
     }
 
-    [set getObjects:objects count:count];
-
-    if (copyItems)
+    volatile NSUInteger copiedCount = 0;
+    volatile BOOL didInit = NO;
+    @try
     {
-        for (NSUInteger idx = 0; idx < count; idx++)
+        [set getObjects:objects count:count];
+
+        if (copyItems)
         {
-            objects[idx] = [objects[idx] copy];
+            for (NSUInteger idx = 0; idx < count; idx++)
+            {
+                objects[idx] = [objects[idx] copy];
+                copiedCount++;
+            }
+        }
+
+        didInit = YES;
+        self = [self initWithObjects:objects count:count];
+    }
+    @finally
+    {
+        if (copyItems)
+        {
+            for (NSUInteger idx = 0; idx < copiedCount; idx++)
+            {
+                [objects[idx] release];
+            }
+        }
+        if (objects != stackBuf)
+        {
+            free(objects);
+        }
+        if (!didInit)
+        {
+            [self release];
         }
     }
-
-    self = [self initWithObjects:objects count:count];
-
-    if (copyItems)
-    {
-        for (NSUInteger idx = 0; idx < count; idx++)
-        {
-            [objects[idx] release];
-        }
-    }
-
-    free(objects);
 
     return self;
 }
@@ -733,15 +846,14 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
 
 - (NSUInteger)indexOfObject:(id)object inRange:(NSRange)range
 {
-    if (NSMaxRange(range) > [self count])
+    if (_rangeExceeds(range, [self count]))
     {
         [NSException raise:NSRangeException format:@"Range out of bounds for ordered set"];
-        return 0;
+        return NSNotFound;
     }
 
     NSUInteger idx = [self indexOfObject:object];
-
-    return NSLocationInRange(idx, range);
+    return (idx != NSNotFound && idx >= range.location && idx - range.location < range.length) ? idx : NSNotFound;
 }
 
 - (NSUInteger)hash
@@ -881,20 +993,27 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
         return [NSArray array];
     }
 
-    id *objects = malloc(count * sizeof(id));
-
+    id stackBuf[STACK_BUFFER_SIZE];
+    id *objects = _acquireOrderedSetBuf(stackBuf, count);
     if (objects == NULL)
     {
         [NSException raise:NSMallocException format:@"Failed to allocate buffer"];
         return nil;
     }
 
-    NSRange range = NSMakeRange(0, count);
-    [self getObjects:objects range:range];
-
-    NSArray *array = [NSArray arrayWithObjects:objects count:count];
-
-    free(objects);
+    NSArray *array = nil;
+    @try
+    {
+        [self getObjects:objects range:NSMakeRange(0, count)];
+        array = [NSArray arrayWithObjects:objects count:count];
+    }
+    @finally
+    {
+        if (objects != stackBuf)
+        {
+            free(objects);
+        }
+    }
 
     return array;
 }
@@ -925,38 +1044,48 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
         return nil;
     }
 
-    id *objects = malloc(count * sizeof(id));
+    id stackBuf[STACK_BUFFER_SIZE];
+    id *objects = _acquireOrderedSetBuf(stackBuf, count);
     if (objects == NULL)
     {
         [NSException raise:NSMallocException format:@"Failed to allocate buffer"];
         return nil;
     }
 
-#if __BLOCKS__
-    __block id *currentObjectPtr = objects;
-    [indexes enumerateRangesUsingBlock:^(NSRange range, BOOL *stop) {
-        [self getObjects:currentObjectPtr range:range];
-        currentObjectPtr += range.length;
-    }];
-#else
-    id *currentObjectPtr = objects;
-    for (NSUInteger first = [indexes firstIndex]; first != NSNotFound; )
+    NSArray *array = nil;
+    @try
     {
-        NSUInteger last = first, next;
-        while ((next = [indexes indexGreaterThanIndex:last]) == last + 1)
+#if __BLOCKS__
+        __block id *currentObjectPtr = objects;
+        [indexes enumerateRangesUsingBlock:^(NSRange range, BOOL *stop) {
+            [self getObjects:currentObjectPtr range:range];
+            currentObjectPtr += range.length;
+        }];
+#else
+        id *currentObjectPtr = objects;
+        for (NSUInteger first = [indexes firstIndex]; first != NSNotFound; )
         {
-            last = next;
+            NSUInteger last = first, next;
+            while ((next = [indexes indexGreaterThanIndex:last]) == last + 1)
+            {
+                last = next;
+            }
+            NSRange range = NSMakeRange(first, last - first + 1);
+            [self getObjects:currentObjectPtr range:range];
+            currentObjectPtr += range.length;
+            first = next;
         }
-        NSRange range = NSMakeRange(first, last - first + 1);
-        [self getObjects:currentObjectPtr range:range];
-        currentObjectPtr += range.length;
-        first = next;
-    }
 #endif
 
-    NSArray *array = [NSArray arrayWithObjects:objects count:count];
-
-    free(objects);
+        array = [NSArray arrayWithObjects:objects count:count];
+    }
+    @finally
+    {
+        if (objects != stackBuf)
+        {
+            free(objects);
+        }
+    }
 
     return array;
 }
@@ -985,12 +1114,23 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
 
 - (BOOL)isEqualToOrderedSet:(NSOrderedSet *)other
 {
-    if ([self count] != [other count])
+    if (self == other)
+    {
+        return YES;
+    }
+
+    if (other == nil)
     {
         return NO;
     }
 
-    if ([self count] == 0)
+    NSUInteger count = [self count];
+    if (count != [other count])
+    {
+        return NO;
+    }
+
+    if (count == 0)
     {
         return YES;
     }
@@ -1011,11 +1151,41 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
 
 - (BOOL)intersectsOrderedSet:(NSOrderedSet *)other
 {
-    for (id obj in self)
+    if (other == nil)
     {
-        if ([other containsObject:obj])
+        return NO;
+    }
+
+    NSUInteger selfCount = [self count];
+    if (selfCount == 0)
+    {
+        return NO;
+    }
+
+    NSUInteger otherCount = [other count];
+    if (otherCount == 0)
+    {
+        return NO;
+    }
+
+    if (selfCount <= otherCount)
+    {
+        for (id obj in self)
         {
-            return YES;
+            if ([other containsObject:obj])
+            {
+                return YES;
+            }
+        }
+    }
+    else
+    {
+        for (id obj in other)
+        {
+            if ([self containsObject:obj])
+            {
+                return YES;
+            }
         }
     }
 
@@ -1024,11 +1194,41 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
 
 - (BOOL)intersectsSet:(NSSet *)set
 {
-    for (id obj in self)
+    if (set == nil)
     {
-        if ([set containsObject:obj])
+        return NO;
+    }
+
+    NSUInteger selfCount = [self count];
+    if (selfCount == 0)
+    {
+        return NO;
+    }
+
+    NSUInteger setCount = [set count];
+    if (setCount == 0)
+    {
+        return NO;
+    }
+
+    if (selfCount <= setCount)
+    {
+        for (id obj in self)
         {
-            return YES;
+            if ([set containsObject:obj])
+            {
+                return YES;
+            }
+        }
+    }
+    else
+    {
+        for (id obj in set)
+        {
+            if ([self containsObject:obj])
+            {
+                return YES;
+            }
         }
     }
 
@@ -1037,6 +1237,22 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
 
 - (BOOL)isSubsetOfOrderedSet:(NSOrderedSet *)other
 {
+    if (self == other)
+    {
+        return YES;
+    }
+
+    NSUInteger count = [self count];
+    if (count == 0)
+    {
+        return YES;
+    }
+
+    if (other == nil || count > [other count])
+    {
+        return NO;
+    }
+
     for (id obj in self)
     {
         if (![other containsObject:obj])
@@ -1050,6 +1266,17 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
 
 - (BOOL)isSubsetOfSet:(NSSet *)set
 {
+    NSUInteger count = [self count];
+    if (count == 0)
+    {
+        return YES;
+    }
+
+    if (set == nil || count > [set count])
+    {
+        return NO;
+    }
+
     for (id obj in self)
     {
         if (![set containsObject:obj])
@@ -1137,10 +1364,11 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
     }
     if (opts & NSEnumerationReverse)
     {
-        for (int i = len - 1; i >= 0; i--)
+        for (NSUInteger i = len; i > 0; i--)
         {
+            NSUInteger idx = i - 1;
             BOOL stop = NO;
-            block([self objectAtIndex:i], i, &stop);
+            block([self objectAtIndex:idx], idx, &stop);
 
             if (stop)
             {
@@ -1200,14 +1428,20 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
         if (opts & NSEnumerationReverse)
         {
             dispatch_apply(len, dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^(size_t iter){
-                if (!stop)
+                if (!__atomic_load_n(&stop, __ATOMIC_RELAXED))
                 {
                     NSUInteger i = len - 1 - iter;
+                    BOOL localStop = NO;
 
-                    if (predicate([self objectAtIndex:i], i, &stop))
+                    if (predicate([self objectAtIndex:i], i, &localStop))
                     {
-                        stop = YES;
-                        found = i;
+                        NSUInteger expected = NSNotFound;
+                        __atomic_compare_exchange_n(&found, &expected, i, false, __ATOMIC_RELEASE, __ATOMIC_RELAXED);
+                        __atomic_store_n(&stop, YES, __ATOMIC_RELAXED);
+                    }
+                    else if (localStop)
+                    {
+                        __atomic_store_n(&stop, YES, __ATOMIC_RELAXED);
                     }
                 }
             });
@@ -1215,27 +1449,36 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
         else
         {
             dispatch_apply(len, dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^(size_t iter){
-                if (!stop)
+                if (!__atomic_load_n(&stop, __ATOMIC_RELAXED))
                 {
-                    if(predicate([self objectAtIndex:iter], iter, &stop))
+                    BOOL localStop = NO;
+
+                    if (predicate([self objectAtIndex:iter], iter, &localStop))
                     {
-                        stop = YES;
-                        found = iter;
+                        NSUInteger expected = NSNotFound;
+                        __atomic_compare_exchange_n(&found, &expected, iter, false, __ATOMIC_RELEASE, __ATOMIC_RELAXED);
+                        __atomic_store_n(&stop, YES, __ATOMIC_RELAXED);
+                    }
+                    else if (localStop)
+                    {
+                        __atomic_store_n(&stop, YES, __ATOMIC_RELAXED);
                     }
                 }
             });
         }
+        return __atomic_load_n(&found, __ATOMIC_ACQUIRE);
     }
     if (opts & NSEnumerationReverse)
     {
-        for (int i = len - 1; i >= 0; i--)
+        for (NSUInteger i = len; i > 0; i--)
         {
+            NSUInteger idx = i - 1;
             BOOL stop = NO;
 
-            if (predicate([self objectAtIndex:i], i, &stop))
+            if (predicate([self objectAtIndex:idx], idx, &stop))
             {
                 stop = YES;
-                found = i;
+                found = idx;
             }
             if (stop)
             {
@@ -1251,7 +1494,7 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
         {
             BOOL stop = NO;
 
-            if (predicate(obj, i++, &stop))
+            if (predicate(obj, i, &stop))
             {
                 stop = YES;
                 found = i;
@@ -1260,6 +1503,7 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
             {
                 break;
             }
+            i++;
         }
     }
     return found;
@@ -1314,13 +1558,21 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
         if (opts & NSEnumerationReverse)
         {
             dispatch_apply(len, dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^(size_t iter){
-                if (!stop)
+                if (!__atomic_load_n(&stop, __ATOMIC_RELAXED))
                 {
                     NSUInteger i = len - 1 - iter;
+                    BOOL localStop = NO;
 
-                    if (predicate([self objectAtIndex:i], i, &stop))
+                    if (predicate([self objectAtIndex:i], i, &localStop))
                     {
-                        ((void (*)(id, SEL, NSUInteger))objc_msgSend)(indices, @selector(addIndex:), i);
+                        @synchronized (indices)
+                        {
+                            ((void (*)(id, SEL, NSUInteger))objc_msgSend)(indices, @selector(addIndex:), i);
+                        }
+                    }
+                    if (localStop)
+                    {
+                        __atomic_store_n(&stop, YES, __ATOMIC_RELAXED);
                     }
                 }
             });
@@ -1328,25 +1580,36 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
         else
         {
             dispatch_apply(len, dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^(size_t iter){
-                if (!stop)
+                if (!__atomic_load_n(&stop, __ATOMIC_RELAXED))
                 {
-                    if(predicate([self objectAtIndex:iter], iter, &stop))
+                    BOOL localStop = NO;
+
+                    if (predicate([self objectAtIndex:iter], iter, &localStop))
                     {
-                        ((void (*)(id, SEL, NSUInteger))objc_msgSend)(indices, @selector(addIndex:), iter);
+                        @synchronized (indices)
+                        {
+                            ((void (*)(id, SEL, NSUInteger))objc_msgSend)(indices, @selector(addIndex:), iter);
+                        }
+                    }
+                    if (localStop)
+                    {
+                        __atomic_store_n(&stop, YES, __ATOMIC_RELAXED);
                     }
                 }
             });
         }
+        return (NSIndexSet *)[indices autorelease];
     }
     if (opts & NSEnumerationReverse)
     {
-        for (int i = len - 1; i >= 0; i--)
+        for (NSUInteger i = len; i > 0; i--)
         {
+            NSUInteger idx = i - 1;
             BOOL stop = NO;
 
-            if (predicate([self objectAtIndex:i], i, &stop))
+            if (predicate([self objectAtIndex:idx], idx, &stop))
             {
-                ((void (*)(id, SEL, NSUInteger))objc_msgSend)(indices, @selector(addIndex:), i);
+                ((void (*)(id, SEL, NSUInteger))objc_msgSend)(indices, @selector(addIndex:), idx);
             }
             if (stop)
             {
@@ -1361,7 +1624,7 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
         {
             BOOL stop = NO;
 
-            if (predicate(obj, i++, &stop))
+            if (predicate(obj, i, &stop))
             {
                 ((void (*)(id, SEL, NSUInteger))objc_msgSend)(indices, @selector(addIndex:), i);
             }
@@ -1369,6 +1632,7 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
             {
                 break;
             }
+            i++;
         }
     }
     return (NSIndexSet *)[indices autorelease];
@@ -1408,56 +1672,72 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
         return nil;
     }
 
+    if (_rangeExceeds(range, [self count]))
+    {
+        [NSException raise:NSRangeException format:@"Range out of bounds for ordered set"];
+        return nil;
+    }
+
     NSUInteger count = range.length;
-    id objects[STACK_BUFFER_SIZE] = {0};
-    CFIndex indices[STACK_BUFFER_SIZE] = {0};
+    if (count == 0)
+    {
+        return [NSArray array];
+    }
+
+    id objects[STACK_BUFFER_SIZE];
+    CFIndex indices[STACK_BUFFER_SIZE];
     id *objs = &objects[0];
     CFIndex *indexes = &indices[0];
 
     if (count > STACK_BUFFER_SIZE)
     {
+        if (count > SIZE_MAX / sizeof(id) || count > SIZE_MAX / sizeof(CFIndex))
+        {
+            [NSException raise:NSMallocException format:@"unable to allocate space to store %lu objects", (unsigned long)count];
+            return nil;
+        }
         objs = malloc(sizeof(id) * count);
-
         if (objs == NULL)
         {
-            CFStringRef reason = CFStringCreateWithFormat(kCFAllocatorDefault, NULL, CFSTR("unable to allocate space to store %d objects"), count);
-            @throw [NSException exceptionWithName:NSMallocException reason:(NSString *)reason userInfo:nil];
-            CFRelease(reason);
+            [NSException raise:NSMallocException format:@"unable to allocate space to store %lu objects", (unsigned long)count];
             return nil;
         }
         indexes = malloc(sizeof(CFIndex) * count);
         if (indexes == NULL)
         {
-            free(objects);
-            CFStringRef reason = CFStringCreateWithFormat(kCFAllocatorDefault, NULL, CFSTR("unable to allocate space to store %d indices"), count);
-            @throw [NSException exceptionWithName:NSMallocException reason:(NSString *)reason userInfo:nil];
-            CFRelease(reason);
+            free(objs);
+            [NSException raise:NSMallocException format:@"unable to allocate space to store %lu indices", (unsigned long)count];
             return nil;
         }
     }
 
-    [self getObjects:objs range:range];
-    CFSortIndexes(indexes, count, opts, ^(CFIndex i1, CFIndex i2) {
-        return (CFComparisonResult)cmptr(objs[i1], objs[i2]);
-    });
-    assert(sizeof(id) == sizeof(CFIndex));
-
-    for (int i = 0; i < count; i++)
+    NSArray *arr = nil;
+    @try
     {
-        indexes[i] = (CFIndex)objs[indexes[i]]; // re-use indexes allocation
+        [self getObjects:objs range:range];
+        CFSortIndexes(indexes, count, opts, ^(CFIndex i1, CFIndex i2) {
+            return (CFComparisonResult)cmptr(objs[i1], objs[i2]);
+        });
+        assert(sizeof(id) == sizeof(CFIndex));
+
+        for (NSUInteger i = 0; i < count; i++)
+        {
+            indexes[i] = (CFIndex)objs[indexes[i]]; // re-use indexes allocation
+        }
+
+        // Note: the indexes is reused as an object store.
+        arr = [[NSArray alloc] initWithObjects:(id *)indexes count:count];
     }
-
-    if (objs != objects)
+    @finally
     {
-        free(objs);
-    }
-
-    // Note: the indexes is reused as an object store.
-    NSArray *arr = [[NSArray alloc] initWithObjects:(id *)indexes count:count];
-
-    if (indices != indexes)
-    {
-        free(indexes);
+        if (objs != objects)
+        {
+            free(objs);
+        }
+        if (indices != indexes)
+        {
+            free(indexes);
+        }
     }
 
     return [arr autorelease];
@@ -1689,17 +1969,14 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
 - (void)moveObjectsAtIndexes:(NSIndexSet *)indexes toIndex:(NSUInteger)idx
 {
     NSUInteger count = [self count];
-
-    if (idx >= count)
-    {
-        [NSException raise:NSInvalidArgumentException format:@"Index out of bounds of ordered set"];
-        return;
-    }
-
     NSUInteger idxCount = [indexes count];
 
     if (idxCount == 0)
     {
+        if (idx > count)
+        {
+            [NSException raise:NSInvalidArgumentException format:@"Index out of bounds of ordered set"];
+        }
         return;
     }
 
@@ -1709,23 +1986,35 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
         return;
     }
 
-    NSArray *array = [self objectsAtIndexes:indexes];
+    if (idx > count - idxCount)
+    {
+        [NSException raise:NSInvalidArgumentException format:@"Index out of bounds of ordered set"];
+        return;
+    }
 
-    [self _mutate];
-    [self removeObjectsAtIndexes:indexes];
-
-    id *objects = malloc(idxCount * sizeof(id));
+    id stackBuf[STACK_BUFFER_SIZE];
+    id *objects = _acquireOrderedSetBuf(stackBuf, idxCount);
     if (objects == NULL)
     {
         [NSException raise:NSMallocException format:@"Could not allocate buffer"];
         return;
     }
 
-    NSRange range = NSMakeRange(0, idxCount);
-    [array getObjects:objects range:range];
-    [self insertObjects:objects count:idxCount atIndex:idx];
-
-    free(objects);
+    @try
+    {
+        NSArray *array = [self objectsAtIndexes:indexes];
+        [array getObjects:objects range:NSMakeRange(0, idxCount)];
+        [self _mutate];
+        [self removeObjectsAtIndexes:indexes];
+        [self insertObjects:objects count:idxCount atIndex:idx];
+    }
+    @finally
+    {
+        if (objects != stackBuf)
+        {
+            free(objects);
+        }
+    }
 }
 
 - (void)setObject:(id)object
@@ -1757,7 +2046,7 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
 
     NSUInteger count = [self count];
 
-    if (idx >= count)
+    if (idx > count)
     {
         [NSException raise:NSInvalidArgumentException format:@"Index out of bounds of ordered set"];
         return;
@@ -1789,6 +2078,11 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
 
 - (void)setOrderedSet:(NSOrderedSet *)orderedSet
 {
+    if (orderedSet == self)
+    {
+        return;
+    }
+
     [self _mutate];
     [self removeAllObjects];
     [self insertObjectsFromOrderedSet:orderedSet atIndex:0];
@@ -1808,26 +2102,22 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
 
 - (void)removeObjectsInRange:(NSRange)range
 {
-    NSUInteger maxRange = NSMaxRange(range);
-
-    if (maxRange > [self count])
+    if (_rangeExceeds(range, [self count]))
     {
         [NSException raise:NSRangeException format:@"Range out of bounds of ordered set"];
         return;
     }
 
-    if (maxRange == 0)
+    if (range.length == 0)
     {
         return;
     }
 
     [self _mutate];
 
-    NSUInteger idx = range.location;
-
-    for (NSUInteger i = 0; i < range.length; i++)
+    for (NSUInteger i = range.location + range.length; i > range.location; i--)
     {
-        [self removeObjectAtIndex:idx];
+        [self removeObjectAtIndex:i - 1];
     }
 }
 
@@ -1946,20 +2236,21 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
 {
     NSUInteger arrayCount = [array count];
 
-    if (NSMaxRange(arrayRange) > arrayCount)
+    if (_rangeExceeds(arrayRange, arrayCount))
     {
         [NSException raise:NSRangeException format:@"Range out of bounds of array"];
         return;
     }
 
-    if (arrayCount == 0)
+    if (arrayRange.length == 0)
     {
         return;
     }
 
     [self _mutate];
 
-    for (NSUInteger arrayIdx = arrayRange.length; arrayIdx < NSMaxRange(arrayRange); arrayIdx++)
+    NSUInteger arrayEnd = arrayRange.location + arrayRange.length;
+    for (NSUInteger arrayIdx = arrayRange.location; arrayIdx < arrayEnd; arrayIdx++)
     {
         id obj = [array objectAtIndex:arrayIdx];
         NSUInteger idx = [self indexOfObject:obj];
@@ -1972,13 +2263,13 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
 
 - (void)removeObjectsInRange:(NSRange)range inArray:(NSArray *)array
 {
-    if (NSMaxRange(range) > [self count])
+    if (_rangeExceeds(range, [self count]))
     {
         [NSException raise:NSRangeException format:@"Range out of bounds of ordered set"];
         return;
     }
 
-    if ([array count] == 0)
+    if (range.length == 0 || [array count] == 0)
     {
         return;
     }
@@ -1991,13 +2282,18 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
         if (idx != NSNotFound)
         {
             [self removeObjectAtIndex:idx];
+            range.length--;
+            if (range.length == 0)
+            {
+                break;
+            }
         }
     }
 }
 
 - (void)removeObjectsInRange:(NSRange)range inArray:(NSArray *)array range:(NSRange)arrayRange
 {
-    if (NSMaxRange(range) > [self count])
+    if (_rangeExceeds(range, [self count]))
     {
         [NSException raise:NSRangeException format:@"Range out of bounds of ordered set"];
         return;
@@ -2005,26 +2301,32 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
 
     NSUInteger arrayCount = [array count];
 
-    if (NSMaxRange(arrayRange) > arrayCount)
+    if (_rangeExceeds(arrayRange, arrayCount))
     {
         [NSException raise:NSRangeException format:@"Range out of bounds of array"];
         return;
     }
 
-    if (arrayCount == 0)
+    if (range.length == 0 || arrayRange.length == 0)
     {
         return;
     }
 
     [self _mutate];
 
-    for (NSUInteger arrayIdx = arrayRange.length; arrayIdx < NSMaxRange(arrayRange); arrayIdx++)
+    NSUInteger arrayEnd = arrayRange.location + arrayRange.length;
+    for (NSUInteger arrayIdx = arrayRange.location; arrayIdx < arrayEnd; arrayIdx++)
     {
         id obj = [array objectAtIndex:arrayIdx];
         NSUInteger idx = [self indexOfObject:obj inRange:range];
         if (idx != NSNotFound)
         {
             [self removeObjectAtIndex:idx];
+            range.length--;
+            if (range.length == 0)
+            {
+                break;
+            }
         }
     }
 }
@@ -2050,16 +2352,18 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
 
 - (void)removeObjectsInRange:(NSRange)range inSet:(NSSet *)set
 {
-    if (NSMaxRange(range) > [self count])
+    if (_rangeExceeds(range, [self count]))
     {
         [NSException raise:NSRangeException format:@"Range out of bounds of ordered set"];
         return;
     }
 
-    if (range.length == 0)
+    if (range.length == 0 || [set count] == 0)
     {
         return;
     }
+
+    [self _mutate];
 
     for (id object in set)
     {
@@ -2067,12 +2371,23 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
         if (idx != NSNotFound)
         {
             [self removeObjectAtIndex:idx];
+            range.length--;
+            if (range.length == 0)
+            {
+                break;
+            }
         }
     }
 }
 
 - (void)removeObjectsInOrderedSet:(NSOrderedSet *)orderedSet
 {
+    if (orderedSet == self)
+    {
+        [self removeAllObjects];
+        return;
+    }
+
     if ([orderedSet count] == 0)
     {
         return;
@@ -2094,20 +2409,27 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
 {
     NSUInteger orderedSetCount = [orderedSet count];
 
-    if (NSMaxRange(orderedSetRange) > orderedSetCount)
+    if (_rangeExceeds(orderedSetRange, orderedSetCount))
     {
         [NSException raise:NSRangeException format:@"Range out of bounds of ordered set"];
         return;
     }
 
-    if (orderedSetCount == 0)
+    if (orderedSetRange.length == 0)
     {
+        return;
+    }
+
+    if (orderedSet == self)
+    {
+        [self removeObjectsInRange:orderedSetRange];
         return;
     }
 
     [self _mutate];
 
-    for (NSUInteger orderedSetIdx = orderedSetRange.length; orderedSetIdx < NSMaxRange(orderedSetRange); orderedSetIdx++)
+    NSUInteger end = orderedSetRange.location + orderedSetRange.length;
+    for (NSUInteger orderedSetIdx = orderedSetRange.location; orderedSetIdx < end; orderedSetIdx++)
     {
         id obj = [orderedSet objectAtIndex:orderedSetIdx];
         NSUInteger idx = [self indexOfObject:obj];
@@ -2120,14 +2442,20 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
 
 - (void)removeObjectsInRange:(NSRange)range inOrderedSet:(NSOrderedSet *)orderedSet
 {
-    if (NSMaxRange(range) > [self count])
+    if (_rangeExceeds(range, [self count]))
     {
         [NSException raise:NSRangeException format:@"Range out of bounds of ordered set"];
         return;
     }
 
-    if ([orderedSet count] == 0)
+    if (range.length == 0 || [orderedSet count] == 0)
     {
+        return;
+    }
+
+    if (orderedSet == self)
+    {
+        [self removeObjectsInRange:range];
         return;
     }
 
@@ -2139,13 +2467,18 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
         if (idx != NSNotFound)
         {
             [self removeObjectAtIndex:idx];
+            range.length--;
+            if (range.length == 0)
+            {
+                break;
+            }
         }
     }
 }
 
 - (void)removeObjectsInRange:(NSRange)range inOrderedSet:(NSOrderedSet *)orderedSet range:(NSRange)orderedSetRange
 {
-    if (NSMaxRange(range) > [self count])
+    if (_rangeExceeds(range, [self count]))
     {
         [NSException raise:NSRangeException format:@"Range out of bounds of ordered set"];
         return;
@@ -2153,26 +2486,45 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
 
     NSUInteger orderedSetCount = [orderedSet count];
 
-    if (NSMaxRange(orderedSetRange) > orderedSetCount)
+    if (_rangeExceeds(orderedSetRange, orderedSetCount))
     {
         [NSException raise:NSRangeException format:@"Range out of bounds of ordered set"];
         return;
     }
 
-    if (orderedSetCount == 0)
+    if (range.length == 0 || orderedSetRange.length == 0)
     {
+        return;
+    }
+
+    if (orderedSet == self)
+    {
+        NSUInteger s1 = range.location, e1 = s1 + range.length;
+        NSUInteger s2 = orderedSetRange.location, e2 = s2 + orderedSetRange.length;
+        NSUInteger lo = (s1 > s2) ? s1 : s2;
+        NSUInteger hi = (e1 < e2) ? e1 : e2;
+        if (hi > lo)
+        {
+            [self removeObjectsInRange:NSMakeRange(lo, hi - lo)];
+        }
         return;
     }
 
     [self _mutate];
 
-    for (NSUInteger orderedSetIdx = orderedSetRange.length; orderedSetIdx < NSMaxRange(orderedSetRange); orderedSetIdx++)
+    NSUInteger end = orderedSetRange.location + orderedSetRange.length;
+    for (NSUInteger orderedSetIdx = orderedSetRange.location; orderedSetIdx < end; orderedSetIdx++)
     {
         id obj = [orderedSet objectAtIndex:orderedSetIdx];
         NSUInteger idx = [self indexOfObject:obj inRange:range];
         if (idx != NSNotFound)
         {
             [self removeObjectAtIndex:idx];
+            range.length--;
+            if (range.length == 0)
+            {
+                break;
+            }
         }
     }
 }
@@ -2281,31 +2633,60 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
 
 - (void)intersectOrderedSet:(NSOrderedSet *)orderedSet
 {
-    id *objectsToRemove = malloc([self count] * sizeof(id));
-    if (objectsToRemove == NULL)
+    if (orderedSet == self)
+    {
+        return;
+    }
+
+    NSUInteger count = [self count];
+    if (count == 0)
+    {
+        return;
+    }
+
+    if (orderedSet == nil || [orderedSet count] == 0)
+    {
+        [self removeAllObjects];
+        return;
+    }
+
+    NSUInteger stackBuf[STACK_BUFFER_SIZE];
+    NSUInteger *indicesToRemove = _acquireIdxBuf(stackBuf, count);
+    if (indicesToRemove == NULL)
     {
         [NSException raise:NSMallocException format:@"Could not allocate buffer"];
         return;
     }
 
-    NSUInteger removalCount = 0;
-
-    for (id obj in self)
+    @try
     {
-        if (![orderedSet containsObject:obj])
+        NSUInteger removalCount = 0;
+        NSUInteger idx = 0;
+        for (id obj in self)
         {
-            objectsToRemove[removalCount++] = obj;
+            if (![orderedSet containsObject:obj])
+            {
+                indicesToRemove[removalCount++] = idx;
+            }
+            idx++;
+        }
+
+        if (removalCount > 0)
+        {
+            [self _mutate];
+            for (NSUInteger i = removalCount; i > 0; i--)
+            {
+                [self removeObjectAtIndex:indicesToRemove[i - 1]];
+            }
         }
     }
-
-    [self _mutate];
-
-    for (NSUInteger idx = removalCount; idx > 0; idx--)
+    @finally
     {
-        [self removeObjectAtIndex:idx - 1];
+        if (indicesToRemove != stackBuf)
+        {
+            free(indicesToRemove);
+        }
     }
-
-    free(objectsToRemove);
 }
 
 - (void)minusOrderedSet:(NSOrderedSet *)orderedSet
@@ -2330,32 +2711,55 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
 
 - (void)intersectSet:(NSSet *)set
 {
-    id *objectsToRemove = malloc([self count] * sizeof(id));
+    NSUInteger count = [self count];
+    if (count == 0)
+    {
+        return;
+    }
 
-    if (objectsToRemove == NULL)
+    if (set == nil || [set count] == 0)
+    {
+        [self removeAllObjects];
+        return;
+    }
+
+    NSUInteger stackBuf[STACK_BUFFER_SIZE];
+    NSUInteger *indicesToRemove = _acquireIdxBuf(stackBuf, count);
+    if (indicesToRemove == NULL)
     {
         [NSException raise:NSMallocException format:@"Could not allocate buffer"];
         return;
     }
 
-    NSUInteger removalCount = 0;
-
-    for (id obj in self)
+    @try
     {
-        if (![set containsObject:obj])
+        NSUInteger removalCount = 0;
+        NSUInteger idx = 0;
+        for (id obj in self)
         {
-            objectsToRemove[removalCount++] = obj;
+            if (![set containsObject:obj])
+            {
+                indicesToRemove[removalCount++] = idx;
+            }
+            idx++;
+        }
+
+        if (removalCount > 0)
+        {
+            [self _mutate];
+            for (NSUInteger i = removalCount; i > 0; i--)
+            {
+                [self removeObjectAtIndex:indicesToRemove[i - 1]];
+            }
         }
     }
-
-    [self _mutate];
-
-    for (NSUInteger idx = removalCount; idx > 0; idx--)
+    @finally
     {
-        [self removeObjectAtIndex:idx - 1];
+        if (indicesToRemove != stackBuf)
+        {
+            free(indicesToRemove);
+        }
     }
-
-    free(objectsToRemove);
 }
 
 - (void)minusSet:(NSSet *)set
@@ -2419,51 +2823,75 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
 
     NSUInteger count = [self count];
 
-    if (NSMaxRange(range) > count)
+    if (_rangeExceeds(range, count))
     {
         [NSException raise:NSInvalidArgumentException format:@"Range out of bounds of ordered set"];
         return;
     }
 
-    if (range.length == 0)
+    NSUInteger sortCount = range.length;
+    if (sortCount == 0)
     {
         return;
     }
 
-    CFIndex *indexes = malloc(range.length * sizeof(*indexes));
+    id stackObjects[STACK_BUFFER_SIZE];
+    CFIndex stackIndexes[STACK_BUFFER_SIZE];
+    id *objects = stackObjects;
+    CFIndex *indexes = stackIndexes;
 
-    if (indexes == NULL)
+    if (sortCount > STACK_BUFFER_SIZE)
     {
-        [NSException raise:NSMallocException format:@"Could not allocate buffer"];
-        return;
+        if (sortCount > SIZE_MAX / sizeof(*indexes) || sortCount > SIZE_MAX / sizeof(id))
+        {
+            [NSException raise:NSMallocException format:@"Could not allocate buffer"];
+            return;
+        }
+
+        indexes = malloc(sortCount * sizeof(*indexes));
+        if (indexes == NULL)
+        {
+            [NSException raise:NSMallocException format:@"Could not allocate buffer"];
+            return;
+        }
+
+        objects = malloc(sortCount * sizeof(id));
+        if (objects == NULL)
+        {
+            free(indexes);
+            [NSException raise:NSMallocException format:@"Could not allocate buffer"];
+            return;
+        }
     }
 
-    id *objects = malloc(range.length * sizeof(id));
-
-    if (objects == NULL)
+    @try
     {
-        free(indexes);
-        [NSException raise:NSMallocException format:@"Could not allocate buffer"];
-        return;
+        [self getObjects:objects range:range];
+
+        CFSortIndexes(indexes, sortCount, options, ^(CFIndex idx1, CFIndex idx2) {
+            return (CFComparisonResult)comparator(objects[idx1], objects[idx2]);
+        });
+
+        assert(sizeof(id) == sizeof(CFIndex));
+
+        for (NSUInteger i = 0; i < sortCount; i++)
+        {
+            indexes[i] = (CFIndex)objects[indexes[i]]; // re-use indexes allocation
+        }
+
+        [self replaceObjectsInRange:range withObjects:(id *)indexes count:sortCount];
     }
-
-    [self getObjects:objects range:range];
-
-    CFSortIndexes(indexes, range.length, options, ^(CFIndex idx1, CFIndex idx2) {
-        return (CFComparisonResult)comparator(objects[idx1], objects[idx2]);
-    });
-    
-    assert(sizeof(id) == sizeof(CFIndex));
-    
-    for (int i = 0; i < count; i++)
+    @finally
     {
-        indexes[i] = (CFIndex)objects[indexes[i]]; // re-use indexes allocation
+        if (indexes != stackIndexes)
+        {
+            free(indexes);
+        }
+        if (objects != stackObjects)
+        {
+            free(objects);
+        }
     }
-    
-    [self replaceObjectsInRange:range withObjects:(id*)indexes count:range.length];
-
-    free(indexes);
-    free(objects);
 }
 #endif /* __BLOCKS__ */
 
@@ -2471,52 +2899,76 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
 
 - (void)rollObjectsInRange:(NSRange)range by:(NSInteger)rollAmount
 {
-    if (NSMaxRange(range) > [self count])
+    if (_rangeExceeds(range, [self count]))
     {
         [NSException raise:NSRangeException format:@"Range out of bounds of ordered set"];
         return;
     }
 
-    if (range.length == 0)
+    if (range.length <= 1)
     {
         return;
     }
 
-    rollAmount %= range.length;
+    NSUInteger shift;
+    if (rollAmount >= 0)
+    {
+        shift = (NSUInteger)rollAmount % range.length;
+    }
+    else
+    {
+        NSUInteger mag = (NSUInteger)(-(rollAmount + 1)) + 1;
+        NSUInteger rem = mag % range.length;
+        shift = (rem == 0) ? 0 : (range.length - rem);
+    }
 
-    if (rollAmount == 0)
+    if (shift == 0)
     {
         return;
     }
 
-    id *objects = malloc(range.length * sizeof(id));
-
+    id stackBuf[STACK_BUFFER_SIZE];
+    id *objects = _acquireOrderedSetBuf(stackBuf, range.length);
     if (objects == NULL)
     {
         [NSException raise:NSMallocException format:@"Could not allocate buffer"];
         return;
     }
 
-    NSRange leftRange = NSMakeRange(range.location, range.length - rollAmount);
-    NSRange rightRange = NSMakeRange(NSMaxRange(leftRange), rollAmount);
-
-    id *rightObjects = objects;
-    id *leftObjects = objects + rightRange.length;
-
-    [self getObjects:leftObjects range:leftRange];
-    [self getObjects:rightObjects range:rightRange];
-
-    [self _mutate];
-
-    [self removeObjectsInRange:range];
-    [self insertObjects:objects count:range.length atIndex:range.location];
-
-    for (NSUInteger idx = 0; idx < range.length; idx++)
+    volatile NSUInteger retainedCount = 0;
+    @try
     {
-        [objects[idx] release];
-    }
+        NSRange leftRange = NSMakeRange(range.location, range.length - shift);
+        NSRange rightRange = NSMakeRange(NSMaxRange(leftRange), shift);
 
-    free(objects);
+        id *rightObjects = objects;
+        id *leftObjects = objects + rightRange.length;
+
+        [self getObjects:leftObjects range:leftRange];
+        [self getObjects:rightObjects range:rightRange];
+
+        for (NSUInteger idx = 0; idx < range.length; idx++)
+        {
+            [objects[idx] retain];
+            retainedCount++;
+        }
+
+        [self _mutate];
+
+        [self removeObjectsInRange:range];
+        [self insertObjects:objects count:range.length atIndex:range.location];
+    }
+    @finally
+    {
+        for (NSUInteger idx = 0; idx < retainedCount; idx++)
+        {
+            [objects[idx] release];
+        }
+        if (objects != stackBuf)
+        {
+            free(objects);
+        }
+    }
 }
 
 - (void)replaceObjectAtIndex:(NSUInteger)idx withObject:(id)object
@@ -2578,7 +3030,7 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
         return;
     }
 
-    if (NSMaxRange(range) > [self count])
+    if (_rangeExceeds(range, [self count]))
     {
         [NSException raise:NSRangeException format:@"Range out of bounds of ordered set"];
         return;
@@ -2598,19 +3050,26 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
         }
     }
 
-    for (NSUInteger idx = 0; idx < count; idx++)
+    volatile NSUInteger retainedCount = 0;
+    @try
     {
-        [objects[idx] retain];
+        for (NSUInteger idx = 0; idx < count; idx++)
+        {
+            [objects[idx] retain];
+            retainedCount++;
+        }
+
+        [self _mutate];
+
+        [self removeObjectsInRange:range];
+        [self insertObjects:objects count:count atIndex:range.location];
     }
-
-    [self _mutate];
-
-    [self removeObjectsInRange:range];
-    [self insertObjects:objects count:count atIndex:range.location];
-
-    for (NSUInteger idx = 0; idx < count; idx++)
+    @finally
     {
-        [objects[idx] release];
+        for (NSUInteger idx = 0; idx < retainedCount; idx++)
+        {
+            [objects[idx] release];
+        }
     }
 }
 
@@ -2635,80 +3094,89 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
         return;
     }
 
-    id *objects = malloc(indexCount * sizeof(id));
+    id stackBuf[STACK_BUFFER_SIZE];
+    id *objects = _acquireOrderedSetBuf(stackBuf, indexCount);
     if (objects == NULL)
     {
         [NSException raise:NSMallocException format:@"Could not allocate buffer"];
         return;
     }
 
-    [objectArray getObjects:objects range:NSMakeRange(0, indexCount)];
-
-    for (NSUInteger idx = 0; idx < indexCount; idx++)
+    volatile NSUInteger retainedCount = 0;
+    @try
     {
-        if (objects[idx] == nil)
+        [objectArray getObjects:objects range:NSMakeRange(0, indexCount)];
+
+        for (NSUInteger idx = 0; idx < indexCount; idx++)
         {
-            free(objects);
-            [NSException raise:NSInvalidArgumentException format:@"Cannot add nil to ordered set"];
-            return;
+            if (objects[idx] == nil)
+            {
+                [NSException raise:NSInvalidArgumentException format:@"Cannot add nil to ordered set"];
+                return;
+            }
         }
-    }
 
-    for (NSUInteger idx = 0; idx < indexCount; idx++)
-    {
-        [objects[idx] retain];
-    }
+        for (NSUInteger idx = 0; idx < indexCount; idx++)
+        {
+            [objects[idx] retain];
+            retainedCount++;
+        }
 
-    [self _mutate];
+        [self _mutate];
 
 #if __BLOCKS__
-    [indexes enumerateRangesWithOptions:NSEnumerationReverse usingBlock:^(NSRange range, BOOL *stop) {
-        [self removeObjectsInRange:range];
-    }];
+        [indexes enumerateRangesWithOptions:NSEnumerationReverse usingBlock:^(NSRange range, BOOL *stop) {
+            [self removeObjectsInRange:range];
+        }];
 
-    __block id *currentObjectPtr = objects;
-    [indexes enumerateRangesUsingBlock:^(NSRange range, BOOL *stop) {
-        [self insertObjects:currentObjectPtr count:range.length atIndex:range.location];
-        currentObjectPtr += range.length;
-    }];
+        __block id *currentObjectPtr = objects;
+        [indexes enumerateRangesUsingBlock:^(NSRange range, BOOL *stop) {
+            [self insertObjects:currentObjectPtr count:range.length atIndex:range.location];
+            currentObjectPtr += range.length;
+        }];
 #else
-    for (NSUInteger last = [indexes lastIndex]; last != NSNotFound; )
-    {
-        NSUInteger first = last, previous;
-        while (first > 0 && (previous = [indexes indexLessThanIndex:first]) == first - 1)
+        for (NSUInteger last = [indexes lastIndex]; last != NSNotFound; )
         {
-            first = previous;
+            NSUInteger first = last, previous;
+            while (first > 0 && (previous = [indexes indexLessThanIndex:first]) == first - 1)
+            {
+                first = previous;
+            }
+            [self removeObjectsInRange:NSMakeRange(first, last - first + 1)];
+            last = first > 0 ? [indexes indexLessThanIndex:first] : NSNotFound;
         }
-        [self removeObjectsInRange:NSMakeRange(first, last - first + 1)];
-        last = first > 0 ? [indexes indexLessThanIndex:first] : NSNotFound;
-    }
 
-    id *currentObjectPtr = objects;
-    for (NSUInteger first = [indexes firstIndex]; first != NSNotFound; )
-    {
-        NSUInteger last = first, next;
-        while ((next = [indexes indexGreaterThanIndex:last]) == last + 1)
+        id *currentObjectPtr = objects;
+        for (NSUInteger first = [indexes firstIndex]; first != NSNotFound; )
         {
-            last = next;
+            NSUInteger last = first, next;
+            while ((next = [indexes indexGreaterThanIndex:last]) == last + 1)
+            {
+                last = next;
+            }
+            NSRange range = NSMakeRange(first, last - first + 1);
+            [self insertObjects:currentObjectPtr count:range.length atIndex:range.location];
+            currentObjectPtr += range.length;
+            first = next;
         }
-        NSRange range = NSMakeRange(first, last - first + 1);
-        [self insertObjects:currentObjectPtr count:range.length atIndex:range.location];
-        currentObjectPtr += range.length;
-        first = next;
-    }
 #endif
-
-    for (NSUInteger idx = 0; idx < indexCount; idx++)
-    {
-        [objects[idx] release];
     }
-
-    free(objects);
+    @finally
+    {
+        for (NSUInteger idx = 0; idx < retainedCount; idx++)
+        {
+            [objects[idx] release];
+        }
+        if (objects != stackBuf)
+        {
+            free(objects);
+        }
+    }
 }
 
 - (void)replaceObjectsInRange:(NSRange)range withObjectsFromSet:(NSSet *)set
 {
-    if (NSMaxRange(range) > [self count])
+    if (_rangeExceeds(range, [self count]))
     {
         [NSException raise:NSRangeException format:@"Range out of bounds of ordered set"];
         return;
@@ -2721,24 +3189,38 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
         return;
     }
 
-    id *objects = malloc(setCount * sizeof(id));
+    if (setCount == 0)
+    {
+        [self removeObjectsInRange:range];
+        return;
+    }
+
+    id stackBuf[STACK_BUFFER_SIZE];
+    id *objects = _acquireOrderedSetBuf(stackBuf, setCount);
     if (objects == NULL)
     {
         [NSException raise:NSMallocException format:@"Failed to allocate buffer"];
         return;
     }
 
-    [set getObjects:objects count:setCount];
-
-    [self _mutate];
-    [self replaceObjectsInRange:range withObjects:objects count:setCount];
-
-    free(objects);
+    @try
+    {
+        [set getObjects:objects count:setCount];
+        [self _mutate];
+        [self replaceObjectsInRange:range withObjects:objects count:setCount];
+    }
+    @finally
+    {
+        if (objects != stackBuf)
+        {
+            free(objects);
+        }
+    }
 }
 
 - (void)replaceObjectsInRange:(NSRange)range withObjectsFromOrderedSet:(NSOrderedSet *)orderedSet
 {
-    if (NSMaxRange(range) > [self count])
+    if (_rangeExceeds(range, [self count]))
     {
         [NSException raise:NSRangeException format:@"Range out of bounds of ordered set"];
         return;
@@ -2751,24 +3233,38 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
         return;
     }
 
-    id *objects = malloc(orderedSetCount * sizeof(id));
+    if (orderedSetCount == 0)
+    {
+        [self removeObjectsInRange:range];
+        return;
+    }
+
+    id stackBuf[STACK_BUFFER_SIZE];
+    id *objects = _acquireOrderedSetBuf(stackBuf, orderedSetCount);
     if (objects == NULL)
     {
         [NSException raise:NSMallocException format:@"Failed to allocate buffer"];
         return;
     }
 
-    [orderedSet getObjects:objects range:NSMakeRange(0, orderedSetCount)];
-
-    [self _mutate];
-    [self replaceObjectsInRange:range withObjects:objects count:orderedSetCount];
-
-    free(objects);
+    @try
+    {
+        [orderedSet getObjects:objects range:NSMakeRange(0, orderedSetCount)];
+        [self _mutate];
+        [self replaceObjectsInRange:range withObjects:objects count:orderedSetCount];
+    }
+    @finally
+    {
+        if (objects != stackBuf)
+        {
+            free(objects);
+        }
+    }
 }
 
 - (void)replaceObjectsInRange:(NSRange)range withObjectsFromOrderedSet:(NSOrderedSet *)orderedSet range:(NSRange)newRange
 {
-    if (NSMaxRange(range) > [self count])
+    if (_rangeExceeds(range, [self count]))
     {
         [NSException raise:NSRangeException format:@"Range out of bounds of ordered set"];
         return;
@@ -2776,35 +3272,49 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
 
     NSUInteger orderedSetCount = [orderedSet count];
 
-    if (NSMaxRange(newRange) > orderedSetCount)
+    if (_rangeExceeds(newRange, orderedSetCount))
     {
         [NSException raise:NSRangeException format:@"Range out of bounds of ordered set"];
         return;
     }
 
-    if (range.length == 0 && orderedSetCount == 0)
+    if (range.length == 0 && newRange.length == 0)
     {
         return;
     }
 
-    id *objects = malloc(orderedSetCount * sizeof(id));
+    if (newRange.length == 0)
+    {
+        [self removeObjectsInRange:range];
+        return;
+    }
+
+    id stackBuf[STACK_BUFFER_SIZE];
+    id *objects = _acquireOrderedSetBuf(stackBuf, newRange.length);
     if (objects == NULL)
     {
         [NSException raise:NSMallocException format:@"Failed to allocate buffer"];
         return;
     }
 
-    [orderedSet getObjects:objects range:newRange];
-
-    [self _mutate];
-    [self replaceObjectsInRange:range withObjects:objects count:orderedSetCount];
-
-    free(objects);
+    @try
+    {
+        [orderedSet getObjects:objects range:newRange];
+        [self _mutate];
+        [self replaceObjectsInRange:range withObjects:objects count:newRange.length];
+    }
+    @finally
+    {
+        if (objects != stackBuf)
+        {
+            free(objects);
+        }
+    }
 }
 
 - (void)replaceObjectsInRange:(NSRange)range withObjectsFromArray:(NSArray *)array
 {
-    if (NSMaxRange(range) > [self count])
+    if (_rangeExceeds(range, [self count]))
     {
         [NSException raise:NSRangeException format:@"Range out of bounds of ordered set"];
         return;
@@ -2817,24 +3327,38 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
         return;
     }
 
-    id *objects = malloc(arrayCount * sizeof(id));
+    if (arrayCount == 0)
+    {
+        [self removeObjectsInRange:range];
+        return;
+    }
+
+    id stackBuf[STACK_BUFFER_SIZE];
+    id *objects = _acquireOrderedSetBuf(stackBuf, arrayCount);
     if (objects == NULL)
     {
         [NSException raise:NSMallocException format:@"Failed to allocate buffer"];
         return;
     }
 
-    [array getObjects:objects range:NSMakeRange(0, arrayCount)];
-
-    [self _mutate];
-    [self replaceObjectsInRange:range withObjects:objects count:arrayCount];
-
-    free(objects);
+    @try
+    {
+        [array getObjects:objects range:NSMakeRange(0, arrayCount)];
+        [self _mutate];
+        [self replaceObjectsInRange:range withObjects:objects count:arrayCount];
+    }
+    @finally
+    {
+        if (objects != stackBuf)
+        {
+            free(objects);
+        }
+    }
 }
 
 - (void)replaceObjectsInRange:(NSRange)range withObjectsFromArray:(NSArray *)array range:(NSRange)newRange
 {
-    if (NSMaxRange(range) > [self count])
+    if (_rangeExceeds(range, [self count]))
     {
         [NSException raise:NSRangeException format:@"Range out of bounds of ordered set"];
         return;
@@ -2842,30 +3366,44 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
 
     NSUInteger arrayCount = [array count];
 
-    if (NSMaxRange(newRange) > arrayCount)
+    if (_rangeExceeds(newRange, arrayCount))
     {
         [NSException raise:NSRangeException format:@"Range out of bounds of array"];
         return;
     }
 
-    if (range.length == 0 && arrayCount == 0)
+    if (range.length == 0 && newRange.length == 0)
     {
         return;
     }
 
-    id *objects = malloc(arrayCount * sizeof(id));
+    if (newRange.length == 0)
+    {
+        [self removeObjectsInRange:range];
+        return;
+    }
+
+    id stackBuf[STACK_BUFFER_SIZE];
+    id *objects = _acquireOrderedSetBuf(stackBuf, newRange.length);
     if (objects == NULL)
     {
         [NSException raise:NSMallocException format:@"Failed to allocate buffer"];
         return;
     }
 
-    [array getObjects:objects range:newRange];
-
-    [self _mutate];
-    [self replaceObjectsInRange:range withObjects:objects count:arrayCount];
-
-    free(objects);
+    @try
+    {
+        [array getObjects:objects range:newRange];
+        [self _mutate];
+        [self replaceObjectsInRange:range withObjects:objects count:newRange.length];
+    }
+    @finally
+    {
+        if (objects != stackBuf)
+        {
+            free(objects);
+        }
+    }
 }
 
 - (void)insertObject:(id)object atIndex:(NSUInteger)idx
@@ -2901,42 +3439,48 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
         return;
     }
 
-    id *objects = malloc(arrayCount * sizeof(id));
-
+    id stackBuf[STACK_BUFFER_SIZE];
+    id *objects = _acquireOrderedSetBuf(stackBuf, arrayCount);
     if (objects == NULL)
     {
         [NSException raise:NSMallocException format:@"Failed to allocate buffer"];
         return;
     }
 
-    NSRange range = NSMakeRange(0, arrayCount);
-    [array getObjects:objects range:range];
-
-    [self _mutate];
+    @try
+    {
+        [array getObjects:objects range:NSMakeRange(0, arrayCount)];
+        [self _mutate];
 
 #if __BLOCKS__
-    __block id *currentObjectPtr = objects;
-    [indexes enumerateRangesUsingBlock:^(NSRange range, BOOL *stop) {
-        [self insertObjects:currentObjectPtr count:range.length atIndex:range.location];
-        currentObjectPtr += range.length;
-    }];
-    
+        __block id *currentObjectPtr = objects;
+        [indexes enumerateRangesUsingBlock:^(NSRange range, BOOL *stop) {
+            [self insertObjects:currentObjectPtr count:range.length atIndex:range.location];
+            currentObjectPtr += range.length;
+        }];
 #else
-    id *currentObjectPtr = objects;
-    for (NSUInteger first = [indexes firstIndex]; first != NSNotFound; )
-    {
-        NSUInteger last = first, next;
-        while ((next = [indexes indexGreaterThanIndex:last]) == last + 1)
+        id *currentObjectPtr = objects;
+        for (NSUInteger first = [indexes firstIndex]; first != NSNotFound; )
         {
-            last = next;
+            NSUInteger last = first, next;
+            while ((next = [indexes indexGreaterThanIndex:last]) == last + 1)
+            {
+                last = next;
+            }
+            NSRange range = NSMakeRange(first, last - first + 1);
+            [self insertObjects:currentObjectPtr count:range.length atIndex:range.location];
+            currentObjectPtr += range.length;
+            first = next;
         }
-        NSRange range = NSMakeRange(first, last - first + 1);
-        [self insertObjects:currentObjectPtr count:range.length atIndex:range.location];
-        currentObjectPtr += range.length;
-        first = next;
-    }
 #endif
-    free(objects);
+    }
+    @finally
+    {
+        if (objects != stackBuf)
+        {
+            free(objects);
+        }
+    }
 }
 
 - (void)insertObjectsFromSet:(NSSet *)set atIndex:(NSUInteger)idx
@@ -2954,20 +3498,27 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
         return;
     }
 
-    id *objects = malloc(count * sizeof(id));
-
+    id stackBuf[STACK_BUFFER_SIZE];
+    id *objects = _acquireOrderedSetBuf(stackBuf, count);
     if (objects == NULL)
     {
         [NSException raise:NSMallocException format:@"Failed to allocate buffer"];
         return;
     }
 
-    [set getObjects:objects count:count];
-
-    [self _mutate];
-    [self insertObjects:objects count:count atIndex:idx];
-
-    free(objects);
+    @try
+    {
+        [set getObjects:objects count:count];
+        [self _mutate];
+        [self insertObjects:objects count:count atIndex:idx];
+    }
+    @finally
+    {
+        if (objects != stackBuf)
+        {
+            free(objects);
+        }
+    }
 }
 
 - (void)insertObjectsFromOrderedSet:(NSOrderedSet *)orderedSet atIndex:(NSUInteger)idx
@@ -2985,21 +3536,27 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
         return;
     }
 
-    id *objects = malloc(count * sizeof(id));
-
+    id stackBuf[STACK_BUFFER_SIZE];
+    id *objects = _acquireOrderedSetBuf(stackBuf, count);
     if (objects == NULL)
     {
         [NSException raise:NSMallocException format:@"Failed to allocate buffer"];
         return;
     }
 
-    NSRange range = NSMakeRange(0, count);
-    [orderedSet getObjects:objects range:range];
-
-    [self _mutate];
-    [self insertObjects:objects count:count atIndex:idx];
-
-    free(objects);
+    @try
+    {
+        [orderedSet getObjects:objects range:NSMakeRange(0, count)];
+        [self _mutate];
+        [self insertObjects:objects count:count atIndex:idx];
+    }
+    @finally
+    {
+        if (objects != stackBuf)
+        {
+            free(objects);
+        }
+    }
 }
 
 - (void)insertObjectsFromOrderedSet:(NSOrderedSet *)orderedSet range:(NSRange)range atIndex:(NSUInteger)idx
@@ -3012,25 +3569,38 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
 
     NSUInteger count = [orderedSet count];
 
-    if (count == 0)
+    if (_rangeExceeds(range, count))
+    {
+        [NSException raise:NSRangeException format:@"Range out of bounds of ordered set"];
+        return;
+    }
+
+    if (range.length == 0)
     {
         return;
     }
 
-    id *objects = malloc(count * sizeof(id));
-
+    id stackBuf[STACK_BUFFER_SIZE];
+    id *objects = _acquireOrderedSetBuf(stackBuf, range.length);
     if (objects == NULL)
     {
         [NSException raise:NSMallocException format:@"Failed to allocate buffer"];
         return;
     }
 
-    [orderedSet getObjects:objects range:range];
-
-    [self _mutate];
-    [self insertObjects:objects count:count atIndex:idx];
-
-    free(objects);
+    @try
+    {
+        [orderedSet getObjects:objects range:range];
+        [self _mutate];
+        [self insertObjects:objects count:range.length atIndex:idx];
+    }
+    @finally
+    {
+        if (objects != stackBuf)
+        {
+            free(objects);
+        }
+    }
 }
 
 - (void)insertObjectsFromArray:(NSArray *)array atIndex:(NSUInteger)idx
@@ -3048,21 +3618,27 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
         return;
     }
 
-    id *objects = malloc(count * sizeof(id));
-
+    id stackBuf[STACK_BUFFER_SIZE];
+    id *objects = _acquireOrderedSetBuf(stackBuf, count);
     if (objects == NULL)
     {
         [NSException raise:NSMallocException format:@"Failed to allocate buffer"];
         return;
     }
 
-    NSRange range = NSMakeRange(0, count);
-    [array getObjects:objects range:range];
-
-    [self _mutate];
-    [self insertObjects:objects count:count atIndex:idx];
-
-    free(objects);
+    @try
+    {
+        [array getObjects:objects range:NSMakeRange(0, count)];
+        [self _mutate];
+        [self insertObjects:objects count:count atIndex:idx];
+    }
+    @finally
+    {
+        if (objects != stackBuf)
+        {
+            free(objects);
+        }
+    }
 }
 
 - (void)insertObjectsFromArray:(NSArray *)array range:(NSRange)range atIndex:(NSUInteger)idx
@@ -3075,25 +3651,38 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
 
     NSUInteger count = [array count];
 
-    if (count == 0)
+    if (_rangeExceeds(range, count))
+    {
+        [NSException raise:NSRangeException format:@"Range out of bounds of array"];
+        return;
+    }
+
+    if (range.length == 0)
     {
         return;
     }
 
-    id *objects = malloc(count * sizeof(id));
-
+    id stackBuf[STACK_BUFFER_SIZE];
+    id *objects = _acquireOrderedSetBuf(stackBuf, range.length);
     if (objects == NULL)
     {
         [NSException raise:NSMallocException format:@"Failed to allocate buffer"];
         return;
     }
 
-    [array getObjects:objects range:range];
-
-    [self _mutate];
-    [self insertObjects:objects count:count atIndex:idx];
-
-    free(objects);
+    @try
+    {
+        [array getObjects:objects range:range];
+        [self _mutate];
+        [self insertObjects:objects count:range.length atIndex:idx];
+    }
+    @finally
+    {
+        if (objects != stackBuf)
+        {
+            free(objects);
+        }
+    }
 }
 
 - (void)insertObjects:(const id *)objects count:(NSUInteger)count atIndex:(NSUInteger)idx
@@ -3213,7 +3802,6 @@ static __NSPlaceholderOrderedSet *mutablePlaceholder = nil;
             [NSException raise:NSInvalidArgumentException format:@"Cannot init ordered set with nil object"];
             return nil;
         }
-        [obj retain];
     }
 
     if (self == immutablePlaceholder)
@@ -3290,70 +3878,133 @@ SINGLETON_RR()
 
 + (id)__new:(const id *)objects :(NSUInteger)count :(BOOL)tbd
 {
-    NSUInteger sizeIdx = 0;
-    NSUInteger primeSize = 0;
-
-    id *uniqueObjects = NSBasicHashAllocate(count, 2 * sizeof(id), &primeSize, &sizeIdx, NO);
-
-    if (uniqueObjects == NULL)
+    if (count > ((1UL << 26) - 1))
     {
-        [NSException raise:NSMallocException format:@"Failed to allocate buffer"];
+        [NSException raise:NSMallocException format:@"Ordered set count exceeds maximum"];
         return nil;
     }
 
-    NSUInteger *uniqueIndexes = (NSUInteger *)uniqueObjects + primeSize;
-
-    NSUInteger uniqueCount = 0;
-
-    for (NSUInteger idx = 0; idx < count; idx++)
+    NSUInteger sizeIdx = __NSBasicHashGetSizeIdx(count);
+    if (sizeIdx == NSNotFound)
     {
-        id obj = objects[idx];
-        NSUInteger hash = [obj hash];
-        NSUInteger bucket = hash % primeSize;
-
-        if (uniqueIndexes[bucket] == 0)
-        {
-            uniqueIndexes[bucket] = idx + 1;
-            uniqueObjects[uniqueCount++] = obj;
-            continue;
-        }
-
-        BOOL unique = YES;
-        for (NSUInteger uniqueIdx = 0; uniqueIdx < uniqueCount; uniqueIdx++)
-        {
-            id uniqueObj = uniqueObjects[uniqueIdx];
-
-            if (uniqueObj == nil)
-            {
-                continue;
-            }
-
-            if (obj == uniqueObj || (hash == [uniqueObj hash] && [obj isEqual:uniqueObj]))
-            {
-                unique = NO;
-                break;
-            }
-        }
-
-        if (unique)
-        {
-            uniqueObjects[uniqueCount++] = obj;
-        }
+        [NSException raise:NSMallocException format:@"Ordered set count exceeds hash table capacity"];
+        return nil;
     }
 
-    size_t extraBytes = uniqueCount * sizeof(id) + primeSize * sizeof(NSUInteger);
-    __NSOrderedSetI *orderedSet = ___CFAllocateObject2(self, extraBytes);
+    NSUInteger primeSize = __NSBasicHashIPrimes[sizeIdx];
 
-    id *indexedIvarObjects = object_getIndexedIvars(orderedSet);
-    memmove(indexedIvarObjects, uniqueObjects, uniqueCount * sizeof(id));
+    id stackObjects[STACK_BUFFER_SIZE];
+    NSUInteger stackIndexes[STACK_BUFFER_SIZE];
+    id *heapObjects = NULL;
+    NSUInteger *heapIndexes = NULL;
+    id *uniqueObjects = stackObjects;
+    NSUInteger *uniqueIndexes = stackIndexes;
 
-    NSUInteger *indexedIvarIndexes = (NSUInteger *)indexedIvarObjects + uniqueCount;
-    memmove(indexedIvarIndexes, uniqueIndexes, primeSize * sizeof(NSUInteger));
+    if (primeSize <= STACK_BUFFER_SIZE)
+    {
+        memset(stackIndexes, 0, primeSize * sizeof(NSUInteger));
+    }
+    else
+    {
+        if (count > SIZE_MAX / sizeof(id) || primeSize > SIZE_MAX / sizeof(NSUInteger))
+        {
+            [NSException raise:NSMallocException format:@"Ordered set buffer size overflow"];
+            return nil;
+        }
+        heapObjects = malloc(count * sizeof(id));
+        if (heapObjects == NULL)
+        {
+            [NSException raise:NSMallocException format:@"Failed to allocate buffer"];
+            return nil;
+        }
+        heapIndexes = calloc(primeSize, sizeof(NSUInteger));
+        if (heapIndexes == NULL)
+        {
+            free(heapObjects);
+            [NSException raise:NSMallocException format:@"Failed to allocate buffer"];
+            return nil;
+        }
+        uniqueObjects = heapObjects;
+        uniqueIndexes = heapIndexes;
+    }
 
-    orderedSet->_used = uniqueCount;
-    orderedSet->_szidx = sizeIdx;
+    __NSOrderedSetI *orderedSet = nil;
+    @try
+    {
+        NSUInteger uniqueCount = 0;
 
-    NSBasicHashDeallocate(uniqueObjects);
+        for (NSUInteger idx = 0; idx < count; idx++)
+        {
+            id obj = objects[idx];
+            NSUInteger hash = [obj hash];
+            NSUInteger bucket = hash % primeSize;
+
+            for (NSUInteger probe = 0; probe < primeSize; probe++)
+            {
+                NSUInteger slot = uniqueIndexes[bucket];
+                if (slot == 0)
+                {
+                    uniqueIndexes[bucket] = uniqueCount + 1;
+                    uniqueObjects[uniqueCount++] = obj;
+                    break;
+                }
+
+                id existing = uniqueObjects[slot - 1];
+                if (obj == existing || (hash == [existing hash] && [obj isEqual:existing]))
+                {
+                    break;
+                }
+
+                if (++bucket == primeSize)
+                {
+                    bucket = 0;
+                }
+            }
+        }
+
+        if (uniqueCount > SIZE_MAX / sizeof(id) ||
+            primeSize > (SIZE_MAX - uniqueCount * sizeof(id)) / sizeof(NSUInteger))
+        {
+            [NSException raise:NSMallocException format:@"Ordered set storage size overflow"];
+            return nil;
+        }
+
+        size_t extraBytes = uniqueCount * sizeof(id) + primeSize * sizeof(NSUInteger);
+        orderedSet = ___CFAllocateObject2(self, extraBytes);
+        if (orderedSet == NULL)
+        {
+            [NSException raise:NSMallocException format:@"Failed to allocate ordered set"];
+            return nil;
+        }
+
+        id *indexedIvarObjects = object_getIndexedIvars(orderedSet);
+        if (uniqueCount > 0)
+        {
+            memmove(indexedIvarObjects, uniqueObjects, uniqueCount * sizeof(id));
+        }
+
+        NSUInteger *indexedIvarIndexes = (NSUInteger *)indexedIvarObjects + uniqueCount;
+        memmove(indexedIvarIndexes, uniqueIndexes, primeSize * sizeof(NSUInteger));
+
+        orderedSet->_used = uniqueCount;
+        orderedSet->_szidx = sizeIdx;
+
+        for (NSUInteger idx = 0; idx < uniqueCount; idx++)
+        {
+            CFRetain(indexedIvarObjects[idx]);
+        }
+    }
+    @finally
+    {
+        if (heapObjects != NULL)
+        {
+            free(heapObjects);
+        }
+        if (heapIndexes != NULL)
+        {
+            free(heapIndexes);
+        }
+    }
 
     return orderedSet;
 }
@@ -3514,51 +4165,39 @@ SINGLETON_RR()
 
 - (NSUInteger)indexOfObject:(id)object
 {
-    if (object == nil)
+    if (object == nil || _used == 0)
     {
         return NSNotFound;
     }
 
-    NSUInteger count = [self count];
-
+    NSUInteger count = _used;
     id *objects = object_getIndexedIvars(self);
     NSUInteger *indexes = (NSUInteger *)objects + count;
+    NSUInteger primeSize = __NSBasicHashIPrimes[_szidx];
     NSUInteger hash = [object hash];
-    NSUInteger bucket = hash % __NSBasicHashIPrimes[_szidx];
+    NSUInteger bucket = hash % primeSize;
 
-    NSUInteger possibleIdx = indexes[bucket];
-
-    if (possibleIdx == 0)
+    for (NSUInteger probe = 0; probe < primeSize; probe++)
     {
-        return NSNotFound;
-    }
-
-    id possibleObject = objects[possibleIdx - 1];
-
-    if (possibleObject == object || ([possibleObject hash] == hash && [possibleObject isEqual:object]))
-    {
-        return possibleIdx - 1;
-    }
-
-    NSUInteger foundIdx = NSNotFound;
-
-    for (NSUInteger idx = 0; idx < count; idx++)
-    {
-        id obj = objects[idx];
-        
-        if (obj == nil)
+        NSUInteger slot = indexes[bucket];
+        if (slot == 0)
         {
-            continue;
+            return NSNotFound;
         }
 
-        if (obj == object || ([obj hash] == hash && [obj isEqual:object]))
+        id existing = objects[slot - 1];
+        if (existing == object || ([existing hash] == hash && [existing isEqual:object]))
         {
-            foundIdx = idx;
-            break;
+            return slot - 1;
+        }
+
+        if (++bucket == primeSize)
+        {
+            bucket = 0;
         }
     }
 
-    return foundIdx;
+    return NSNotFound;
 }
 
 - (NSUInteger)count
@@ -3609,36 +4248,62 @@ static CFBasicHashCallbacks __NSOrderedSetMCallbacks = {
 + (id)__new:(const id *)addr :(NSUInteger)count :(BOOL)cfRelease
 {
     __NSOrderedSetM *orderedSet = ___CFAllocateObject2(self, 0);
-
-    CFOptionFlags flags = kCFBasicHashIndirectKeys | kCFBasicHashExponentialHashing;
-    orderedSet->_set = CFBasicHashCreate(kCFAllocatorDefault, flags, &__NSOrderedSetMCallbacks);
-    orderedSet->_array = [[NSMutableArray alloc] initWithCapacity:count];
-    orderedSet->_used = 0;
-
-    if (addr == NULL || count == 0)
+    if (orderedSet == NULL)
     {
-        return orderedSet;
+        [NSException raise:NSMallocException format:@"Failed to allocate mutable ordered set"];
+        return nil;
     }
 
-    for (NSUInteger idx = 0; idx < count; idx++)
+    volatile BOOL finished = NO;
+    @try
     {
-        const id object = addr[idx];
-        CFBasicHashBucket bucket = CFBasicHashFindBucket(orderedSet->_set, (uintptr_t)object);
-        if (bucket.count != 0)
+        CFOptionFlags flags = kCFBasicHashIndirectKeys | kCFBasicHashExponentialHashing;
+        orderedSet->_set = CFBasicHashCreate(kCFAllocatorDefault, flags, &__NSOrderedSetMCallbacks);
+        orderedSet->_array = [[NSMutableArray alloc] initWithCapacity:count];
+        if (orderedSet->_set == NULL || orderedSet->_array == nil)
         {
-            continue;
+            [NSException raise:NSMallocException format:@"Failed to allocate mutable ordered set backing stores"];
+            return nil;
+        }
+        orderedSet->_used = 0;
+
+        if (addr != NULL && count > 0)
+        {
+#if __LP64__
+            const NSUInteger maxHashCap = 3241355160UL;
+#else
+            const NSUInteger maxHashCap = 292272755UL;
+#endif
+            if (count <= maxHashCap)
+            {
+                CFBasicHashSetCapacity(orderedSet->_set, (CFIndex)count);
+            }
+
+            for (NSUInteger idx = 0; idx < count; idx++)
+            {
+                const id object = addr[idx];
+                if (!CFBasicHashAddValue(orderedSet->_set, (uintptr_t)object, (uintptr_t)object))
+                {
+                    continue;
+                }
+
+                orderedSet->_used++;
+                [orderedSet->_array addObject:object];
+
+                if (cfRelease)
+                {
+                    CFRelease(object);
+                }
+            }
         }
 
-        orderedSet->_used++;
-
-        CFBasicHashAddValue(orderedSet->_set, (uintptr_t)object, (uintptr_t)object);
-
-        [orderedSet->_array _mutate];
-        [orderedSet->_array addObject:object];
-
-        if (cfRelease)
+        finished = YES;
+    }
+    @finally
+    {
+        if (!finished)
         {
-            CFRelease(object);
+            [orderedSet release];
         }
     }
 
@@ -3761,6 +4426,64 @@ static CFBasicHashCallbacks __NSOrderedSetMCallbacks = {
     [_array removeObjectAtIndex:idx];
 }
 
+- (void)removeAllObjects
+{
+    if (_used == 0)
+    {
+        return;
+    }
+
+    _used = 0;
+    CFBasicHashRemoveAllValues(_set);
+    [_array _mutate];
+    [_array removeAllObjects];
+}
+
+- (void)removeObjectsInRange:(NSRange)range
+{
+    if (_rangeExceeds(range, _used))
+    {
+        [NSException raise:NSRangeException format:@"Range out of bounds of ordered set"];
+        return;
+    }
+
+    if (range.length == 0)
+    {
+        return;
+    }
+
+    if (range.length == _used)
+    {
+        [self removeAllObjects];
+        return;
+    }
+
+    NSUInteger end = range.location + range.length;
+    volatile NSUInteger removedFromSet = 0;
+    @try
+    {
+        for (NSUInteger i = range.location; i < end; i++)
+        {
+            id object = [_array objectAtIndex:i];
+            CFBasicHashRemoveValue(_set, (uintptr_t)object);
+            removedFromSet++;
+        }
+    }
+    @catch (id ex)
+    {
+        for (NSUInteger j = 0; j < removedFromSet; j++)
+        {
+            id object = [_array objectAtIndex:range.location + j];
+            CFBasicHashAddValue(_set, (uintptr_t)object, (uintptr_t)object);
+        }
+        @throw;
+    }
+
+    _used -= range.length;
+    [_array _mutate];
+    [_array removeObjectsInRange:range];
+}
+
 - (void)insertObject:(id)object atIndex:(NSUInteger)idx
 {
     if (object == nil)
@@ -3775,18 +4498,23 @@ static CFBasicHashCallbacks __NSOrderedSetMCallbacks = {
         return;
     }
 
-    CFBasicHashBucket bucket = CFBasicHashFindBucket(_set, (uintptr_t)object);
-    if (bucket.count != 0)
+    if (!CFBasicHashAddValue(_set, (uintptr_t)object, (uintptr_t)object))
     {
         return;
     }
 
+    @try
+    {
+        [_array _mutate];
+        [_array insertObject:object atIndex:idx];
+    }
+    @catch (id ex)
+    {
+        CFBasicHashRemoveValue(_set, (uintptr_t)object);
+        @throw;
+    }
+
     _used++;
-
-    CFBasicHashAddValue(_set, (uintptr_t)object, (uintptr_t)object);
-
-    [_array _mutate];
-    [_array insertObject:object atIndex:idx];
 }
 
 - (void)_mutate
@@ -3826,7 +4554,7 @@ static CFBasicHashCallbacks __NSOrderedSetMCallbacks = {
         return;
     }
 
-    if (NSMaxRange(range) > _used)
+    if (_rangeExceeds(range, _used))
     {
         [NSException raise:NSRangeException format:@"Range out of bounds of ordered set"];
         return;
@@ -3846,6 +4574,16 @@ static CFBasicHashCallbacks __NSOrderedSetMCallbacks = {
     return [_array objectAtIndex:idx];
 }
 
+- (BOOL)containsObject:(id)object
+{
+    if (object == nil)
+    {
+        return NO;
+    }
+
+    return CFBasicHashFindBucket(_set, (uintptr_t)object).count != 0;
+}
+
 - (NSUInteger)indexOfObject:(id)object
 {
     if (object == nil)
@@ -3859,7 +4597,7 @@ static CFBasicHashCallbacks __NSOrderedSetMCallbacks = {
         return NSNotFound;
     }
 
-    return [_array indexOfObjectIdenticalTo:object];
+    return [_array indexOfObjectIdenticalTo:(id)bucket.weak_value];
 }
 
 - (NSUInteger)count
@@ -3997,9 +4735,13 @@ static CFBasicHashCallbacks __NSOrderedSetMCallbacks = {
 
 - (id)initWithObject:(id)object
 {
-    _obj = [object retain];
-    _idx = [_obj count];
-    return nil;
+    self = [super init];
+    if (self != nil)
+    {
+        _obj = [object retain];
+        _idx = [_obj count];
+    }
+    return self;
 }
 
 - (void)dealloc
@@ -4022,11 +4764,10 @@ static CFBasicHashCallbacks __NSOrderedSetMCallbacks = {
     {
         [_obj release];
         _obj = nil;
+        return nil;
     }
 
-    _idx--;
-
-    return [_obj objectAtIndex:_idx];
+    return [_obj objectAtIndex:--_idx];
 }
 
 @end
