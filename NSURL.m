@@ -1405,18 +1405,24 @@ static CFDictionaryValueCallBacks nullSafeCallbacks = {
 
 static inline CFMutableDictionaryRef CFURLResourceInfo(CFURLRef url)
 {
-    CFMutableDictionaryRef resourceInfo = __CFURLResourceInfoPtr(url);
-    pthread_mutex_lock(&resInfoLock);
-
-    if (resourceInfo == NULL)
+    if (url == NULL)
     {
-        resourceInfo = CFDictionaryCreateMutable(kCFAllocatorDefault, 0, &kCFCopyStringDictionaryKeyCallBacks, &nullSafeCallbacks);
-        __CFURLSetResourceInfoPtr(url, resourceInfo); // retains the info
-        CFRelease(resourceInfo);
+        return NULL;
     }
 
-    resourceInfo = (CFMutableDictionaryRef)CFRetain(resourceInfo);
-    pthread_mutex_unlock(&resInfoLock);
+    CFMutableDictionaryRef resourceInfo = __CFURLCopyPropertyCache(url);
+    if (resourceInfo != NULL)
+    {
+        return resourceInfo;
+    }
+
+    CFMutableDictionaryRef candidate = CFDictionaryCreateMutable(kCFAllocatorDefault, 0, &kCFCopyStringDictionaryKeyCallBacks, &nullSafeCallbacks);
+    if (candidate == NULL)
+    {
+        return NULL;
+    }
+    resourceInfo = __CFURLCopyOrInstallPropertyCache(url, candidate);
+    CFRelease(candidate);
     return resourceInfo;
 }
 
@@ -1478,6 +1484,10 @@ static void CFURLSetTemporaryResourceValue(CFURLRef url, CFStringRef key, CFType
     }
 
     CFMutableDictionaryRef info = CFURLResourceInfo(url);
+    if (info == NULL)
+    {
+        return;
+    }
 
     pthread_mutex_lock(&resInfoLock);
     CFMutableDictionaryRef temporary = (CFMutableDictionaryRef)CFDictionaryGetValue(info, CFURLTemporaryValuesKey);
@@ -1495,6 +1505,10 @@ static void CFURLSetTemporaryResourceValue(CFURLRef url, CFStringRef key, CFType
 static void CFURLRemoveCachedResourceValue(CFURLRef url, CFStringRef key)
 {
     CFMutableDictionaryRef info = CFURLResourceInfo(url);
+    if (info == NULL)
+    {
+        return;
+    }
 
     pthread_mutex_lock(&resInfoLock);
     CFDictionaryRemoveValue(info, key);
@@ -1510,6 +1524,10 @@ static void CFURLRemoveCachedResourceValue(CFURLRef url, CFStringRef key)
 static void CFURLRemoveAllCachedResourceValues(CFURLRef url)
 {
     CFMutableDictionaryRef info = CFURLResourceInfo(url);
+    if (info == NULL)
+    {
+        return;
+    }
 
     pthread_mutex_lock(&resInfoLock);
     CFDictionaryRemoveAllValues(info);
@@ -1530,6 +1548,10 @@ Boolean CFURLCopyResourcePropertyForKey(CFURLRef url, CFStringRef key, void *pro
     }
 
     CFMutableDictionaryRef resourceInfo = CFURLResourceInfo(url);
+    if (resourceInfo == NULL)
+    {
+        return false;
+    }
     CFTypeRef value = (CFTypeRef)CFDictionaryGetValue(resourceInfo, key);
     Boolean fromTemporary = false;
     Boolean failed = false;
@@ -1594,6 +1616,10 @@ CFDictionaryRef CFURLCopyResourcePropertiesForKeys(CFURLRef url, CFArrayRef keys
     CFTypeRef *property_keys = &stack_keys[0];
     CFTypeRef *property_values = &stack_values[0];
     CFMutableDictionaryRef resourceInfo = CFURLResourceInfo(url);
+    if (resourceInfo == NULL)
+    {
+        return NULL;
+    }
     CFIndex count = CFArrayGetCount(keys);
     CFIndex propCount = 0;
     Boolean failed = false;
@@ -1696,6 +1722,10 @@ CFDictionaryRef CFURLCopyResourcePropertiesForKeys(CFURLRef url, CFArrayRef keys
 static Boolean CFURLCopyCachedResourceValue(CFURLRef url, CFStringRef key, CFTypeRef *value)
 {
     CFMutableDictionaryRef info = CFURLResourceInfo(url);
+    if (info == NULL)
+    {
+        return false;
+    }
 
     pthread_mutex_lock(&resInfoLock);
     // The nested dictionary of temporary values is internal: never reported as a key of its own.
@@ -1990,6 +2020,10 @@ static CFTypeRef CFURLSetPropertyForKey(CFURLRef url, CFStringRef key, CFTypeRef
 Boolean CFURLSetResourcePropertyForKey(CFURLRef url, CFStringRef key, CFTypeRef propertyValue, CFErrorRef *error)
 {
     CFMutableDictionaryRef resourceInfo = CFURLResourceInfo(url);
+    if (resourceInfo == NULL)
+    {
+        return false;
+    }
 
     CFTypeRef value = CFURLSetPropertyForKey(url, key, propertyValue, error);
     
@@ -2036,6 +2070,10 @@ Boolean CFURLSetResourcePropertiesForKeys(CFURLRef url, CFDictionaryRef keyedPro
 {
     Boolean success = true;
     CFMutableDictionaryRef resourceInfo = CFURLResourceInfo(url);
+    if (resourceInfo == NULL)
+    {
+        return false;
+    }
     struct URLPropertyContext ctx = {
         url,
         error,
