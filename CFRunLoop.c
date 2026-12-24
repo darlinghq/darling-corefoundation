@@ -3274,6 +3274,7 @@ Boolean CFRunLoopContainsTimer(CFRunLoopRef rl, CFRunLoopTimerRef rlt, CFStringR
 
 void CFRunLoopAddTimer(CFRunLoopRef rl, CFRunLoopTimerRef rlt, CFStringRef modeName) {    
     CHECK_FOR_FORK();
+    if (NULL == rl || NULL == rlt) return;
     if (__CFRunLoopIsDeallocating(rl)) return;
     if (!__CFIsValid(rlt) || (NULL != rlt->_runLoop && rlt->_runLoop != rl)) return;
     __CFRunLoopLock(rl);
@@ -4076,6 +4077,19 @@ void CFRunLoopTimerGetContext(CFRunLoopTimerRef rlt, CFRunLoopTimerContext *cont
     __CFGenericValidateType(rlt, CFRunLoopTimerGetTypeID());
     CFAssert1(0 == context->version, __kCFLogAssertion, "%s(): context version not initialized to 0", __PRETTY_FUNCTION__);
     *context = rlt->_context;
+}
+
+CF_PRIVATE void *_CFRunLoopTimerCopyContextInfo(CFRunLoopTimerRef rlt) {
+    CHECK_FOR_FORK();
+    if (NULL == rlt) return NULL;
+    __CFGenericValidateType(rlt, CFRunLoopTimerGetTypeID());
+    void *info = NULL;
+    __CFRunLoopTimerLock(rlt);
+    if (__CFIsValid(rlt) && NULL != rlt->_context.info) {
+        info = rlt->_context.retain ? (void *)rlt->_context.retain(rlt->_context.info) : rlt->_context.info;
+    }
+    __CFRunLoopTimerUnlock(rlt);
+    return info;
 }
 
 CFTimeInterval CFRunLoopTimerGetTolerance(CFRunLoopTimerRef rlt) {
