@@ -525,7 +525,7 @@ SINGLETON_RR()
 #if __BLOCKS__
 - (void)enumerateObjectsWithOptions:(NSEnumerationOptions)opts usingBlock:(void (^)(id obj, BOOL *stop))block
 {
-    if (!(opts & (NSEnumerationConcurrent | NSEnumerationReverse)))
+    if (!(opts & (NSEnumerationConcurrent | NSEnumerationReverse)) && ![self isKindOfClass:[NSMutableSet class]])
     {
         BOOL stop = NO;
         for (id obj in self)

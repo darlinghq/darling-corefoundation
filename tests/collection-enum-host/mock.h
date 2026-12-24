@@ -22,6 +22,8 @@ void dispatch_apply(size_t n, void *q, void (^block)(size_t)) { (void)q; for (si
 #define DISPATCH_QUEUE_PRIORITY_DEFAULT 0
 
 extern id class_createInstance(Class cls, size_t extra);
+extern Class class_getSuperclass(Class cls);
+static inline Class object_getClass(id obj) { return obj ? *(Class *)(void *)obj : (Class)0; }
 
 typedef unsigned long NSUInteger;
 typedef long NSInteger;
@@ -90,19 +92,29 @@ static void check(const char *label, int ok)
 
 @interface NSObject { @public Class isa; }
 + (id)alloc;
++ (Class)class;
 - (id)init;
 - (id)retain;
 - (oneway void)release;
 - (id)autorelease;
 - (id)copy;
+- (BOOL)isKindOfClass:(Class)cls;
 @end
 @implementation NSObject
 + (id)alloc { return class_createInstance(self, 0); }
++ (Class)class { return self; }
 - (id)init { return self; }
 - (id)retain { return self; }
 - (oneway void)release {}
 - (id)autorelease { return self; }
 - (id)copy { return self; }
+- (BOOL)isKindOfClass:(Class)cls
+{
+    for (Class c = object_getClass(self); c != (Class)0; c = class_getSuperclass(c)) {
+        if (c == cls) return YES;
+    }
+    return NO;
+}
 @end
 
 @interface NSString : NSObject @end
@@ -213,6 +225,9 @@ static id NSInvalidArgumentException = nil;
 - (NSUInteger)countByEnumeratingWithState:(NSFastEnumerationState *)state objects:(id *)buf count:(NSUInteger)len;
 - (void)enumerateObjectsWithOptions:(NSEnumerationOptions)opts usingBlock:(void (^)(id obj, BOOL *stop))block;
 @end
+@interface NSMutableSet : NSSet
+- (void)removeAllObjects;
+@end
 @implementation NSSet
 + (id)setWithItems:(id *)arr count:(NSUInteger)n
 {
@@ -239,7 +254,16 @@ static id NSInvalidArgumentException = nil;
 #include "set-methods.inc"
 @end
 
-@interface NSDictionary : NSObject { @public id *_keys; id *_vals; NSUInteger _count; uint16_t _mutations; }
+@implementation NSMutableSet
+- (void)removeAllObjects
+{
+    _items = NULL;
+    _count = 0;
+    _mut++;
+}
+@end
+
+@interface NSDictionary : NSObject { @public id *_keys; id *_vals; NSUInteger _count; uint16_t _mutations; BOOL _isMutable; }
 + (id)dictWithKeys:(id *)ks vals:(id *)vs count:(NSUInteger)n;
 - (NSUInteger)count;
 - (id)objectForKey:(id)key;
@@ -249,7 +273,11 @@ static id NSInvalidArgumentException = nil;
 - (NSArray *)allValues;
 - (void)enumerateKeysAndObjectsWithOptions:(NSEnumerationOptions)opts usingBlock:(void (^)(id key, id obj, BOOL *stop))block;
 @end
+@interface NSMutableDictionary : NSDictionary
+- (void)removeAllObjects;
+@end
 
+static Boolean _CFDictionaryIsMutable(CFDictionaryRef ref) { return (Boolean)((NSDictionary *)ref)->_isMutable; }
 static CFIndex CFDictionaryGetCount(CFDictionaryRef ref) { return (CFIndex)((NSDictionary *)ref)->_count; }
 static void CFDictionaryGetKeysAndValues(CFDictionaryRef ref, const void **keys, const void **vals)
 {
@@ -261,19 +289,16 @@ static void CFDictionaryGetKeysAndValues(CFDictionaryRef ref, const void **keys,
         if (vals) vals[i] = d->_vals[i];
     }
 }
-static Boolean CFBasicHashApplyChecked(CFConstBasicHashRef ht, Boolean (^block)(CFBasicHashBucket))
+static void CFBasicHashApply(CFConstBasicHashRef ht, Boolean (^block)(CFBasicHashBucket))
 {
     g_cf_apply_calls++;
     NSDictionary *d = (NSDictionary *)ht;
-    uint16_t mut = d->_mutations;
     NSUInteger used = d->_count;
     id *ks = d->_keys, *vs = d->_vals;
     for (NSUInteger i = 0; i < used; i++) {
         CFBasicHashBucket bkt = { (CFIndex)i, (uintptr_t)ks[i], (uintptr_t)vs[i], 1 };
-        if (!block(bkt)) return true;
-        if (d->_mutations != mut) return false;
+        if (!block(bkt)) return;
     }
-    return true;
 }
 
 #define malloc(sz)     test_malloc(sz)
@@ -317,10 +342,7 @@ static Boolean CFBasicHashApplyChecked(CFConstBasicHashRef ht, Boolean (^block)(
 - (NSEnumerator *)keyEnumerator { return [super keyEnumerator]; }
 @end
 
-@interface __NSCFDictionary : NSDictionary
-- (void)removeAllObjects;
-@end
-@implementation __NSCFDictionary
+@implementation NSMutableDictionary
 - (void)removeAllObjects
 {
     _keys = NULL;
@@ -328,6 +350,11 @@ static Boolean CFBasicHashApplyChecked(CFConstBasicHashRef ht, Boolean (^block)(
     _count = 0;
     _mutations++;
 }
+@end
+
+@interface __NSCFDictionary : NSMutableDictionary
+@end
+@implementation __NSCFDictionary
 #include "cfdict-methods.inc"
 @end
 

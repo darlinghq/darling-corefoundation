@@ -1035,24 +1035,6 @@ CF_PRIVATE void CFBasicHashApply(CFConstBasicHashRef ht, Boolean (^block)(CFBasi
     }
 }
 
-CF_PRIVATE Boolean CFBasicHashApplyChecked(CFConstBasicHashRef ht, Boolean (^block)(CFBasicHashBucket)) {
-    uint16_t mutations = ht->bits.mutations;
-    CFIndex used = (CFIndex)ht->bits.used_buckets, cnt = (CFIndex)__CFBasicHashTableSizes[ht->bits.num_buckets_idx];
-    for (CFIndex idx = 0; 0 < used && idx < cnt; idx++) {
-        CFBasicHashBucket bkt = CFBasicHashGetBucket(ht, idx);
-        if (0 < bkt.count) {
-            if (!block(bkt)) {
-                return true;
-            }
-            if (ht->bits.mutations != mutations) {
-                return false;
-            }
-            used--;
-        }
-    }
-    return true;
-}
-
 CF_PRIVATE void CFBasicHashApplyIndexed(CFConstBasicHashRef ht, CFRange range, Boolean (^block)(CFBasicHashBucket)) {
     if (range.length < 0) HALT;
     if (range.length == 0) return;

@@ -121,7 +121,6 @@ CFIndex CFBasicHashGetCountOfValue(CFConstBasicHashRef ht, uintptr_t stack_value
 Boolean CFBasicHashesAreEqual(CFConstBasicHashRef ht1, CFConstBasicHashRef ht2);
 #if __BLOCKS__
 void CFBasicHashApply(CFConstBasicHashRef ht, Boolean (^block)(CFBasicHashBucket));
-Boolean CFBasicHashApplyChecked(CFConstBasicHashRef ht, Boolean (^block)(CFBasicHashBucket));
 #endif /* __BLOCKS__ */
 #if __BLOCKS__
 void CFBasicHashApplyIndexed(CFConstBasicHashRef ht, CFRange range, Boolean (^block)(CFBasicHashBucket));

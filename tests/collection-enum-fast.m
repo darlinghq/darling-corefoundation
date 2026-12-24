@@ -117,28 +117,30 @@ int main(void)
         }];
         check_result("PrimitiveDict enum reverse", seen == 120);
 
-        // Mutation during enumerateKeysAndObjectsWithOptions:0
+        // Mutation during enumerateKeysAndObjectsWithOptions:0 snapshots keys (no throw)
         NSMutableDictionary *m1 = [NSMutableDictionary dictionaryWithObjects:vs forKeys:ks];
         BOOL threw = NO;
+        seen = 0;
         @try {
             [m1 enumerateKeysAndObjectsWithOptions:0 usingBlock:^(id k, id v, BOOL *stop) {
-                (void)k; (void)v; (void)stop; [m1 removeAllObjects];
-            }];
-        } @catch (NSException *e) {
-            threw = [[e name] isEqualToString:NSGenericException];
-        }
-        check_result("mutation without stop throws NSGenericException", threw);
-
-        NSMutableDictionary *m2 = [NSMutableDictionary dictionaryWithObjects:vs forKeys:ks];
-        threw = NO;
-        @try {
-            [m2 enumerateKeysAndObjectsWithOptions:0 usingBlock:^(id k, id v, BOOL *stop) {
-                (void)k; (void)v; [m2 removeAllObjects]; *stop = YES;
+                (void)k; (void)v; (void)stop; seen++; [m1 removeAllObjects];
             }];
         } @catch (NSException *e) {
             threw = YES;
         }
-        check_result("mutation with stop=YES does not throw", !threw);
+        check_result("mutable dict enum snapshots and allows mutation", !threw && seen == 120);
+
+        NSMutableDictionary *m2 = [NSMutableDictionary dictionaryWithObjects:vs forKeys:ks];
+        threw = NO;
+        seen = 0;
+        @try {
+            [m2 enumerateKeysAndObjectsWithOptions:0 usingBlock:^(id k, id v, BOOL *stop) {
+                (void)k; (void)v; seen++; [m2 removeAllObjects]; *stop = YES;
+            }];
+        } @catch (NSException *e) {
+            threw = YES;
+        }
+        check_result("mutation with stop=YES does not throw", !threw && seen == 1);
     }
     return failures ? 1 : 0;
 }

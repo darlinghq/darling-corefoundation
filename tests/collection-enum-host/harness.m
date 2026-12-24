@@ -123,7 +123,7 @@ int main(void)
         if (k != cp->expect_k[cp->seen] || v != cp->expect_v[cp->seen]) cp->mismatch = 1;
         cp->seen++; if (cp->seen == cp->stop_at) *s = YES;
     }];
-    check("CFDict enum uses CFBasicHashApplyChecked exact", c.seen == 9 && !c.mismatch && g_cf_apply_calls == 1 && g_dict_objforkey_calls == 0 && g_marray_allocs == 0);
+    check("CFDict enum uses CFBasicHashApply exact", c.seen == 9 && !c.mismatch && g_cf_apply_calls == 1 && g_dict_objforkey_calls == 0 && g_marray_allocs == 0);
     c.seen = 0; c.first = nil;
     [cf_big enumerateKeysAndObjectsWithOptions:NSEnumerationReverse usingBlock:^(id k, id v, BOOL *s) {
         (void)v; (void)s; if (cp->seen == 0) cp->first = k; cp->seen++;
@@ -136,22 +136,30 @@ int main(void)
     check("CFDict enum concurrent fallback", c.seen == MAXN);
 
     __NSCFDictionary *cf_mut1 = (__NSCFDictionary *)[__NSCFDictionary dictWithKeys:keys vals:vals count:5];
-    g_enum_mutations = 0; c.seen = 0; c.mutate_target = cf_mut1; c.stop_on_mutate = NO;
+    cf_mut1->_isMutable = YES;
+    g_enum_mutations = 0; g_cf_apply_calls = 0; g_cf_kv_calls = 0; c.seen = 0; c.mutate_target = cf_mut1; c.stop_on_mutate = NO;
     [cf_mut1 enumerateKeysAndObjectsWithOptions:0 usingBlock:^(id k, id v, BOOL *s) {
-        (void)k; (void)v; cp->seen++;
+        (void)k; (void)v; (void)s; cp->seen++;
         [(id)cp->mutate_target removeAllObjects];
-        if (cp->stop_on_mutate) *s = YES;
     }];
-    check("CFDict enum mutation raises via objc_enumerationMutation", c.seen == 1 && g_enum_mutations == 1);
+    check("mutable CFDict enum snapshots via allKeys and allows mutation", c.seen == 5 && g_cf_apply_calls == 0 && g_cf_kv_calls == 1 && g_enum_mutations == 0);
 
-    __NSCFDictionary *cf_mut2 = (__NSCFDictionary *)[__NSCFDictionary dictWithKeys:keys vals:vals count:5];
-    g_enum_mutations = 0; c.seen = 0; c.mutate_target = cf_mut2; c.stop_on_mutate = YES;
-    [cf_mut2 enumerateKeysAndObjectsWithOptions:0 usingBlock:^(id k, id v, BOOL *s) {
-        (void)k; (void)v; cp->seen++;
+    NSMutableDictionary *md_mut = (NSMutableDictionary *)[NSMutableDictionary dictWithKeys:keys vals:vals count:5];
+    md_mut->_isMutable = YES;
+    g_enum_mutations = 0; g_enum_allocs = 0; c.seen = 0; c.mutate_target = md_mut;
+    [md_mut enumerateKeysAndObjectsWithOptions:0 usingBlock:^(id k, id v, BOOL *s) {
+        (void)k; (void)v; (void)s; cp->seen++;
         [(id)cp->mutate_target removeAllObjects];
-        if (cp->stop_on_mutate) *s = YES;
     }];
-    check("CFDict enum mutation with stop=YES does not raise", c.seen == 1 && g_enum_mutations == 0);
+    check("NSMutableDictionary enum snapshots and allows mutation", c.seen == 5 && g_enum_allocs == 1 && g_enum_mutations == 0);
+
+    NSMutableSet *ms_mut = (NSMutableSet *)[NSMutableSet setWithItems:keys count:5];
+    g_enum_mutations = 0; g_set_allobjects_calls = 0; c.seen = 0; c.mutate_target = ms_mut;
+    [ms_mut enumerateObjectsWithOptions:0 usingBlock:^(id o, BOOL *s) {
+        (void)o; (void)s; cp->seen++;
+        [(id)cp->mutate_target removeAllObjects];
+    }];
+    check("NSMutableSet enum snapshots and allows mutation", c.seen == 5 && g_set_allobjects_calls == 1 && g_enum_mutations == 0);
 
     // OOM paths in grow_dict_buf (malloc + realloc) and copy_cfdict_elements
     g_exceptions = 0; g_test_allocs = g_test_frees = g_malloc_calls = g_realloc_calls = 0;

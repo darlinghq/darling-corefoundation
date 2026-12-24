@@ -28,7 +28,6 @@ CF_EXPORT Boolean _CFDictionaryIsMutable(CFDictionaryRef ref);
 CF_EXPORT void _CFDictionarySetKVOBit(CFDictionaryRef hc, CFIndex bit);
 CF_EXPORT NSUInteger _CFDictionaryFastEnumeration(CFDictionaryRef hc, NSFastEnumerationState *state, id __unsafe_unretained stackbuffer[], NSUInteger count);
 CF_EXPORT CFDataRef _CFPropertyListCreateXMLData(CFAllocatorRef allocator, CFPropertyListRef propertyList, Boolean checkValidPlist);
-extern void objc_enumerationMutation(id obj);
 
 static const NSUInteger kDictStackObjectsSize = 64;
 
@@ -1316,7 +1315,7 @@ static NSString *_getDescription(id obj, id locale, int level)
 #if __BLOCKS__
 - (void)enumerateKeysAndObjectsWithOptions:(NSEnumerationOptions)opts usingBlock:(void (^)(id key, id obj, BOOL *stop))block
 {
-    if (!(opts & (NSEnumerationConcurrent | NSEnumerationReverse)))
+    if (!(opts & (NSEnumerationConcurrent | NSEnumerationReverse)) && ![self isKindOfClass:[NSMutableDictionary class]])
     {
         BOOL stop = NO;
         for (id key in self)
@@ -1637,7 +1636,7 @@ static NSString *_getDescription(id obj, id locale, int level)
 #if __BLOCKS__
 - (void)enumerateKeysAndObjectsWithOptions:(NSEnumerationOptions)opts usingBlock:(void (^)(id key, id obj, BOOL *stop))block
 {
-    if (opts & (NSEnumerationConcurrent | NSEnumerationReverse))
+    if ((opts & (NSEnumerationConcurrent | NSEnumerationReverse)) || _CFDictionaryIsMutable((CFDictionaryRef)self))
     {
         [super enumerateKeysAndObjectsWithOptions:opts usingBlock:block];
         return;
@@ -1646,14 +1645,11 @@ static NSString *_getDescription(id obj, id locale, int level)
     {
         return;
     }
-    if (!CFBasicHashApplyChecked((CFConstBasicHashRef)self, ^(CFBasicHashBucket bkt) {
+    CFBasicHashApply((CFConstBasicHashRef)self, ^(CFBasicHashBucket bkt) {
         BOOL stop = NO;
         block((id)bkt.weak_key, (id)bkt.weak_value, &stop);
         return (Boolean)!stop;
-    }))
-    {
-        objc_enumerationMutation(self);
-    }
+    });
 }
 #endif /* __BLOCKS__ */
 
