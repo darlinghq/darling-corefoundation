@@ -11,7 +11,16 @@ static void check(const char *label, int ok)
     g_failures += !ok;
 }
 
+/* Not in the public header: without the declaration a negative amount is passed as an int. */
+@interface NSMutableOrderedSet (RollObjects)
+- (void)rollObjectsInRange:(NSRange)range by:(NSInteger)amount;
+@end
+
 @interface CollisionKey : NSObject <NSCopying>
+{
+    NSInteger _value;
+    NSUInteger _customHash;
+}
 @property (nonatomic, readonly) NSInteger value;
 @property (nonatomic, readonly) NSUInteger customHash;
 + (instancetype)keyWithValue:(NSInteger)v hash:(NSUInteger)h;
