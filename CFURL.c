@@ -188,6 +188,7 @@ static Boolean AddAuthorityToFileURL(void)
 struct _CFURLAdditionalData {
     void *_reserved; // Reserved for URLHandle's use.
     CFStringRef _sanitizedString; // The fully compliant RFC string.  This is only non-NULL if ORIGINAL_AND_URL_STRINGS_MATCH is false.
+    CFMutableDictionaryRef _resourcePropertyCache; // Darling NSURL/CFURL property cache, kept separate from CoreServicesInternal's _resourceInfo.
     UInt32 _additionalDataFlags; // these flags only apply to things we need to keep state for in _CFURLAdditionalData (like the XXXX_DIFFERS flags)
 };
 
@@ -255,9 +256,11 @@ static CFLock_t __CFURLLazyLock = CFLockInit;
 static struct _CFURLAdditionalData* _CFURLNewExtraData( struct __CFURL* url )
 {
     struct _CFURLAdditionalData* extra = (struct _CFURLAdditionalData*) CFAllocatorAllocate( CFGetAllocator( url), sizeof( struct _CFURLAdditionalData ), __kCFAllocatorGCScannedMemory);
+    if ( !extra ) return NULL;
     extra->_reserved = NULL;
     extra->_additionalDataFlags = 0;
     extra->_sanitizedString = NULL;
+    extra->_resourcePropertyCache = NULL;
     return extra;
 }
 
@@ -279,6 +282,7 @@ static void _CFURLAllocateExtraDataspace( struct __CFURL* url )
 {
     if ( !url || __atomic_load_n(&url->_extra, __ATOMIC_ACQUIRE) ) return;
     struct _CFURLAdditionalData* extra = _CFURLNewExtraData(url);
+    if ( !extra ) return;
     __CFLock(&__CFURLLazyLock);
     _CFURLInstallExtraDataLocked(url, &extra);
     __CFUnlock(&__CFURLLazyLock);
@@ -521,9 +525,11 @@ static void _publishSanitizedString(struct __CFURL* url, CFStringRef sanitizedCo
     if (!_haveTestedOriginalString(url)) {
         if (sanitizedCopy) {
             if (extra) _CFURLInstallExtraDataLocked(url, &extra);
-            url->_extra->_additionalDataFlags = additionalDataFlags;
-            __atomic_store_n(&url->_extra->_sanitizedString, sanitizedCopy, __ATOMIC_RELEASE);
-            sanitizedCopy = NULL;
+            if (url->_extra) {
+                url->_extra->_additionalDataFlags = additionalDataFlags;
+                __atomic_store_n(&url->_extra->_sanitizedString, sanitizedCopy, __ATOMIC_RELEASE);
+                sanitizedCopy = NULL;
+            }
         }
         if (stringsMatch) {
             __atomic_fetch_or(&url->_flags, ORIGINAL_AND_URL_STRINGS_MATCH, __ATOMIC_RELEASE);
@@ -1621,7 +1627,12 @@ static void __CFURLDeallocate(CFTypeRef  cf) {
     if (url->_base) CFRelease(url->_base);
     CFStringRef sanitizedString = _getSanitizedString(url);
     if (sanitizedString) CFRelease(sanitizedString);
-    if ( url->_extra != NULL ) CFAllocatorDeallocate( alloc, url->_extra );
+    if ( url->_extra != NULL ) {
+        if ( url->_extra->_resourcePropertyCache != NULL ) {
+            CFRelease( url->_extra->_resourcePropertyCache );
+        }
+        CFAllocatorDeallocate( alloc, url->_extra );
+    }
     if (_getResourceInfo(url)) CFRelease(_getResourceInfo(url));
 }
 
@@ -4014,6 +4025,37 @@ CF_EXPORT void __CFURLSetResourceInfoPtr(CFURLRef url, void *ptr) {
         url = _CFURLFromNSURL(url);
         _setResourceInfo ( (struct __CFURL*) url, ptr );
     }
+}
+
+CF_PRIVATE CFMutableDictionaryRef __CFURLCopyPropertyCache(CFURLRef url) {
+    if (!url) return NULL;
+    url = _CFURLFromNSURL(url);
+    if (!url) return NULL;
+    struct _CFURLAdditionalData *extra = __atomic_load_n(&url->_extra, __ATOMIC_ACQUIRE);
+    if (!extra) return NULL;
+    CFMutableDictionaryRef cache = __atomic_load_n(&extra->_resourcePropertyCache, __ATOMIC_ACQUIRE);
+    return cache ? (CFMutableDictionaryRef)CFRetain(cache) : NULL;
+}
+
+CF_PRIVATE CFMutableDictionaryRef __CFURLCopyOrInstallPropertyCache(CFURLRef url, CFMutableDictionaryRef candidate) {
+    if (!url || !candidate) return NULL;
+    url = _CFURLFromNSURL(url);
+    if (!url) return NULL;
+    if (!__atomic_load_n(&url->_extra, __ATOMIC_ACQUIRE)) {
+        _CFURLAllocateExtraDataspace((struct __CFURL *)url);
+    }
+    struct _CFURLAdditionalData *extra = __atomic_load_n(&url->_extra, __ATOMIC_ACQUIRE);
+    if (!extra) return NULL;
+    CFMutableDictionaryRef expected = NULL;
+    // Hold both the slot reference and the returned reference before publishing.
+    CFRetain(candidate);
+    CFRetain(candidate);
+    if (__atomic_compare_exchange_n(&extra->_resourcePropertyCache, &expected, candidate, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        return candidate;
+    }
+    CFRelease(candidate);
+    CFRelease(candidate);
+    return (CFMutableDictionaryRef)CFRetain(expected);
 }
 
 /* File system stuff */
