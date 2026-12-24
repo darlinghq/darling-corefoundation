@@ -23,6 +23,26 @@ CF_PRIVATE
 @interface __NSCFLocale : NSLocale
 @end
 
+CF_PRIVATE
+@interface _NSPlaceholderLocale : NSLocale
+@end
+
+@implementation _NSPlaceholderLocale
+SINGLETON_RR()
+- (BOOL)_isDeallocating { return NO; }
+- (BOOL)_tryRetain { return YES; }
+- (BOOL)isEqual:(id)other { return other == self; }
+- (NSUInteger)hash { return (NSUInteger)(uintptr_t)self; }
+- (id)initWithLocaleIdentifier:(NSString *)identifier
+{
+    if (identifier == nil)
+    {
+        return nil;
+    }
+    return (id)CFLocaleCreate(kCFAllocatorDefault, (CFStringRef)identifier);
+}
+@end
+
 NSString *const NSCurrentLocaleDidChangeNotification = @"kCFLocaleCurrentLocaleDidChangeNotification";
 NSString *const NSLocaleIdentifier = @"kCFLocaleIdentifierKey";
 NSString *const NSLocaleLanguageCode = @"kCFLocaleLanguageCodeKey";
@@ -236,6 +256,10 @@ static CFStringRef copyLanguageAndScript(CFStringRef identifier, CFStringRef *la
         NSString *best = nil;
         const void *single[1] = { wanted };
         CFArrayRef one = CFArrayCreate(kCFAllocatorDefault, single, 1, &kCFTypeArrayCallBacks);
+        if (one == NULL) {
+            CFRelease(wantedCode);
+            return nil;
+        }
         CFArrayRef ranked = CFBundleCopyLocalizationsForPreferences((CFArrayRef)available, one);
         CFRelease(one);
         if (ranked && CFArrayGetCount(ranked) > 0) {
@@ -292,6 +316,10 @@ static CFStringRef copyLanguageAndScript(CFStringRef identifier, CFStringRef *la
 
 + (id)localeWithLocaleIdentifier:(NSString *)identifier
 {
+    if (identifier == nil)
+    {
+        return nil;
+    }
     return [(NSLocale *)CFLocaleCreate(kCFAllocatorDefault, (CFStringRef)identifier) autorelease];
 }
 
@@ -314,10 +342,10 @@ static CFStringRef copyLanguageAndScript(CFStringRef identifier, CFStringRef *la
 {
     if (self == [NSLocale class])
     {
-        static __NSCFLocale *placeholderLocale = nil;
+        static id placeholderLocale = nil;
         static __CFOnceToken once = 0L;
         CF_ONCE_BEGIN(once)
-            placeholderLocale = ___CFAllocateObject([__NSCFLocale class]);
+            placeholderLocale = [_NSPlaceholderLocale allocWithZone:nil];
         CF_ONCE_END(once);
         return placeholderLocale;
     }
@@ -364,19 +392,22 @@ static CFStringRef copyLanguageAndScript(CFStringRef identifier, CFStringRef *la
     [coder encodeObject:[self localeIdentifier] forKey:@"NS.identifier"];
 }
 
-// self is the shared placeholder from +allocWithZone:, which must not be released.
+// [self release] is a no-op for the shared placeholder and frees subclasses.
 - (id)initWithCoder:(NSCoder *)aDecoder
 {
     if (![aDecoder allowsKeyedCoding])
     {
+        [self release];
         [NSException raise:NSInvalidArgumentException format:@"NSLocale does not support non keyed coders"];
         return nil;
     }
-    NSString *identifier = [aDecoder decodeObjectOfClass:objc_lookUpClass("NSString") forKey:@"NS.identifier"];
+    Class stringClass = objc_lookUpClass("NSString");
+    NSString *identifier = [aDecoder decodeObjectOfClass:stringClass forKey:@"NS.identifier"];
     // Archived property-list values are not checked against the classes passed to
     // -decodeObjectOfClass:forKey:, so the identifier's type is checked here.
-    if (![identifier isKindOfClass:objc_lookUpClass("NSString")])
+    if (![identifier isKindOfClass:stringClass])
     {
+        [self release];
         return nil;
     }
     return [self initWithLocaleIdentifier:identifier];
@@ -389,7 +420,17 @@ static CFStringRef copyLanguageAndScript(CFStringRef identifier, CFStringRef *la
 
 - (BOOL)isEqual:(id)other
 {
-    return [other isKindOfClass:[NSLocale class]] && [[self localeIdentifier] isEqual:[other localeIdentifier]];
+    if (other == self)
+    {
+        return YES;
+    }
+    if (![other isKindOfClass:[NSLocale class]])
+    {
+        return NO;
+    }
+    NSString *a = [self localeIdentifier];
+    NSString *b = [other localeIdentifier];
+    return a == b || [a isEqual:b];
 }
 
 - (NSUInteger)hash
@@ -432,6 +473,10 @@ static CFStringRef copyLanguageAndScript(CFStringRef identifier, CFStringRef *la
 
 - (id)initWithLocaleIdentifier:(NSString *)identifier
 {
+    if (identifier == nil)
+    {
+        return nil;
+    }
     return (id)CFLocaleCreate(kCFAllocatorDefault, (CFStringRef)identifier);
 }
 
@@ -477,6 +522,10 @@ static CFStringRef copyLanguageAndScript(CFStringRef identifier, CFStringRef *la
 
 - (BOOL)isEqual:(id)other
 {
+    if (other == self)
+    {
+        return YES;
+    }
     if (other == nil)
     {
         return NO;
