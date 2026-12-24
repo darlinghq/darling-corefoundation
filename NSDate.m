@@ -8,6 +8,10 @@
 
 #import <Foundation/NSDate.h>
 #include "CFOnce.h"
+#include <math.h>
+#include <pthread.h>
+#include <stdint.h>
+#include <string.h>
 #import "NSObjectInternal.h"
 
 NSString *const NSSystemClockDidChangeNotification = @"NSSystemClockDidChangeNotification";
@@ -111,15 +115,9 @@ CF_PRIVATE
     {
         return self;
     }
-    
-    if ([other timeIntervalSinceReferenceDate] < [self timeIntervalSinceReferenceDate])
-    {
-        return other;
-    }
-    else
-    {
-        return self;
-    }
+    NSTimeInterval tSelf = [self timeIntervalSinceReferenceDate];
+    NSTimeInterval tOther = [other timeIntervalSinceReferenceDate];
+    return tOther < tSelf ? other : self;
 }
 
 - (NSDate *)laterDate:(NSDate *)other
@@ -128,15 +126,9 @@ CF_PRIVATE
     {
         return self;
     }
-    
-    if ([other timeIntervalSinceReferenceDate] > [self timeIntervalSinceReferenceDate])
-    {
-        return other;
-    }
-    else
-    {
-        return self;
-    }
+    NSTimeInterval tSelf = [self timeIntervalSinceReferenceDate];
+    NSTimeInterval tOther = [other timeIntervalSinceReferenceDate];
+    return tOther > tSelf ? other : self;
 }
 
 - (NSComparisonResult)compare:(NSDate *)other
@@ -159,7 +151,18 @@ CF_PRIVATE
 
 - (NSUInteger)hash
 {
-    return (NSUInteger)[self timeIntervalSinceReferenceDate];
+    NSTimeInterval t = [self timeIntervalSinceReferenceDate];
+    if (t == 0.0)
+    {
+        return 0;
+    }
+    if (isnan(t))
+    {
+        return 0x7FF80000U;
+    }
+    uint64_t bits = 0;
+    memcpy(&bits, &t, sizeof(bits));
+    return (NSUInteger)bits ^ (NSUInteger)(bits >> 32);
 }
 
 - (BOOL)isEqual:(id)other
@@ -173,7 +176,30 @@ CF_PRIVATE
 
 - (BOOL)isEqualToDate:(NSDate *)other
 {
+    if (other == nil)
+    {
+        return NO;
+    }
     return [other timeIntervalSinceReferenceDate] == [self timeIntervalSinceReferenceDate];
+}
+
+static CFDateFormatterRef _createDescriptionFormatter(CFLocaleRef locale)
+{
+    CFDateFormatterRef formatter = CFDateFormatterCreate(kCFAllocatorDefault, locale, kCFDateFormatterFullStyle, kCFDateFormatterFullStyle);
+    if (formatter == NULL)
+    {
+        return NULL;
+    }
+    CFTimeZoneRef tz = CFTimeZoneCreateWithTimeIntervalFromGMT(kCFAllocatorDefault, 0.0);
+    if (tz == NULL)
+    {
+        CFRelease(formatter);
+        return NULL;
+    }
+    CFDateFormatterSetProperty(formatter, kCFDateFormatterTimeZone, tz);
+    CFRelease(tz);
+    CFDateFormatterSetFormat(formatter, CFSTR("yyyy-MM-dd HH:mm:ss '+0000'"));
+    return formatter;
 }
 
 - (NSString *)description
@@ -183,59 +209,89 @@ CF_PRIVATE
 
 - (NSString *)descriptionWithLocale:(id)locale
 {
-    static CFLocaleRef loc = NULL;
-    static CFDateFormatterRef formatter = NULL;
-    static __CFOnceToken once = 0L;
-    CFDateFormatterRef effectiveFormatter = NULL;
-    CFLocaleRef effectiveLocale = NULL;
+    static pthread_mutex_t descLock = PTHREAD_MUTEX_INITIALIZER;
+    static CFLocaleRef cachedLoc = NULL;
+    static CFDateFormatterRef cachedFormatter = NULL;
 
-    if (locale && CFGetTypeID(locale) == CFLocaleGetTypeID())
+    // Read timestamp before taking descLock so subclass overrides cannot deadlock.
+    NSTimeInterval at = [self timeIntervalSinceReferenceDate];
+    CFLocaleRef effectiveLocale = NULL;
+    BOOL ownsLocale = NO;
+
+    if (locale != nil && CFGetTypeID(locale) == CFLocaleGetTypeID())
     {
         effectiveLocale = (CFLocaleRef)locale;
+    }
+    else
+    {
+        effectiveLocale = CFLocaleCopyCurrent();
+        ownsLocale = YES;
     }
 
     if (effectiveLocale == NULL)
     {
-        effectiveLocale = CFLocaleCopyCurrent();
+        return nil;
     }
 
-    if (loc == NULL)
+    CFStringRef desc = NULL;
+    CFDateFormatterRef localFormatter = NULL;
+    @try
     {
-        // Cache the primary locale based formatter
-        loc = (CFLocaleRef)CFRetain(effectiveLocale);
-        CF_ONCE_BEGIN(once)
-            formatter = CFDateFormatterCreate(kCFAllocatorDefault, loc, kCFDateFormatterFullStyle, kCFDateFormatterFullStyle);
-            CFTimeZoneRef tz = CFTimeZoneCreateWithTimeIntervalFromGMT(kCFAllocatorDefault, 0.0); // All date descriptions seem to be based off of GMT
-            CFDateFormatterSetProperty(formatter, kCFDateFormatterTimeZone, tz);
-            CFRelease(tz);
-            CFDateFormatterSetFormat(formatter, CFSTR("yyyy-MM-dd HH:mm:ss '+0000'"));
-        CF_ONCE_END(once);
+        if (ownsLocale)
+        {
+            // Only cache real CF current locales; custom NSLocale subclasses may override
+            // objectForKey: or _prefs while comparing equal by identifier alone.
+            pthread_mutex_lock(&descLock);
+            @try
+            {
+                BOOL matched = (cachedLoc != NULL && cachedFormatter != NULL && CFEqual(cachedLoc, effectiveLocale));
+                if (!matched)
+                {
+                    CFDateFormatterRef next = _createDescriptionFormatter(effectiveLocale);
+                    if (next != NULL)
+                    {
+                        if (cachedFormatter != NULL)
+                        {
+                            CFRelease(cachedFormatter);
+                        }
+                        if (cachedLoc != NULL)
+                        {
+                            CFRelease(cachedLoc);
+                        }
+                        cachedLoc = (CFLocaleRef)CFRetain(effectiveLocale);
+                        cachedFormatter = next;
+                        matched = YES;
+                    }
+                }
+                if (matched)
+                {
+                    desc = CFDateFormatterCreateStringWithAbsoluteTime(kCFAllocatorDefault, cachedFormatter, at);
+                }
+            }
+            @finally
+            {
+                pthread_mutex_unlock(&descLock);
+            }
+        }
+        else
+        {
+            localFormatter = _createDescriptionFormatter(effectiveLocale);
+            if (localFormatter != NULL)
+            {
+                desc = CFDateFormatterCreateStringWithAbsoluteTime(kCFAllocatorDefault, localFormatter, at);
+            }
+        }
     }
-
-    if (loc == effectiveLocale)
+    @finally
     {
-        effectiveFormatter = formatter;
-    }
-    else
-    {
-        // cache miss; the locale specified is not the primary locale formatter
-        effectiveFormatter = CFDateFormatterCreate(kCFAllocatorDefault, effectiveLocale, kCFDateFormatterFullStyle, kCFDateFormatterFullStyle);
-        CFTimeZoneRef tz = CFTimeZoneCreateWithTimeIntervalFromGMT(kCFAllocatorDefault, 0.0); // All date descriptions seem to be based off of GMT
-        CFDateFormatterSetProperty(effectiveFormatter, kCFDateFormatterTimeZone, tz);
-        CFRelease(tz);
-        CFDateFormatterSetFormat(effectiveFormatter, CFSTR("yyyy-MM-dd HH:mm:ss '+0000'"));
-    }
-
-    CFStringRef desc = CFDateFormatterCreateStringWithDate(kCFAllocatorDefault, effectiveFormatter, (CFDateRef)self);
-
-    if (effectiveLocale != locale)
-    {
-        CFRelease(effectiveLocale);
-    }
-
-    if (effectiveFormatter != formatter)
-    {
-        CFRelease(effectiveFormatter);
+        if (localFormatter != NULL)
+        {
+            CFRelease(localFormatter);
+        }
+        if (ownsLocale)
+        {
+            CFRelease(effectiveLocale);
+        }
     }
 
     return [(NSString *)desc autorelease];
