@@ -1973,7 +1973,7 @@ static inline BOOL _rangeExceeds(NSRange range, NSUInteger count)
 
     if (idxCount == 0)
     {
-        if (idx >= count)
+        if (idx > count)
         {
             [NSException raise:NSInvalidArgumentException format:@"Index out of bounds of ordered set"];
         }
