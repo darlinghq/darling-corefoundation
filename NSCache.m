@@ -25,6 +25,8 @@ extern id objc_loadWeakRetained(id *location);
     NSInteger _cost;
     BOOL _discardable;
     id _key;
+    _NSCacheObject *_prev;
+    _NSCacheObject *_next;
 }
 
 - (id)initWithObject:(id)object key:(id)key;
@@ -68,19 +70,120 @@ extern id objc_loadWeakRetained(id *location);
 
 
 
-void didReceiveMemoryWarning (CFNotificationCenterRef center, void * observer, CFStringRef name, const void * object, CFDictionaryRef userInfo); // defined below, used by -init
+@interface _NSCacheLRU : NSObject {
+@public
+    _NSCacheObject *_head;
+    _NSCacheObject *_tail;
+    NSUInteger _costHigh;
+}
+@end
+
+@implementation _NSCacheLRU
+@end
+
+static inline void _lruPushFront(_NSCacheLRU *lru, _NSCacheObject *node)
+{
+    node->_prev = nil;
+    node->_next = lru->_head;
+    if (lru->_head != nil)
+    {
+        lru->_head->_prev = node;
+    }
+    else
+    {
+        lru->_tail = node;
+    }
+    lru->_head = node;
+}
+
+static inline void _lruRemove(_NSCacheLRU *lru, _NSCacheObject *node)
+{
+    if (node->_prev != nil)
+    {
+        node->_prev->_next = node->_next;
+    }
+    else
+    {
+        lru->_head = node->_next;
+    }
+    if (node->_next != nil)
+    {
+        node->_next->_prev = node->_prev;
+    }
+    else
+    {
+        lru->_tail = node->_prev;
+    }
+    node->_prev = nil;
+    node->_next = nil;
+}
+
+static inline void _lruMoveToFront(_NSCacheLRU *lru, _NSCacheObject *node)
+{
+    if (lru->_head == node)
+    {
+        return;
+    }
+    _lruRemove(lru, node);
+    _lruPushFront(lru, node);
+}
+
+static void didReceiveMemoryWarning(CFNotificationCenterRef center, void *observer, CFStringRef name, const void *object, CFDictionaryRef userInfo);
 static void didEnterBackground(CFNotificationCenterRef center, void *observer, CFStringRef name, const void *object, CFDictionaryRef userInfo);
 
 static pthread_mutex_t sLiveCachesLock = PTHREAD_MUTEX_INITIALIZER;
 static CFMutableDictionaryRef sLiveCaches = NULL;
 
+static NSCache *_loadLiveCache(void *observer)
+{
+    NSCache *cache = nil;
+    pthread_mutex_lock(&sLiveCachesLock);
+    id *weakSlot = (sLiveCaches != NULL) ? (id *)CFDictionaryGetValue(sLiveCaches, observer) : NULL;
+    if (weakSlot != NULL)
+    {
+        cache = (NSCache *)objc_loadWeakRetained(weakSlot);
+    }
+    pthread_mutex_unlock(&sLiveCachesLock);
+    return cache;
+}
+
 @interface NSCache ()
 - (BOOL)evictsObjectsWhenApplicationEntersBackground;
 - (void)setEvictsObjectsWhenApplicationEntersBackground:(BOOL)evicts;
 - (void)_didEnterBackgroundNotification:(NSNotification *)note;
+- (id)_retainedEvictDelegate:(id)initial initialFlag:(BOOL)initialFlag first:(BOOL)first;
 @end
 
 @implementation NSCache
+
+static inline void _addCost(NSCache *self, _NSCacheLRU *lru, NSUInteger cost)
+{
+    NSUInteger lo = (NSUInteger)self->_currentCost;
+    NSUInteger newLo = lo + cost;
+    if (newLo < lo)
+    {
+        lru->_costHigh++;
+    }
+    self->_currentCost = (NSInteger)newLo;
+}
+
+static inline void _subCost(NSCache *self, _NSCacheLRU *lru, NSUInteger cost)
+{
+    NSUInteger lo = (NSUInteger)self->_currentCost;
+    if (lo < cost)
+    {
+        if (lru->_costHigh > 0)
+        {
+            lru->_costHigh--;
+        }
+        else
+        {
+            self->_currentCost = 0;
+            return;
+        }
+    }
+    self->_currentCost = (NSInteger)(lo - cost);
+}
 
 - (id)init
 {
@@ -156,45 +259,79 @@ static CFMutableDictionaryRef sLiveCaches = NULL;
     }
     CFNotificationCenterRemoveObserver(CFNotificationCenterGetLocalCenter(), self, CFSTR("UIApplicationDidReceiveMemoryWarningNotification"), NULL);
     CFNotificationCenterRemoveObserver(CFNotificationCenterGetLocalCenter(), self, CFSTR("UIApplicationDidEnterBackgroundNotification"), NULL);
+    [_cacheName release];
+    _cacheName = nil;
     [_discardableObjects release];
     _discardableObjects = nil;
-    CFRelease(_objects);
-    _objects = NULL;
+    if (_objects != NULL) {
+        CFRelease(_objects);
+        _objects = NULL;
+    }
     _delegate = nil;
     [super dealloc];
+}
+
+- (id)_retainedEvictDelegate:(id)initial initialFlag:(BOOL)initialFlag first:(BOOL)first
+{
+    if (!initialFlag)
+    {
+        return nil;
+    }
+    if (first)
+    {
+        return initial;
+    }
+    OSSpinLockLock(&_accessLock);
+    id d = (_delegate != nil && _delegateHas.willEvictObject) ? [_delegate retain] : nil;
+    OSSpinLockUnlock(&_accessLock);
+    return d;
 }
 
 
 /** properties */
 
-- (NSString *)name {
-    return [[_cacheName retain] autorelease];
+- (NSString *)name
+{
+    OSSpinLockLock(&_accessLock);
+    NSString *result = [_cacheName retain];
+    OSSpinLockUnlock(&_accessLock);
+    return [result autorelease];
 }
 
-- (void)setName:(NSString *)name {
+- (void)setName:(NSString *)name
+{
     if (!name)
-        return;
-    
-    if (_cacheName)
     {
-        if ([name isEqualToString:_cacheName])
-        {
-            return;
-        }
-        [_cacheName release];
+        return;
     }
-    
-    _cacheName = [name copy];
+    OSSpinLockLock(&_accessLock);
+    BOOL samePtr = (_cacheName == name);
+    OSSpinLockUnlock(&_accessLock);
+    if (samePtr)
+    {
+        return;
+    }
+    NSString *newCopy = [name copy];
+    OSSpinLockLock(&_accessLock);
+    NSString *oldName = _cacheName;
+    _cacheName = newCopy;
+    OSSpinLockUnlock(&_accessLock);
+    [oldName release];
 }
 
 - (void)setEvictsObjectsWithDiscardedContent:(BOOL)b
 {
+    OSSpinLockLock(&_accessLock);
     _evictsContent = b;
+    OSSpinLockUnlock(&_accessLock);
 }
 
 - (BOOL)evictsObjectsWithDiscardedContent
 {
-    return _evictsContent;
+    OSSpinLockLock(&_accessLock);
+    BOOL result = _evictsContent;
+    OSSpinLockUnlock(&_accessLock);
+    return result;
 }
 
 static const char kNSCacheEvictsOnBackgroundKey;
@@ -217,37 +354,64 @@ static const char kNSCacheEvictsOnBackgroundKey;
 
 - (void)setDelegate:(id)delegate
 {
+    unsigned willEvict = (delegate != nil && [delegate respondsToSelector:@selector(cache:willEvictObject:)]) ? 1u : 0u;
+    OSSpinLockLock(&_accessLock);
     _delegate = delegate;
-
-    if (_delegate)
-    {
-        _delegateHas.willEvictObject = [_delegate respondsToSelector:@selector(cache:willEvictObject:)];
-    }
+    _delegateHas.willEvictObject = willEvict;
+    OSSpinLockUnlock(&_accessLock);
 }
 
 - (id)delegate
 {
-    return _delegate;
+    OSSpinLockLock(&_accessLock);
+    id result = _delegate;
+    OSSpinLockUnlock(&_accessLock);
+    return result;
 }
 
 - (void)setCountLimit:(NSUInteger)limit
 {
     OSSpinLockLock(&_accessLock);
-    _countLimit = limit;
+    _countLimit = (NSInteger)limit;
     OSSpinLockUnlock(&_accessLock);
 }
 
 - (NSUInteger)countLimit
 {
-    return _countLimit;
+    OSSpinLockLock(&_accessLock);
+    NSUInteger result = (NSUInteger)_countLimit;
+    OSSpinLockUnlock(&_accessLock);
+    return result;
 }
 
+- (void)setTotalCostLimit:(NSUInteger)lim
+{
+    OSSpinLockLock(&_accessLock);
+    _costLimit = (NSInteger)lim;
+    OSSpinLockUnlock(&_accessLock);
+}
+
+- (NSUInteger)totalCostLimit
+{
+    OSSpinLockLock(&_accessLock);
+    NSUInteger result = (NSUInteger)_costLimit;
+    OSSpinLockUnlock(&_accessLock);
+    return result;
+}
 
 /** guts */
 
-void didReceiveMemoryWarning (CFNotificationCenterRef center, void * observer, CFStringRef name, const void * object, CFDictionaryRef userInfo) 
+static void didReceiveMemoryWarning(CFNotificationCenterRef center, void *observer, CFStringRef name, const void *object, CFDictionaryRef userInfo)
 {
-    [((NSCache *)observer) removeAllObjects];
+    (void)center;
+    (void)name;
+    (void)object;
+    (void)userInfo;
+    NSCache *cache = _loadLiveCache(observer);
+    if (cache != nil) {
+        [cache removeAllObjects];
+        [cache release];
+    }
 }
 
 static void didEnterBackground(CFNotificationCenterRef center, void *observer, CFStringRef name, const void *object, CFDictionaryRef userInfo)
@@ -256,14 +420,7 @@ static void didEnterBackground(CFNotificationCenterRef center, void *observer, C
     (void)name;
     (void)object;
     (void)userInfo;
-    NSCache *cache = nil;
-    pthread_mutex_lock(&sLiveCachesLock);
-    id *weakSlot = (sLiveCaches != NULL) ? (id *)CFDictionaryGetValue(sLiveCaches, observer) : NULL;
-    if (weakSlot != NULL) {
-        cache = (NSCache *)objc_loadWeakRetained(weakSlot);
-    }
-    pthread_mutex_unlock(&sLiveCachesLock);
-
+    NSCache *cache = _loadLiveCache(observer);
     if (cache != nil) {
         if ([cache evictsObjectsWhenApplicationEntersBackground]) {
             [cache removeAllObjects];
@@ -532,16 +689,6 @@ static void didEnterBackground(CFNotificationCenterRef center, void *observer, C
 
     [cacheObject release];
     return [returnValue autorelease];
-}
-
-- (void)setTotalCostLimit:(NSUInteger)lim
-{
-    _costLimit = lim;
-}
-
-- (NSUInteger)totalCostLimit
-{
-    return _costLimit;
 }
 
 - (void)removeObjectForKey:(id)key
