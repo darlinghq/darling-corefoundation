@@ -391,6 +391,15 @@ CFURLEnumeratorResult CFURLEnumeratorGetNextURL(CFURLEnumeratorRef enumer, CFURL
         return kCFURLEnumeratorError;
     }
 
+    // the contents of a directory given by a file reference URL are file reference URLs too
+    if (CFURLIsFileReferenceURL((CFURLRef)CFArrayGetValueAtIndex(enumerator->urlStack, 0))) {
+        CFURLRef reference = CFURLCreateFileReferenceURL(kCFAllocatorDefault, item, NULL);
+        if (reference != NULL) {
+            CFRelease(item);
+            item = reference;
+        }
+    }
+
     enumerator->lastURL = item;
     if (url != NULL) {
         *url = item;

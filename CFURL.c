@@ -44,6 +44,12 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/syslog.h>
+#if DEPLOYMENT_TARGET_MACOSX
+#include <errno.h>
+#include <sys/mount.h>
+#include <sys/fsgetpath.h>
+#include <ctype.h>
+#endif
 #include <CoreFoundation/CFURLPriv.h>
 #endif
 
@@ -4211,12 +4217,58 @@ CF_EXPORT CFStringRef CFURLCopyFileSystemPath(CFURLRef anURL, CFURLPathStyle pat
 }
 
 
+#if DEPLOYMENT_TARGET_MACOSX
+// A file reference URL names an object by "/.file/id=<volume>.<object>", optionally followed by
+// further path components. The volume number is opaque to callers; here it is the device number that
+// stat() reports and the object number is the inode number. Returns the file system path this stands
+// for, or NULL when the object cannot be found (the components after it need not exist).
+static CFStringRef _CFURLCreatePathForFileReferencePath(CFAllocatorRef allocator, CFStringRef path) {
+    char reference[PATH_MAX], object[PATH_MAX];
+    if (!CFStringGetFileSystemRepresentation(path, reference, sizeof(reference)) ||
+        strncmp(reference, FILE_ID_PREAMBLE, FILE_ID_PREAMBLE_LENGTH) != 0) {
+        return NULL;
+    }
+
+    char *end = reference + FILE_ID_PREAMBLE_LENGTH;
+    if (!isdigit((unsigned char)*end)) {
+        return NULL;
+    }
+    unsigned long long volume = strtoull(end, &end, 10);
+    if (*end != '.' || !isdigit((unsigned char)end[1])) {
+        return NULL;
+    }
+    unsigned long long identifier = strtoull(end + 1, &end, 10);
+    if ((*end != '\0' && *end != '/') || volume > UINT32_MAX) {
+        return NULL;
+    }
+
+    fsid_t fsid = {{ (int32_t)volume, 0 }};
+    if (fsgetpath(object, sizeof(object), &fsid, identifier) < 0) {
+        return NULL;
+    }
+    if (*end == '/' && strcmp(object, "/") == 0) {
+        end++;
+    }
+    if (strlcat(object, end, sizeof(object)) >= sizeof(object)) {
+        return NULL;
+    }
+    return CFStringCreateWithFileSystemRepresentation(allocator, object);
+}
+#endif
+
 // There is no matching ObjC method for this functionality; because this function sits on top of the CFURL primitives, it's o.k. not to check for the need to dispatch an ObjC method instead, but this means care must be taken that this function never call anything that will result in dereferencing anURL without first checking for an ObjC dispatch.  -- REW, 10/29/98
 CFStringRef CFURLCreateStringWithFileSystemPath(CFAllocatorRef allocator, CFURLRef anURL, CFURLPathStyle fsType, Boolean resolveAgainstBase) {
     CFURLRef base = resolveAgainstBase ? CFURLGetBaseURL(anURL) : NULL;
     CFStringRef basePath = base ? CFURLCreateStringWithFileSystemPath(allocator, base, fsType, false) : NULL;
     CFStringRef relPath = NULL;
-    
+
+#if DEPLOYMENT_TARGET_MACOSX
+    // relative to a file reference URL that no longer resolves, there is no path
+    if (base && !basePath && CFURLIsFileReferenceURL(base)) {
+        return NULL;
+    }
+#endif
+
     if (!CF_IS_OBJC(CFURLGetTypeID(), anURL)) {
         // We can grope the ivars
         if (fsType == kCFURLPOSIXPathStyle) {
@@ -4260,6 +4312,20 @@ CFStringRef CFURLCreateStringWithFileSystemPath(CFAllocatorRef allocator, CFURLR
         relPath = tmp;
     }
     
+#if DEPLOYMENT_TARGET_MACOSX
+    if ( relPath && fsType == kCFURLPOSIXPathStyle && _pathHasFileIDPrefix(relPath) && _CFURLIsFileURL(anURL) ) {
+        CFStringRef resolved = _CFURLCreatePathForFileReferencePath(allocator, relPath);
+        CFRelease(relPath);
+        relPath = resolved;
+        if ( !relPath ) {
+            if ( basePath ) {
+                CFRelease(basePath);
+            }
+            return NULL;
+        }
+    }
+#endif
+
     if ( relPath ) {
         // relPath is not absolute if it is zero length or doesn't start with a slash
         Boolean relPathIsRelative = ((CFStringGetLength(relPath) != 0) ? (CFStringGetCharacterAtIndex(relPath, 0) != '/') : TRUE);
@@ -4974,7 +5040,100 @@ CFURLRef CFURLCreateFilePathURL(CFAllocatorRef alloc, CFURLRef url, CFErrorRef *
 #endif
 
 
-CFURLRef CFURLCreateFileReferenceURL(CFAllocatorRef alloc, CFURLRef url, CFErrorRef *error) { return NULL; }
+// An error about url, with the path and the POSIX error when there is one
+static void _CFURLFileReferenceError(CFErrorRef *error, CFIndex code, CFURLRef url, const char *path, int posixCode) {
+    if (!error) {
+        return;
+    }
+    const void *keys[3] = { kCFErrorURLKey };
+    const void *values[3] = { url };
+    CFIndex count = 1;
+    CFStringRef pathString = path ? CFStringCreateWithFileSystemRepresentation(kCFAllocatorDefault, path) : NULL;
+    CFErrorRef underlying = posixCode ? CFErrorCreate(kCFAllocatorDefault, kCFErrorDomainPOSIX, posixCode, NULL) : NULL;
+    if (pathString) {
+        keys[count] = kCFErrorFilePathKey;
+        values[count++] = pathString;
+    }
+    if (underlying) {
+        keys[count] = kCFErrorUnderlyingErrorKey;
+        values[count++] = underlying;
+    }
+    *error = CFErrorCreateWithUserInfoKeysAndValues(kCFAllocatorDefault, kCFErrorDomainCocoa, code, keys, values, count);
+    if (pathString) {
+        CFRelease(pathString);
+    }
+    if (underlying) {
+        CFRelease(underlying);
+    }
+}
+
+CFURLRef CFURLCreateFileReferenceURL(CFAllocatorRef alloc, CFURLRef url, CFErrorRef *error) {
+    if (!url) {
+        return NULL;
+    }
+
+    Boolean hasScheme;
+    if (!_CFURLHasFileURLScheme(url, &hasScheme)) {
+        if (!hasScheme) {
+            CFLog(kCFLogLevelWarning, CFSTR("CFURLCreateFileReferenceURL: a URL without a scheme was passed: %@"), url);
+        }
+        if (error) {
+            *error = CFErrorCreate(kCFAllocatorDefault, kCFErrorDomainCocoa, kCFURLReadUnsupportedSchemeError, NULL);
+        }
+        return NULL;
+    }
+
+    if (CFURLIsFileReferenceURL(url)) {
+        // already one: a copy, whether or not it can still be resolved
+        CFURLRef absolute = CFURLCopyAbsoluteURL(url);
+        CFStringRef urlPath = absolute ? CFURLCopyPath(absolute) : NULL;
+        CFURLRef copy = NULL;
+        if (urlPath && CFStringHasPrefix(urlPath, CFSTR(FILE_ID_PREAMBLE))) {
+            copy = CFURLCreateWithString(alloc, CFURLGetString(absolute), NULL);
+        }
+        else {
+            _CFURLFileReferenceError(error, kCFURLReadInvalidResourceNameError, url, NULL, 0);
+        }
+        if (urlPath) {
+            CFRelease(urlPath);
+        }
+        if (absolute) {
+            CFRelease(absolute);
+        }
+        return copy;
+    }
+
+    char path[PATH_MAX];
+    struct stat info;
+    if (!CFURLGetFileSystemRepresentation(url, true, (UInt8 *)path, sizeof(path))) {
+        _CFURLFileReferenceError(error, kCFURLReadInvalidResourceNameError, url, NULL, 0);
+        return NULL;
+    }
+    // of a symbolic link, the link itself is referenced
+    if (lstat(path, &info) != 0) {
+        int failure = errno;
+        CFIndex code = kCFURLReadUnknownError;
+        if (failure == ENOENT) {
+            code = kCFURLReadNoSuchResourceError;
+        }
+        else if (failure == EACCES || failure == EPERM) {
+            code = kCFURLReadNoPermissionError;
+        }
+        _CFURLFileReferenceError(error, code, url, path, failure);
+        return NULL;
+    }
+
+    // the query and fragment stay; a host ("localhost") does not
+    CFStringRef specifier = CFURLCopyResourceSpecifier(url);
+    CFStringRef string = CFStringCreateWithFormat(kCFAllocatorDefault, NULL, CFSTR("file://" FILE_ID_PREAMBLE "%u.%llu%s%@"),
+        (unsigned)info.st_dev, (unsigned long long)info.st_ino, S_ISDIR(info.st_mode) ? "/" : "", specifier ? specifier : CFSTR(""));
+    CFURLRef result = CFURLCreateWithString(alloc, string, NULL);
+    CFRelease(string);
+    if (specifier) {
+        CFRelease(specifier);
+    }
+    return result;
+}
 
 #include <CoreServices/FileManager.h>
 #include <sys/stat.h>
