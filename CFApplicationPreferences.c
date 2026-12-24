@@ -47,6 +47,7 @@ Boolean _CFApplicationPreferencesContainsDomainNoLock(_CFApplicationPreferences 
 static CFTypeRef _CFApplicationPreferencesCreateValueForKey2(_CFApplicationPreferences *self, CFStringRef defaultName);
 static void __CFApplicationPreferencesAttachRegistrationDomain(_CFApplicationPreferences *self);
 static CFPreferencesDomainRef __CFRegistrationDomainIfExists(void); // see the end of the file
+static Boolean __CFAppNameIsCurrentApplication(CFStringRef appName, CFStringRef currentName);
 
 // Right now, nothing is getting destroyed pretty much ever.  We probably don't want this to be the case, but it's very tricky - domains live in the cache as well as a given application's preferences, and since they're not CFTypes, there's no reference count.  Also, it's not clear we ever want domains destroyed.  When they're synchronized, they clear their internal state (to force reading from the disk again), so they're not very big.... REW, 12/17/98
 
@@ -449,26 +450,51 @@ void _CFApplicationPreferencesSetStandardSearchList(_CFApplicationPreferences *a
 #undef ADD_DOMAIN
 
 
+static void _CFDestroyApplicationPreferencesNoRemove(_CFApplicationPreferences *self) {
+    CFAllocatorRef alloc = __CFPreferencesAllocator();
+    if (self->_dictRep) CFRelease(self->_dictRep);
+    CFRelease(self->_search);
+    CFRelease(self->_appName);
+    CFAllocatorDeallocate(alloc, self);
+}
+
 CF_PRIVATE _CFApplicationPreferences *_CFStandardApplicationPreferences(CFStringRef appName) {
-    _CFApplicationPreferences *appPreferences;
-//    CFAssert(appName != kCFPreferencesAnyApplication, __kCFLogAssertion, "Cannot use any of the CFPreferences...App... functions with an appName of kCFPreferencesAnyApplication");
+    _CFApplicationPreferences *appPreferences = NULL;
     __CFLock(&__CFApplicationPreferencesLock);
-    if (!__CFStandardUserPreferences)  {
-        __CFStandardUserPreferences = CFDictionaryCreateMutable(kCFAllocatorSystemDefault, 0, & kCFTypeDictionaryKeyCallBacks, NULL);
+    if (__CFStandardUserPreferences) {
+        appPreferences = (_CFApplicationPreferences *)CFDictionaryGetValue(__CFStandardUserPreferences, appName);
+    }
+    __CFUnlock(&__CFApplicationPreferencesLock);
+    if (appPreferences) return appPreferences;
+
+    appPreferences = _CFApplicationPreferencesCreateWithUser(kCFPreferencesCurrentUser, appName);
+    if (!appPreferences) return NULL;
+    _CFApplicationPreferencesSetStandardSearchList(appPreferences);
+    CFStringRef currentAppName = _CFPreferencesCurrentApplicationName();
+
+    __CFLock(&__CFApplicationPreferencesLock);
+    if (!__CFStandardUserPreferences) {
+        __CFStandardUserPreferences = CFDictionaryCreateMutable(kCFAllocatorSystemDefault, 0, &kCFTypeDictionaryKeyCallBacks, NULL);
     }
     if (!__CFStandardUserPreferences) {
-        // Couldn't create
         __CFUnlock(&__CFApplicationPreferencesLock);
+        _CFDestroyApplicationPreferencesNoRemove(appPreferences);
         return NULL;
     }
-    if ((appPreferences = (_CFApplicationPreferences *)CFDictionaryGetValue(__CFStandardUserPreferences, appName)) == NULL ) {
-        appPreferences = _CFApplicationPreferencesCreateWithUser(kCFPreferencesCurrentUser, appName);
-        CFDictionarySetValue(__CFStandardUserPreferences, appName, appPreferences);
+    _CFApplicationPreferences *existing = (_CFApplicationPreferences *)CFDictionaryGetValue(__CFStandardUserPreferences, appName);
+    if (existing) {
         __CFUnlock(&__CFApplicationPreferencesLock);
-        _CFApplicationPreferencesSetStandardSearchList(appPreferences);
-    } else {
-        __CFUnlock(&__CFApplicationPreferencesLock);
+        _CFDestroyApplicationPreferencesNoRemove(appPreferences);
+        return existing;
     }
+    // Re-check registration domain under lock in case it was registered concurrently before publish.
+    CFPreferencesDomainRef regDomain = __CFRegistrationDomainIfExists();
+    if (regDomain && __CFAppNameIsCurrentApplication(appPreferences->_appName, currentAppName) &&
+        !_CFApplicationPreferencesContainsDomainNoLock(appPreferences, regDomain)) {
+        CFArrayAppendValue(appPreferences->_search, regDomain);
+    }
+    CFDictionarySetValue(__CFStandardUserPreferences, appPreferences->_appName, appPreferences);
+    __CFUnlock(&__CFApplicationPreferencesLock);
     return appPreferences;
 }
 
@@ -491,7 +517,6 @@ void _CFApplicationPreferencesSetCacheForApp(_CFApplicationPreferences *appPrefs
 
 
 void _CFDeallocateApplicationPreferences(_CFApplicationPreferences *self) {
-    CFAllocatorRef alloc = __CFPreferencesAllocator();
     _CFApplicationPreferences *cachedPrefs = NULL;
     __CFLock(&__CFApplicationPreferencesLock);
 
@@ -502,11 +527,8 @@ void _CFDeallocateApplicationPreferences(_CFApplicationPreferences *self) {
     if (cachedPrefs == self) {
         CFDictionaryRemoveValue(__CFStandardUserPreferences, self->_appName);
     }
-    
-    if (self->_dictRep) CFRelease(self->_dictRep);
-    CFRelease(self->_search);
-    CFRelease(self->_appName);
-    CFAllocatorDeallocate(alloc, self);
+
+    _CFDestroyApplicationPreferencesNoRemove(self);
     __CFUnlock(&__CFApplicationPreferencesLock);
 }
 
@@ -705,7 +727,7 @@ static CFLock_t __CFRegistrationDomainLock = CFLockInit; // Locks __CFRegistrati
 static CFPreferencesDomainRef __CFRegistrationDomain = NULL; // created once, never released; read under __CFRegistrationDomainLock
 
 static Boolean __CFAppNameIsCurrentApplication(CFStringRef appName, CFStringRef currentName) {
-    return appName && (appName == kCFPreferencesCurrentApplication || CFEqual(appName, kCFPreferencesCurrentApplication) || CFEqual(appName, currentName));
+    return appName && (appName == kCFPreferencesCurrentApplication || CFEqual(appName, kCFPreferencesCurrentApplication) || (currentName && CFEqual(appName, currentName)));
 }
 
 static CFPreferencesDomainRef __CFRegistrationDomainIfExists(void) {
