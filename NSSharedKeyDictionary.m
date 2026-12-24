@@ -7,6 +7,7 @@
 
 #import "NSSharedKeyDictionary.h"
 #import <Foundation/NSException.h>
+#import <Foundation/NSKeyValueObserving.h>
 #include <stdlib.h>
 
 @implementation NSSharedKeyDictionary
@@ -109,8 +110,10 @@
         {
             _sideDic = [[NSMutableDictionary alloc] init];
         }
+        [self willChangeValueForKey:key];
         [_sideDic setObject:object forKey:key];
         _mutations++;
+        [self didChangeValueForKey:key];
     }
     else
     {
