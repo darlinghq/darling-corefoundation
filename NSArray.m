@@ -24,7 +24,36 @@ CF_EXPORT Boolean _CFArrayIsMutable(CFArrayRef array);
 CF_EXPORT NSUInteger _CFArrayFastEnumeration(CFArrayRef array, NSFastEnumerationState *state, id __unsafe_unretained stackbuffer[], NSUInteger count);
 CF_EXPORT CFDataRef _CFPropertyListCreateXMLData(CFAllocatorRef allocator, CFPropertyListRef propertyList, Boolean checkValidPlist);
 
+#include <limits.h>
+#include <stdint.h>
+#include <string.h>
+
 #define STACK_BUFFER_SIZE 256
+
+static inline id *_acquireArrayBuf(id *stackBuf, NSUInteger count)
+{
+    if (count <= STACK_BUFFER_SIZE)
+        return stackBuf;
+    if (count > SIZE_MAX / sizeof(id))
+        return NULL;
+    return (id *)malloc(count * sizeof(id));
+}
+
+static id *_growArrayBuf(id *buf, id *stackBuf, NSUInteger count, NSUInteger *capIO)
+{
+    if (*capIO > SIZE_MAX / 2 / sizeof(id))
+        return NULL;
+    NSUInteger newCap = (*capIO) * 2;
+    id *tmp = (buf == stackBuf)
+        ? (id *)malloc(newCap * sizeof(id))
+        : (id *)realloc(buf, newCap * sizeof(id));
+    if (tmp == NULL)
+        return NULL;
+    if (buf == stackBuf)
+        memcpy(tmp, stackBuf, count * sizeof(id));
+    *capIO = newCap;
+    return tmp;
+}
 
 @interface NSArray (Internal)
 + (id)newWithContentsOf:(id)pathOrURL immutable:(BOOL)immutable;
@@ -342,27 +371,29 @@ static NSArray *__NSArraySortedFromRange(NSArray *array, NSRange range, NSUInteg
 
 - (void)setArray:(NSArray *)array
 {
+    if (self == array)
+        return;
     NSUInteger count = [array count];
-    id objects[STACK_BUFFER_SIZE] = {0};
-    id *objs = &objects[0];
-    if (count > STACK_BUFFER_SIZE)
+    id stackBuf[STACK_BUFFER_SIZE];
+    id * volatile objs = _acquireArrayBuf(stackBuf, count);
+    if (count > 0 && objs == NULL)
     {
-        objs = malloc(sizeof(id) * count);
-        if (objs == NULL)
-        {
-            CFStringRef reason = CFStringCreateWithFormat(kCFAllocatorDefault, NULL, CFSTR("unable to allocate space to store %d objects"), count);
-            @throw [NSException exceptionWithName:NSMallocException reason:(NSString *)reason userInfo:nil];
-            CFRelease(reason);
-            return;
-        }
+        [NSException raise:NSMallocException format:@"unable to allocate space to store %lu objects", (unsigned long)count];
+        return;
     }
 
-    [array getObjects:objs range:NSMakeRange(0, count)];
-    [self replaceObjectsInRange:NSMakeRange(0, [self count]) withObjects:objs count:count];
-
-    if (objs != objects)
+    [array retain];
+    @try
     {
-        free(objs);
+        if (count > 0)
+            [array getObjects:objs range:NSMakeRange(0, count)];
+        [self replaceObjectsInRange:NSMakeRange(0, [self count]) withObjects:objs count:count];
+    }
+    @finally
+    {
+        [array release];
+        if (objs != stackBuf)
+            free(objs);
     }
 }
 
@@ -431,56 +462,64 @@ static NSArray *__NSArraySortedFromRange(NSArray *array, NSRange range, NSUInteg
 - (void)removeObject:(id)obj inRange:(NSRange)range
 {
     NSUInteger count = [self count];
-    if (NSMaxRange(range) > count)
+    if (range.location > count || range.length > count - range.location)
     {
-        CFStringRef reason = CFStringCreateWithFormat(kCFAllocatorDefault, NULL, CFSTR("range {%d, %d} beyond array bounds (%d)"), range.location, range.length, count);
-        @throw [NSException exceptionWithName:NSRangeException reason:(NSString *)reason userInfo:nil];
-        CFRelease(reason);
+        [NSException raise:NSRangeException format:@"range {%lu, %lu} beyond array bounds (%lu)",
+            (unsigned long)range.location, (unsigned long)range.length, (unsigned long)count];
         return;
     }
+    if (obj == nil || range.length == 0)
+        return;
     obj = [obj retain];
-    NSUInteger idx = [self indexOfObject:obj inRange:range];
-    if (idx != NSNotFound)
+    @try
     {
-        [self removeObjectAtIndex:idx];
+        for (NSUInteger i = range.location + range.length; i > range.location; i--)
+        {
+            id elem = [self objectAtIndex:i - 1];
+            if (elem == obj || [obj isEqual:elem])
+                [self removeObjectAtIndex:i - 1];
+        }
     }
-    [obj release];
+    @finally
+    {
+        [obj release];
+    }
 }
 
 - (void)removeObject:(id)obj
 {
-    obj = [obj retain];
-    NSUInteger idx = [self indexOfObject:obj];
-    while (idx != NSNotFound)
-    {
-        [self removeObjectAtIndex:idx];
-        idx = [self indexOfObject:obj];
-    }
-    [obj release];
+    [self removeObject:obj inRange:NSMakeRange(0, [self count])];
 }
 
 - (void)removeObjectIdenticalTo:(id)obj inRange:(NSRange)range
 {
-    obj = [obj retain];
-    NSUInteger idx = [self indexOfObjectIdenticalTo:obj inRange:range];
-    while (idx != NSNotFound)
+    NSUInteger count = [self count];
+    if (range.location > count || range.length > count - range.location)
     {
-        [self removeObjectAtIndex:idx];
-        idx = [self indexOfObjectIdenticalTo:obj inRange:range];
+        [NSException raise:NSRangeException format:@"range {%lu, %lu} beyond array bounds (%lu)",
+            (unsigned long)range.location, (unsigned long)range.length, (unsigned long)count];
+        return;
     }
-    [obj release];
+    if (obj == nil || range.length == 0)
+        return;
+    obj = [obj retain];
+    @try
+    {
+        for (NSUInteger i = range.location + range.length; i > range.location; i--)
+        {
+            if ([self objectAtIndex:i - 1] == obj)
+                [self removeObjectAtIndex:i - 1];
+        }
+    }
+    @finally
+    {
+        [obj release];
+    }
 }
 
 - (void)removeObjectIdenticalTo:(id)obj
 {
-    obj = [obj retain];
-    NSUInteger idx = [self indexOfObjectIdenticalTo:obj];
-    while (idx != NSNotFound)
-    {
-        [self removeObjectAtIndex:idx];
-        idx = [self indexOfObjectIdenticalTo:obj];
-    }
-    [obj release];
+    [self removeObjectIdenticalTo:obj inRange:NSMakeRange(0, [self count])];
 }
 
 - (void)removeObjectsFromIndices:(NSUInteger *)indices numIndices:(NSUInteger)cnt
@@ -515,12 +554,28 @@ static NSArray *__NSArraySortedFromRange(NSArray *array, NSRange range, NSUInteg
 
 - (void)removeObjectsInArray:(NSArray *)other
 {
-    NSSet *set = [[NSSet alloc] initWithArray:other];
-    for (id obj in set)
+    NSUInteger selfCount = [self count];
+    NSUInteger otherCount = [other count];
+    if (selfCount == 0 || otherCount == 0)
+        return;
+    if (otherCount == 1)
     {
-        [self removeObject:obj];
+        [self removeObject:[other objectAtIndex:0]];
+        return;
     }
-    [set release];
+    NSSet *set = [[NSSet alloc] initWithArray:other];
+    @try
+    {
+        for (NSUInteger i = selfCount; i > 0; i--)
+        {
+            if ([set containsObject:[self objectAtIndex:i - 1]])
+                [self removeObjectAtIndex:i - 1];
+        }
+    }
+    @finally
+    {
+        [set release];
+    }
 }
 
 - (void)removeObjectsInRange:(NSRange)range
@@ -575,32 +630,6 @@ static NSArray *__NSArraySortedFromRange(NSArray *array, NSRange range, NSUInteg
     [other getObjects:objs range:NSMakeRange(0, count)];
 
     [self replaceObjectsInRange:range withObjects:objs count:count];
-
-    if (objs != objects)
-    {
-        free(objs);
-    }
-}
-
-- (void)setArray:(NSArray *)other
-{
-    NSUInteger count = [other count];
-    id objects[STACK_BUFFER_SIZE] = {0};
-    id *objs = &objects[0];
-    if (count > STACK_BUFFER_SIZE)
-    {
-        objs = malloc(sizeof(id) * count);
-        if (objs == NULL)
-        {
-            CFStringRef reason = CFStringCreateWithFormat(kCFAllocatorDefault, NULL, CFSTR("unable to allocate space to store %d objects"), count);
-            @throw [NSException exceptionWithName:NSMallocException reason:(NSString *)reason userInfo:nil];
-            CFRelease(reason);
-            return;
-        }
-    }
-
-    [other getObjects:objs range:NSMakeRange(0, count)];
-    [self replaceObjectsInRange:NSMakeRange(0, [self count]) withObjects:objs count:count];
 
     if (objs != objects)
     {
@@ -719,25 +748,44 @@ static NSArray *__NSArraySortedFromRange(NSArray *array, NSRange range, NSUInteg
 #if __BLOCKS__
 - (void)sortRange:(NSRange)range options:(NSSortOptions)opts usingComparator:(NSComparator)comparator
 {
-    if ([self count] <= 1) {
+    NSUInteger count = range.length;
+    if ([self count] <= 1 || count <= 1)
         return;
-    }
 
     [self _mutate];
-    NSUInteger count = range.length;
-    id *objs = malloc(sizeof(id) * count);
-    CFIndex *indexes = (CFIndex *)malloc(count * sizeof(CFIndex));
-    [self getObjects:objs range:range];
-    CFSortIndexes(indexes, count, opts, ^(CFIndex i1, CFIndex i2) {
-        return (CFComparisonResult)comparator(objs[i1], objs[i2]);
-    });
-    assert(sizeof(id) == sizeof(CFIndex));
-    for (int i = 0; i < count; i++) {
-        indexes[i] = (CFIndex)objs[indexes[i]]; // re-use indexes allocation
+    id stackObjs[STACK_BUFFER_SIZE];
+    CFIndex stackIdx[STACK_BUFFER_SIZE];
+    id * volatile objs = _acquireArrayBuf(stackObjs, count);
+    CFIndex * volatile indexes = (count <= STACK_BUFFER_SIZE)
+        ? stackIdx
+        : (count > SIZE_MAX / sizeof(CFIndex) ? NULL : (CFIndex *)malloc(count * sizeof(CFIndex)));
+    if (objs == NULL || indexes == NULL)
+    {
+        if (objs != stackObjs)
+            free(objs);
+        if (indexes != stackIdx)
+            free(indexes);
+        [NSException raise:NSMallocException format:@"unable to allocate space to sort %lu objects", (unsigned long)count];
+        return;
     }
-    [self replaceObjectsInRange:range withObjects:(id *)indexes count:count];
-    free(indexes);
-    free(objs);
+    @try
+    {
+        [self getObjects:objs range:range];
+        CFSortIndexes(indexes, count, opts, ^(CFIndex i1, CFIndex i2) {
+            return (CFComparisonResult)comparator(objs[i1], objs[i2]);
+        });
+        assert(sizeof(id) == sizeof(CFIndex));
+        for (NSUInteger i = 0; i < count; i++)
+            indexes[i] = (CFIndex)objs[indexes[i]];
+        [self replaceObjectsInRange:range withObjects:(id *)indexes count:count];
+    }
+    @finally
+    {
+        if (indexes != stackIdx)
+            free(indexes);
+        if (objs != stackObjs)
+            free(objs);
+    }
 }
 #endif /* __BLOCKS__ */
 
@@ -914,16 +962,26 @@ SINGLETON_RR()
 
 - (NSArray *)arrayByAddingObject:(id)obj
 {
-    NSUInteger count = [self count] + 1;
-    id *objects = malloc(sizeof(id) * count);
-    if (UNLIKELY(objects == NULL))
-    {
+    NSUInteger curCount = [self count];
+    if (curCount == NSUIntegerMax)
         return nil;
+    NSUInteger count = curCount + 1;
+    id stackBuf[STACK_BUFFER_SIZE];
+    id * volatile objects = _acquireArrayBuf(stackBuf, count);
+    if (UNLIKELY(objects == NULL))
+        return nil;
+    NSArray * volatile array = nil;
+    @try
+    {
+        [self getObjects:objects range:NSMakeRange(0, curCount)];
+        objects[curCount] = obj;
+        array = [[NSArray alloc] initWithObjects:objects count:count];
     }
-    [self getObjects:objects range:NSMakeRange(0, count - 1)];
-    objects[count - 1] = obj;
-    NSArray *array = [[NSArray alloc] initWithObjects:objects count:count];
-    free(objects);
+    @finally
+    {
+        if (objects != stackBuf)
+            free(objects);
+    }
     return [array autorelease];
 }
 
@@ -931,28 +989,26 @@ SINGLETON_RR()
 {
     NSUInteger localCount = [self count];
     NSUInteger otherCount = [other count];
-    NSUInteger count = localCount  + otherCount;
-    id *objects = NULL;
-    if (count > 0)
+    if (localCount > NSUIntegerMax - otherCount)
+        return nil;
+    NSUInteger count = localCount + otherCount;
+    id stackBuf[STACK_BUFFER_SIZE];
+    id * volatile objects = (count > 0) ? _acquireArrayBuf(stackBuf, count) : NULL;
+    if (count > 0 && UNLIKELY(objects == NULL))
+        return nil;
+    NSArray * volatile array = nil;
+    @try
     {
-        objects = malloc(sizeof(id) * count);
-        if (UNLIKELY(objects == NULL))
-        {
-            return nil;
-        }
         if (localCount > 0)
-        {
             [self getObjects:objects range:NSMakeRange(0, localCount)];
-        }
         if (otherCount > 0)
-        {
             [other getObjects:objects + localCount range:NSMakeRange(0, otherCount)];
-        }
+        array = [[NSArray alloc] initWithObjects:objects count:count];
     }
-    NSArray *array = [[NSArray alloc] initWithObjects:objects count:count];
-    if (objects != NULL)
+    @finally
     {
-        free(objects);
+        if (objects != NULL && objects != stackBuf)
+            free(objects);
     }
     return [array autorelease];
 }
@@ -1322,20 +1378,28 @@ SINGLETON_RR()
 
 - (NSArray *)subarrayWithRange:(NSRange)range
 {
-    id *objects = nil;
-    if (range.length > 0)
+    NSUInteger curCount = [self count];
+    if (range.location > curCount || range.length > curCount - range.location)
     {
-        objects = malloc(sizeof(id) * range.length);
-        if (UNLIKELY(objects == NULL))
-        {
-            return nil;
-        }
-        [self getObjects:objects range:range];
+        [NSException raise:NSRangeException format:@"range {%lu, %lu} beyond array bounds (%lu)",
+            (unsigned long)range.location, (unsigned long)range.length, (unsigned long)curCount];
+        return nil;
     }
-    NSArray *subarray = [[NSArray alloc] initWithObjects:objects count:range.length];
-    if (objects != NULL)
+    id stackBuf[STACK_BUFFER_SIZE];
+    id * volatile objects = (range.length > 0) ? _acquireArrayBuf(stackBuf, range.length) : NULL;
+    if (range.length > 0 && UNLIKELY(objects == NULL))
+        return nil;
+    NSArray * volatile subarray = nil;
+    @try
     {
-        free(objects);
+        if (range.length > 0)
+            [self getObjects:objects range:range];
+        subarray = [[NSArray alloc] initWithObjects:objects count:range.length];
+    }
+    @finally
+    {
+        if (objects != NULL && objects != stackBuf)
+            free(objects);
     }
     return [subarray autorelease];
 }
@@ -1380,38 +1444,47 @@ SINGLETON_RR()
 - (void)makeObjectsPerformSelector:(SEL)sel withObject:(id)obj
 {
     NSUInteger count = [self count];
-    id *objects = NULL;
-    if (count > 0)
+    if (count == 0)
+        return;
+    id stackBuf[STACK_BUFFER_SIZE];
+    id * volatile objects = _acquireArrayBuf(stackBuf, count);
+    if (UNLIKELY(objects == NULL))
     {
-        objects = malloc(sizeof(id) * count);
+        [NSException raise:NSMallocException format:@"unable to allocate space to store %lu objects", (unsigned long)count];
+        return;
+    }
+    @try
+    {
         [self getObjects:objects range:NSMakeRange(0, count)];
         for (NSUInteger idx = 0; idx < count; idx++)
-        {
             [objects[idx] performSelector:sel withObject:obj];
-        }
-        free(objects);
+    }
+    @finally
+    {
+        if (objects != stackBuf)
+            free(objects);
     }
 }
 
 - (NSArray *)objectsAtIndexes:(NSIndexSet *)indices
 {
     NSUInteger count = [indices count];
-    id *objects = NULL;
+    if (count == 0)
+        return [NSArray array];
+    id stackBuf[STACK_BUFFER_SIZE];
+    id * volatile objects = _acquireArrayBuf(stackBuf, count);
+    if (UNLIKELY(objects == NULL))
+        return nil;
     NSUInteger idx = 0;
-    if (count > 0)
+    NSArray * volatile array = nil;
+    @try
     {
-        objects = calloc(count, sizeof(id));
-        if (UNLIKELY(objects == NULL))
-        {
-            return nil;
-        }
         NSUInteger currentIndex = [indices firstIndex];
         NSUInteger totalCount = [self count];
-        while (currentIndex != NSNotFound && idx < count) // idx check only here for buffer overrun prevention
+        while (currentIndex != NSNotFound && idx < count)
         {
             if (currentIndex >= totalCount)
             {
-                free(objects);
                 [NSException raise:NSRangeException
                             format:@"-[%@ objectsAtIndexes:]: index %lu beyond bounds [0..%lu]",
                                    [self class], (unsigned long)currentIndex,
@@ -1421,11 +1494,12 @@ SINGLETON_RR()
             currentIndex = [indices indexGreaterThanIndex:currentIndex];
             idx++;
         }
+        array = [[NSArray alloc] initWithObjects:objects count:idx];
     }
-    NSArray *array = [[NSArray alloc] initWithObjects:objects count:idx];
-    if (objects != NULL)
+    @finally
     {
-        free(objects);
+        if (objects != stackBuf)
+            free(objects);
     }
     return [array autorelease];
 }
@@ -1473,14 +1547,13 @@ SINGLETON_RR()
     }
     if (opts & NSEnumerationReverse)
     {
-        for (int i = len - 1; i >= 0; i--)
+        for (NSUInteger i = len; i > 0; i--)
         {
+            NSUInteger idx = i - 1;
             BOOL stop = NO;
-            block([self objectAtIndex:i], i, &stop);
+            block([self objectAtIndex:idx], idx, &stop);
             if (stop)
-            {
                 return;
-            }
         }
     }
     else
@@ -1559,21 +1632,21 @@ SINGLETON_RR()
                 }
             });
         }
+        return found;
     }
     if (opts & NSEnumerationReverse)
     {
-        for (int i = len - 1; i >= 0; i--)
+        for (NSUInteger i = len; i > 0; i--)
         {
+            NSUInteger idx = i - 1;
             BOOL stop = NO;
-            if (predicate([self objectAtIndex:i], i, &stop))
+            if (predicate([self objectAtIndex:idx], idx, &stop))
             {
                 stop = YES;
-                found = i;
+                found = idx;
             }
             if (stop)
-            {
                 break;
-            }
         }
     }
     else
@@ -1668,20 +1741,18 @@ SINGLETON_RR()
                 }
             });
         }
+        return (NSIndexSet *)[indices autorelease];
     }
     if (opts & NSEnumerationReverse)
     {
-        for (int i = len - 1; i >= 0; i--)
+        for (NSUInteger i = len; i > 0; i--)
         {
+            NSUInteger idx = i - 1;
             BOOL stop = NO;
-            if (predicate([self objectAtIndex:i], i, &stop))
-            {
-                ((void (*)(id, SEL, NSUInteger))objc_msgSend)(indices, @selector(addIndex:), i);
-            }
+            if (predicate([self objectAtIndex:idx], idx, &stop))
+                ((void (*)(id, SEL, NSUInteger))objc_msgSend)(indices, @selector(addIndex:), idx);
             if (stop)
-            {
                 break;
-            }
         }
     }
     else
@@ -1805,49 +1876,61 @@ NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, NSBinarySearchingOp
 {
     va_list args;
     va_start(args, firstObj);
+    id stackBuf[STACK_BUFFER_SIZE];
+    id * volatile values = stackBuf;
+    NSUInteger cap = STACK_BUFFER_SIZE;
+    NSUInteger count = 0;
     id value = firstObj;
-    size_t size = 32;
-    size_t count = 0;
-    id *values = (id *)malloc(sizeof(id) * size);
-    if (UNLIKELY(values == NULL))
+    while (value != NULL)
     {
-        return nil;
-    }
-    while(value != NULL)
-    {
-        count++;
-        if (count > size)
+        if (count == cap)
         {
-            size += 32;
-            values = (id *)realloc(values, sizeof(id) * size);
-            if (UNLIKELY(values == NULL))
+            id *tmp = _growArrayBuf(values, stackBuf, count, &cap);
+            if (UNLIKELY(tmp == NULL))
             {
+                va_end(args);
+                if (values != stackBuf)
+                    free(values);
                 return nil;
             }
+            values = tmp;
         }
-        values[count - 1] = value;
+        values[count++] = value;
         value = va_arg(args, id);
     }
-    NSArray *array = [[self alloc] initWithObjects:values count:count];
-    free(values);
+    va_end(args);
+    NSArray * volatile array = nil;
+    @try
+    {
+        array = [[self alloc] initWithObjects:values count:count];
+    }
+    @finally
+    {
+        if (values != stackBuf)
+            free(values);
+    }
     return [array autorelease];
 }
 
 + (instancetype)arrayWithArray:(NSArray *)other
 {
     NSUInteger count = [other count];
-    id *objects = NULL;
-    if (count > 0)
+    id stackBuf[STACK_BUFFER_SIZE];
+    id * volatile objects = (count > 0) ? _acquireArrayBuf(stackBuf, count) : NULL;
+    if (count > 0 && UNLIKELY(objects == NULL))
+        return nil;
+    NSArray * volatile array = nil;
+    @try
     {
-        objects = malloc(sizeof(id) * count);
-        if (UNLIKELY(objects == NULL))
-        {
-            return nil;
-        }
-        [other getObjects:objects range:NSMakeRange(0, count)];
+        if (count > 0)
+            [other getObjects:objects range:NSMakeRange(0, count)];
+        array = [[self alloc] initWithObjects:objects count:count];
     }
-    NSArray *array = [[self alloc] initWithObjects:objects count:count];
-    free(objects);
+    @finally
+    {
+        if (objects != NULL && objects != stackBuf)
+            free(objects);
+    }
     return [array autorelease];
 }
 
@@ -1877,83 +1960,111 @@ NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, NSBinarySearchingOp
 {
     va_list args;
     va_start(args, firstObj);
+    id stackBuf[STACK_BUFFER_SIZE];
+    id * volatile values = stackBuf;
+    NSUInteger cap = STACK_BUFFER_SIZE;
+    NSUInteger count = 0;
     id value = firstObj;
-    size_t size = 32;
-    size_t count = 0;
-    id *values = (id *)malloc(sizeof(id) * size);
-    if (UNLIKELY(values == NULL))
+    while (value != NULL)
     {
-        [self release];
-        return nil;
-    }
-    while(value != NULL)
-    {
-        count++;
-        if (count > size)
+        if (count == cap)
         {
-            size += 32;
-            values = (id *)realloc(values, sizeof(id) * size);
-            if (UNLIKELY(values == NULL))
+            id *tmp = _growArrayBuf(values, stackBuf, count, &cap);
+            if (UNLIKELY(tmp == NULL))
             {
+                va_end(args);
+                if (values != stackBuf)
+                    free(values);
                 [self release];
                 return nil;
             }
+            values = tmp;
         }
-        values[count - 1] = value;
+        values[count++] = value;
         value = va_arg(args, id);
     }
-    NSArray *array = [self initWithObjects:values count:count];
-    free(values);
+    va_end(args);
+    NSArray * volatile array = nil;
+    @try
+    {
+        array = [self initWithObjects:values count:count];
+    }
+    @finally
+    {
+        if (values != stackBuf)
+            free(values);
+    }
     return array;
 }
 
 - (instancetype)initWithArray:(NSArray *)other
 {
     NSUInteger count = [other count];
-    id *objects = NULL;
-    if (count > 0)
+    id stackBuf[STACK_BUFFER_SIZE];
+    id * volatile objects = (count > 0) ? _acquireArrayBuf(stackBuf, count) : NULL;
+    if (count > 0 && UNLIKELY(objects == NULL))
     {
-        objects = malloc(sizeof(id) * count);
-        if (UNLIKELY(objects == NULL))
-        {
-            [self release];
-            return nil;
-        }
-        [other getObjects:objects range:NSMakeRange(0, count)];
+        [self release];
+        return nil;
     }
-    NSArray *array = [self initWithObjects:objects count:count];
-    if (objects != NULL)
+    NSArray * volatile array = nil;
+    @try
     {
-        free(objects);
+        if (count > 0)
+            [other getObjects:objects range:NSMakeRange(0, count)];
+        array = [self initWithObjects:objects count:count];
+    }
+    @finally
+    {
+        if (objects != NULL && objects != stackBuf)
+            free(objects);
     }
     return array;
 }
 
 - (instancetype)initWithArray:(NSArray *)other range:(NSRange)r copyItems:(BOOL)flag
 {
-    NSUInteger count = [other count];
-    id *objects = NULL;
-    if (count > 0)
+    NSUInteger otherCount = [other count];
+    if (r.location > otherCount || r.length > otherCount - r.location)
     {
-        objects = malloc(sizeof(id) * count);
-        if (UNLIKELY(objects == NULL))
+        [self release];
+        [NSException raise:NSRangeException format:@"range {%lu, %lu} beyond array bounds (%lu)",
+            (unsigned long)r.location, (unsigned long)r.length, (unsigned long)otherCount];
+        return nil;
+    }
+    NSUInteger count = r.length;
+    id stackBuf[STACK_BUFFER_SIZE];
+    id * volatile objects = (count > 0) ? _acquireArrayBuf(stackBuf, count) : NULL;
+    if (count > 0 && UNLIKELY(objects == NULL))
+    {
+        [self release];
+        return nil;
+    }
+    volatile NSUInteger copied = 0;
+    NSArray * volatile array = nil;
+    @try
+    {
+        if (count > 0)
         {
-            [self release];
-            return nil;
-        }
-        [other getObjects:objects range:NSMakeRange(0, count)];
-        if (flag)
-        {
-            for (NSUInteger idx = 0; idx < count; idx++)
+            [other getObjects:objects range:r];
+            if (flag)
             {
-                objects[idx] = [objects[idx] copy];
+                for (NSUInteger idx = 0; idx < count; idx++)
+                {
+                    id cpy = [objects[idx] copy];
+                    objects[idx] = cpy;
+                    copied = idx + 1;
+                }
             }
         }
+        array = [self initWithObjects:objects count:count];
     }
-    NSArray *array = [self initWithObjects:objects count:count];
-    if (objects != NULL)
+    @finally
     {
-        free(objects);
+        for (NSUInteger idx = 0; idx < copied; idx++)
+            [objects[idx] release];
+        if (objects != NULL && objects != stackBuf)
+            free(objects);
     }
     return array;
 }
@@ -2107,6 +2218,128 @@ NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, NSBinarySearchingOp
     else
     {
         NSInvalidMutation();
+    }
+}
+
+- (void)replaceObjectsInRange:(NSRange)range withObjects:(const id *)objects count:(NSUInteger)count
+{
+    if (!_CFArrayIsMutable((CFArrayRef)self))
+    {
+        NSInvalidMutation();
+        return;
+    }
+    NSUInteger curCount = (NSUInteger)CFArrayGetCount((CFArrayRef)self);
+    if (range.location > curCount || range.length > curCount - range.location)
+    {
+        [NSException raise:NSRangeException format:@"range {%lu, %lu} beyond array bounds (%lu)",
+            (unsigned long)range.location, (unsigned long)range.length, (unsigned long)curCount];
+        return;
+    }
+    if (count > (NSUInteger)LONG_MAX)
+    {
+        [NSException raise:NSInvalidArgumentException format:@"count %lu exceeds CFIndex range", (unsigned long)count];
+        return;
+    }
+    if (objects == NULL && count > 0)
+    {
+        [NSException raise:NSInvalidArgumentException format:@"Cannot insert NULL objects with nonzero count into array"];
+        return;
+    }
+    for (NSUInteger i = 0; i < count; i++)
+    {
+        if (objects[i] == nil)
+        {
+            [NSException raise:NSInvalidArgumentException format:@"Cannot insert nil into array"];
+            return;
+        }
+    }
+    if (range.length == 0 && count == 0)
+        return;
+    CFArrayReplaceValues((CFMutableArrayRef)self, CFRangeMake(range.location, range.length), (const void **)objects, (CFIndex)count);
+}
+
+- (void)addObjectsFromArray:(NSArray *)other
+{
+    if (!_CFArrayIsMutable((CFArrayRef)self))
+    {
+        NSInvalidMutation();
+        return;
+    }
+    NSUInteger otherCount = [other count];
+    if (otherCount == 0)
+        return;
+    if (otherCount > (NSUInteger)LONG_MAX)
+    {
+        [NSException raise:NSInvalidArgumentException format:@"count %lu exceeds CFIndex range", (unsigned long)otherCount];
+        return;
+    }
+    id stackBuf[STACK_BUFFER_SIZE];
+    id * volatile objs = _acquireArrayBuf(stackBuf, otherCount);
+    if (UNLIKELY(objs == NULL))
+    {
+        [NSException raise:NSMallocException format:@"unable to allocate space to store %lu objects", (unsigned long)otherCount];
+        return;
+    }
+    @try
+    {
+        [other getObjects:objs range:NSMakeRange(0, otherCount)];
+        for (NSUInteger i = 0; i < otherCount; i++)
+        {
+            if (objs[i] == nil)
+                [NSException raise:NSInvalidArgumentException format:@"Cannot insert nil into array"];
+        }
+        CFArrayReplaceValues((CFMutableArrayRef)self, CFRangeMake(CFArrayGetCount((CFArrayRef)self), 0), (const void **)objs, (CFIndex)otherCount);
+    }
+    @finally
+    {
+        if (objs != stackBuf)
+            free(objs);
+    }
+}
+
+- (void)setArray:(NSArray *)other
+{
+    if (!_CFArrayIsMutable((CFArrayRef)self))
+    {
+        NSInvalidMutation();
+        return;
+    }
+    if (self == other)
+        return;
+    NSUInteger otherCount = [other count];
+    if (otherCount == 0)
+    {
+        CFArrayRemoveAllValues((CFMutableArrayRef)self);
+        return;
+    }
+    if (otherCount > (NSUInteger)LONG_MAX)
+    {
+        [NSException raise:NSInvalidArgumentException format:@"count %lu exceeds CFIndex range", (unsigned long)otherCount];
+        return;
+    }
+    id stackBuf[STACK_BUFFER_SIZE];
+    id * volatile objs = _acquireArrayBuf(stackBuf, otherCount);
+    if (UNLIKELY(objs == NULL))
+    {
+        [NSException raise:NSMallocException format:@"unable to allocate space to store %lu objects", (unsigned long)otherCount];
+        return;
+    }
+    [other retain];
+    @try
+    {
+        [other getObjects:objs range:NSMakeRange(0, otherCount)];
+        for (NSUInteger i = 0; i < otherCount; i++)
+        {
+            if (objs[i] == nil)
+                [NSException raise:NSInvalidArgumentException format:@"Cannot insert nil into array"];
+        }
+        CFArrayReplaceValues((CFMutableArrayRef)self, CFRangeMake(0, CFArrayGetCount((CFArrayRef)self)), (const void **)objs, (CFIndex)otherCount);
+    }
+    @finally
+    {
+        [other release];
+        if (objs != stackBuf)
+            free(objs);
     }
 }
 
