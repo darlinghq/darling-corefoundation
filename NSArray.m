@@ -476,7 +476,7 @@ static NSArray *__NSArraySortedFromRange(NSArray *array, NSRange range, NSUInteg
         for (NSUInteger i = range.location + range.length; i > range.location; i--)
         {
             id elem = [self objectAtIndex:i - 1];
-            if (elem == obj || [elem isEqual:obj])
+            if (elem == obj || [obj isEqual:elem])
                 [self removeObjectAtIndex:i - 1];
         }
     }
