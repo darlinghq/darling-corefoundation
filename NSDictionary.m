@@ -24,6 +24,7 @@
 
 CF_EXPORT Boolean _CFDictionaryIsMutable(CFDictionaryRef ref);
 CF_EXPORT void _CFDictionarySetKVOBit(CFDictionaryRef hc, CFIndex bit);
+CF_EXPORT CFIndex _CFDictionaryGetKVOBit(CFDictionaryRef hc);
 CF_EXPORT NSUInteger _CFDictionaryFastEnumeration(CFDictionaryRef hc, NSFastEnumerationState *state, id __unsafe_unretained stackbuffer[], NSUInteger count);
 CF_EXPORT CFDataRef _CFPropertyListCreateXMLData(CFAllocatorRef allocator, CFPropertyListRef propertyList, Boolean checkValidPlist);
 
@@ -1293,6 +1294,11 @@ static NSString *_getDescription(id obj, id locale, int level)
 
 - (void)addEntriesFromDictionary:(NSDictionary *)otherDictionary
 {
+    if (otherDictionary == self || otherDictionary == nil)
+    {
+        return;
+    }
+
     NSEnumerator *enumerator = [otherDictionary keyEnumerator];
     id key = nil;
 
@@ -1323,8 +1329,21 @@ static NSString *_getDescription(id obj, id locale, int level)
 
 - (void)setDictionary:(NSDictionary *)otherDictionary
 {
-    [self removeAllObjects];
-    [self addEntriesFromDictionary:otherDictionary];
+    if (otherDictionary == self)
+    {
+        return;
+    }
+
+    [otherDictionary retain];
+    @try
+    {
+        [self removeAllObjects];
+        [self addEntriesFromDictionary:otherDictionary];
+    }
+    @finally
+    {
+        [otherDictionary release];
+    }
 }
 
 - (void)setObject:(id)obj forKeyedSubscript:(id <NSCopying>)key
@@ -1337,6 +1356,36 @@ static NSString *_getDescription(id obj, id locale, int level)
 
 @end
 
+static const NSUInteger kDictPresizeMax = (1UL << 24);
+
+static void cfdict_set_entry(__NSCFDictionary *dict, id obj, id key, SEL cmd)
+{
+    if ((obj == nil) || (key == nil))
+    {
+        @throw [NSException exceptionWithName:NSInvalidArgumentException reason:@"Cannot set nil objects nor nil keys" userInfo:nil];
+        return;
+    }
+
+    id keyCopy = sNSDictionaryCopyKey(key, cmd);
+    @try
+    {
+        if (UNLIKELY(_CFDictionaryGetKVOBit((CFDictionaryRef)dict)))
+        {
+            [dict willChangeValueForKey:key];
+            CFDictionarySetValue((CFMutableDictionaryRef)dict, (const void *)keyCopy, (const void *)obj);
+            [dict didChangeValueForKey:key];
+        }
+        else
+        {
+            CFDictionarySetValue((CFMutableDictionaryRef)dict, (const void *)keyCopy, (const void *)obj);
+        }
+    }
+    @finally
+    {
+        [keyCopy release];
+    }
+}
+
 @implementation __NSCFDictionary
 
 + (BOOL)automaticallyNotifiesObserversForKey:(NSString *)key
@@ -1346,8 +1395,16 @@ static NSString *_getDescription(id obj, id locale, int level)
 
 - (void)setObservationInfo:(void *)info
 {
-    _CFDictionarySetKVOBit((CFDictionaryRef)self, (CFIndex)info);
-    [super setObservationInfo:info];
+    if (info != NULL)
+    {
+        _CFDictionarySetKVOBit((CFDictionaryRef)self, 1);
+        [super setObservationInfo:info];
+    }
+    else
+    {
+        [super setObservationInfo:NULL];
+        _CFDictionarySetKVOBit((CFDictionaryRef)self, 0);
+    }
 }
 
 - (void)removeAllObjects
@@ -1384,27 +1441,93 @@ static NSString *_getDescription(id obj, id locale, int level)
 {
     if (_CFDictionaryIsMutable((CFDictionaryRef)self))
     {
-        if ((obj == nil) || (key == nil))
-        {
-            @throw [NSException exceptionWithName:NSInvalidArgumentException reason:@"Cannot set nil objects nor nil keys" userInfo:nil];
-            return;
-        }
-
-        id keyCopy = sNSDictionaryCopyKey(key, _cmd);
-        @try
-        {
-            [self willChangeValueForKey:key];
-            CFDictionarySetValue((CFMutableDictionaryRef)self, (const void *)keyCopy, (const void *)obj);
-            [self didChangeValueForKey:key];
-        }
-        @finally
-        {
-            [keyCopy release];
-        }
+        cfdict_set_entry(self, obj, key, _cmd);
     }
     else
     {
         NSInvalidMutation();
+    }
+}
+
+- (void)addEntriesFromDictionary:(NSDictionary *)otherDictionary
+{
+    if (!_CFDictionaryIsMutable((CFDictionaryRef)self))
+    {
+        NSInvalidMutation();
+        return;
+    }
+    if (otherDictionary == self || otherDictionary == nil)
+    {
+        return;
+    }
+    NSUInteger otherCount = [otherDictionary count];
+    if (otherCount == 0)
+    {
+        return;
+    }
+    if (CFDictionaryGetCount((CFDictionaryRef)self) == 0 && otherCount <= kDictPresizeMax)
+    {
+        _CFDictionarySetCapacity((CFMutableDictionaryRef)self, otherCount);
+    }
+    for (id key in otherDictionary)
+    {
+        cfdict_set_entry(self, [otherDictionary objectForKey:key], key, _cmd);
+    }
+}
+
+- (void)setDictionary:(NSDictionary *)otherDictionary
+{
+    if (!_CFDictionaryIsMutable((CFDictionaryRef)self))
+    {
+        NSInvalidMutation();
+        return;
+    }
+    if (otherDictionary == self)
+    {
+        return;
+    }
+    [otherDictionary retain];
+    @try
+    {
+        NSUInteger otherCount = (otherDictionary != nil) ? [otherDictionary count] : 0;
+        CFDictionaryRemoveAllValues((CFMutableDictionaryRef)self);
+        if (otherCount > 0)
+        {
+            if (CFDictionaryGetCount((CFDictionaryRef)self) == 0 && otherCount <= kDictPresizeMax)
+            {
+                _CFDictionarySetCapacity((CFMutableDictionaryRef)self, otherCount);
+            }
+            for (id key in otherDictionary)
+            {
+                cfdict_set_entry(self, [otherDictionary objectForKey:key], key, _cmd);
+            }
+        }
+    }
+    @finally
+    {
+        [otherDictionary release];
+    }
+}
+
+- (void)removeObjectsForKeys:(NSArray *)keyArray
+{
+    if (!_CFDictionaryIsMutable((CFDictionaryRef)self))
+    {
+        NSInvalidMutation();
+        return;
+    }
+    if (keyArray == nil)
+    {
+        return;
+    }
+    for (id key in keyArray)
+    {
+        if (key == nil)
+        {
+            @throw [NSException exceptionWithName:NSInvalidArgumentException reason:@"Cannot remove a nil key" userInfo:nil];
+            return;
+        }
+        CFDictionaryRemoveValue((CFMutableDictionaryRef)self, (const void *)key);
     }
 }
 
