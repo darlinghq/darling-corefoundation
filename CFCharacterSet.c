@@ -361,24 +361,35 @@ CF_INLINE void __CFCSetBitmapRemoveCharactersInRange(uint8_t *bitmap, UniChar fi
     }
 }
 
-#define __CFCSetAnnexBitmapSetPlane(bitmap,plane)	((bitmap) |= (1 << (plane)))
-#define __CFCSetAnnexBitmapClearPlane(bitmap,plane)	((bitmap) &= (~(1 << (plane))))
-#define __CFCSetAnnexBitmapGetPlane(bitmap,plane)	((bitmap) & (1 << (plane)))
+#define __CFCSetAnnexBitmapSetPlane(bitmap,plane)	((bitmap) |= (1U << (plane)))
+#define __CFCSetAnnexBitmapClearPlane(bitmap,plane)	((bitmap) &= (~(1U << (plane))))
+#define __CFCSetAnnexBitmapGetPlane(bitmap,plane)	((bitmap) & (1U << (plane)))
 
 CF_INLINE void __CFCSetAllocateAnnexForPlane(CFCharacterSetRef cset, int plane) {
+    if (plane < 0) return;
     if (cset->_annex == NULL) {
-        ((CFMutableCharacterSetRef)cset)->_annex = (CFCharSetAnnexStruct *)CFAllocatorAllocate(CFGetAllocator(cset), sizeof(CFCharSetAnnexStruct), 0);
-        cset->_annex->_numOfAllocEntries = plane;
-        cset->_annex->_isAnnexInverted = false;
-        cset->_annex->_validEntriesBitmap = 0;
-        cset->_annex->_nonBMPPlanes = ((plane > 0) ? (CFCharacterSetRef*)CFAllocatorAllocate(CFGetAllocator(cset), sizeof(CFCharacterSetRef) * plane, 0) : NULL);
-    } else if (cset->_annex->_numOfAllocEntries < plane) {
-        cset->_annex->_numOfAllocEntries = plane;
-        if (NULL == cset->_annex->_nonBMPPlanes) {
-            cset->_annex->_nonBMPPlanes = (CFCharacterSetRef*)CFAllocatorAllocate(CFGetAllocator(cset), sizeof(CFCharacterSetRef) * plane, 0);
-        } else {
-            cset->_annex->_nonBMPPlanes = (CFCharacterSetRef*)CFAllocatorReallocate(CFGetAllocator(cset), (void *)cset->_annex->_nonBMPPlanes, sizeof(CFCharacterSetRef) * plane, 0);
+        CFCharSetAnnexStruct *annex = (CFCharSetAnnexStruct *)CFAllocatorAllocate(CFGetAllocator(cset), sizeof(CFCharSetAnnexStruct), 0);
+        if (NULL == annex) return;
+        CFCharacterSetRef *planes = (plane > 0) ? (CFCharacterSetRef *)CFAllocatorAllocate(CFGetAllocator(cset), sizeof(CFCharacterSetRef) * plane, 0) : NULL;
+        if (plane > 0 && NULL == planes) {
+            CFAllocatorDeallocate(CFGetAllocator(cset), annex);
+            return;
         }
+        annex->_numOfAllocEntries = plane;
+        annex->_isAnnexInverted = false;
+        annex->_validEntriesBitmap = 0;
+        annex->_nonBMPPlanes = planes;
+        ((CFMutableCharacterSetRef)cset)->_annex = annex;
+    } else if (cset->_annex->_numOfAllocEntries < plane) {
+        CFCharacterSetRef *planes;
+        if (NULL == cset->_annex->_nonBMPPlanes) {
+            planes = (CFCharacterSetRef *)CFAllocatorAllocate(CFGetAllocator(cset), sizeof(CFCharacterSetRef) * plane, 0);
+        } else {
+            planes = (CFCharacterSetRef *)CFAllocatorReallocate(CFGetAllocator(cset), (void *)cset->_annex->_nonBMPPlanes, sizeof(CFCharacterSetRef) * plane, 0);
+        }
+        if (NULL == planes) return;
+        cset->_annex->_numOfAllocEntries = plane;
+        cset->_annex->_nonBMPPlanes = planes;
     }
 }
 
@@ -388,7 +399,9 @@ CF_INLINE void __CFCSetAnnexSetIsInverted(CFCharacterSetRef cset, Boolean flag) 
 }
                                       
 CF_INLINE void __CFCSetPutCharacterSetToAnnexPlane(CFCharacterSetRef cset, CFCharacterSetRef annexCSet, int plane) {
+    if (plane < 1 || plane > MAX_ANNEX_PLANE) return;
     __CFCSetAllocateAnnexForPlane(cset, plane);
+    if (NULL == cset->_annex || cset->_annex->_numOfAllocEntries < plane || NULL == cset->_annex->_nonBMPPlanes) return;
     if (__CFCSetAnnexBitmapGetPlane(cset->_annex->_validEntriesBitmap, plane)) CFRelease(cset->_annex->_nonBMPPlanes[plane - 1]);
     if (annexCSet) {
         cset->_annex->_nonBMPPlanes[plane - 1] = (CFCharacterSetRef)CFRetain(annexCSet);
@@ -399,15 +412,20 @@ CF_INLINE void __CFCSetPutCharacterSetToAnnexPlane(CFCharacterSetRef cset, CFCha
 }
 
 CF_INLINE CFCharacterSetRef __CFCSetGetAnnexPlaneCharacterSet(CFCharacterSetRef cset, int plane) {
+    if (plane < 1 || plane > MAX_ANNEX_PLANE) return NULL;
     __CFCSetAllocateAnnexForPlane(cset, plane);
+    if (NULL == cset->_annex || cset->_annex->_numOfAllocEntries < plane || NULL == cset->_annex->_nonBMPPlanes) return NULL;
     if (!__CFCSetAnnexBitmapGetPlane(cset->_annex->_validEntriesBitmap, plane)) {
-        cset->_annex->_nonBMPPlanes[plane - 1] = (CFCharacterSetRef)CFCharacterSetCreateMutable(CFGetAllocator(cset));
+        CFCharacterSetRef newSet = (CFCharacterSetRef)CFCharacterSetCreateMutable(CFGetAllocator(cset));
+        if (NULL == newSet) return NULL;
+        cset->_annex->_nonBMPPlanes[plane - 1] = newSet;
         __CFCSetAnnexBitmapSetPlane(cset->_annex->_validEntriesBitmap, plane);
     }
     return cset->_annex->_nonBMPPlanes[plane - 1];
 }
 
 CF_INLINE CFCharacterSetRef __CFCSetGetAnnexPlaneCharacterSetNoAlloc(CFCharacterSetRef cset, int plane) {
+    if (plane < 1 || plane > MAX_ANNEX_PLANE) return NULL;
     return (cset->_annex && __CFCSetAnnexBitmapGetPlane(cset->_annex->_validEntriesBitmap, plane) ? cset->_annex->_nonBMPPlanes[plane - 1] : NULL);
 }
 
@@ -668,6 +686,7 @@ static uint8_t *__CFCreateCompactBitmap(CFAllocatorRef allocator, const uint8_t 
     }
 
     dst = (uint8_t *)CFAllocatorAllocate(allocator, __kCFCompactBitmapNumPages + (__kCFCompactBitmapPageSize * numPages), 0);
+    if (NULL == dst) return NULL;
 
     if (numPages > 0) {
         uint8_t *dstBody = dst + __kCFCompactBitmapNumPages;
@@ -905,8 +924,13 @@ static Boolean __CFCharacterSetEqual(CFTypeRef cf1, CFTypeRef cf2) {
             case __kCFCharSetClassBuiltin:
                 return (__CFCSetBuiltinType((CFCharacterSetRef)cf1) == __CFCSetBuiltinType((CFCharacterSetRef)cf2) && isInvertStateIdentical ? true : false);
 
-            case __kCFCharSetClassRange:
-                return (__CFCSetRangeFirstChar((CFCharacterSetRef)cf1) == __CFCSetRangeFirstChar((CFCharacterSetRef)cf2) && __CFCSetRangeLength((CFCharacterSetRef)cf1) && __CFCSetRangeLength((CFCharacterSetRef)cf2) && isInvertStateIdentical ? true : false);
+            case __kCFCharSetClassRange: {
+                if (!isInvertStateIdentical) return false;
+                CFIndex len1 = __CFCSetRangeLength((CFCharacterSetRef)cf1);
+                CFIndex len2 = __CFCSetRangeLength((CFCharacterSetRef)cf2);
+                if (len1 == 0 && len2 == 0) return true;
+                return (__CFCSetRangeFirstChar((CFCharacterSetRef)cf1) == __CFCSetRangeFirstChar((CFCharacterSetRef)cf2) && len1 == len2) ? true : false;
+            }
 
             case __kCFCharSetClassString:
                 if (isInvertStateIdentical) {
@@ -924,6 +948,7 @@ static Boolean __CFCharacterSetEqual(CFTypeRef cf1, CFTypeRef cf2) {
                         do { ++buf1; } while ((buf1 < buf1End) && (char1 == *buf1));
                         do { ++buf2; } while ((buf2 < buf2End) && (char2 == *buf2));
                     }
+                    if (buf1 != buf1End || buf2 != buf2End) return false;
                 } else {
                     return false;
                 }
@@ -1402,6 +1427,10 @@ CFCharacterSetRef CFCharacterSetCreateWithBitmapRepresentation(CFAllocatorRef al
 
         if (length < __kCFBitmapSize) {
             bitmap = (uint8_t *)CFAllocatorAllocate(allocator, __kCFBitmapSize, 0);
+            if (NULL == bitmap) {
+                CFRelease(cset);
+                return NULL;
+            }
             memmove(bitmap, CFDataGetBytePtr(theData), length);
             memset(bitmap + length, 0, __kCFBitmapSize - length);
 
@@ -1419,6 +1448,10 @@ CFCharacterSetRef CFCharacterSetCreateWithBitmapRepresentation(CFAllocatorRef al
 
             if (cBitmap == NULL) {
                 bitmap = (uint8_t *)CFAllocatorAllocate(allocator, __kCFBitmapSize, 0);
+                if (NULL == bitmap) {
+                    CFRelease(cset);
+                    return NULL;
+                }
                 memmove(bitmap, CFDataGetBytePtr(theData), __kCFBitmapSize);
 
                 __CFCSetPutBitmapBits(cset, bitmap);
@@ -1434,11 +1467,32 @@ CFCharacterSetRef CFCharacterSetCreateWithBitmapRepresentation(CFAllocatorRef al
                 length -= __kCFBitmapSize;
     
                 while (length > 1) {
-                    annexSet = (CFMutableCharacterSetRef)__CFCSetGetAnnexPlaneCharacterSet(cset, *(bytes++));
+                    uint8_t plane = *(bytes++);
                     --length; // Decrement the plane no byte
+                    if (plane < 1 || plane > MAX_ANNEX_PLANE) {
+                        CFRelease(cset);
+                        return NULL;
+                    }
+                    annexSet = (CFMutableCharacterSetRef)__CFCSetGetAnnexPlaneCharacterSet(cset, plane);
+                    if (NULL == annexSet) {
+                        CFRelease(cset);
+                        return NULL;
+                    }
+                    if (__CFCSetIsCompactBitmap(annexSet) && __CFCSetCompactBitmapBits(annexSet)) {
+                        CFAllocatorDeallocate(CFGetAllocator(annexSet), __CFCSetCompactBitmapBits(annexSet));
+                        __CFCSetPutCompactBitmapBits(annexSet, NULL);
+                        __CFCSetPutClassType(annexSet, __kCFCharSetClassBitmap);
+                    } else if (__CFCSetIsBitmap(annexSet) && __CFCSetBitmapBits(annexSet)) {
+                        CFAllocatorDeallocate(CFGetAllocator(annexSet), __CFCSetBitmapBits(annexSet));
+                        __CFCSetPutBitmapBits(annexSet, NULL);
+                    }
 
                     if (length < __kCFBitmapSize) {
                         bitmap = (uint8_t *)CFAllocatorAllocate(allocator, __kCFBitmapSize, 0);
+                        if (NULL == bitmap) {
+                            CFRelease(cset);
+                            return NULL;
+                        }
                         memmove(bitmap, bytes, length);
                         memset(bitmap + length, 0, __kCFBitmapSize - length);
             
@@ -1456,6 +1510,10 @@ CFCharacterSetRef CFCharacterSetCreateWithBitmapRepresentation(CFAllocatorRef al
             
                         if (cBitmap == NULL) {
                             bitmap = (uint8_t *)CFAllocatorAllocate(allocator, __kCFBitmapSize, 0);
+                            if (NULL == bitmap) {
+                                CFRelease(cset);
+                                return NULL;
+                            }
                             memmove(bitmap, bytes, __kCFBitmapSize);
             
                             __CFCSetPutBitmapBits(annexSet, bitmap);
@@ -1483,6 +1541,7 @@ CFCharacterSetRef CFCharacterSetCreateInvertedSet(CFAllocatorRef alloc, CFCharac
     CF_OBJC_FUNCDISPATCHV(__kCFCharacterSetTypeID, CFCharacterSetRef , (NSCharacterSet *)theSet, invertedSet);
 
     cset = CFCharacterSetCreateMutableCopy(alloc, theSet);
+    if (NULL == cset) return NULL;
     CFCharacterSetInvert(cset);
     __CFCSetPutIsMutable(cset, false);
 
@@ -1513,6 +1572,7 @@ static CFMutableCharacterSetRef __CFCharacterSetCreateCopy(CFAllocatorRef alloc,
     }
 
     cset = CFCharacterSetCreateMutable(alloc);
+    if (NULL == cset) return NULL;
 
     __CFCSetPutClassType(cset, __CFCSetClassType(theSet));
     __CFCSetPutHasHashValue(cset, __CFCSetHasHashValue(theSet));
@@ -1529,12 +1589,18 @@ static CFMutableCharacterSetRef __CFCharacterSetCreateCopy(CFAllocatorRef alloc,
             __CFCSetPutRangeLength(cset, __CFCSetRangeLength(theSet));
             break;
 
-        case __kCFCharSetClassString:
-			__CFCSetPutStringBuffer(cset, (UniChar *)CFAllocatorAllocate(alloc, __kCFStringCharSetMax * sizeof(UniChar), 0));
-
+        case __kCFCharSetClassString: {
+            UniChar *strBuf = (UniChar *)CFAllocatorAllocate(alloc, __kCFStringCharSetMax * sizeof(UniChar), 0);
+            if (NULL == strBuf) {
+                __CFCSetPutStringBuffer(cset, NULL);
+                CFRelease(cset);
+                return NULL;
+            }
+            __CFCSetPutStringBuffer(cset, strBuf);
             __CFCSetPutStringLength(cset, __CFCSetStringLength(theSet));
-            memmove(__CFCSetStringBuffer(cset), __CFCSetStringBuffer(theSet), __CFCSetStringLength(theSet) * sizeof(UniChar));
+            memmove(strBuf, __CFCSetStringBuffer(theSet), __CFCSetStringLength(theSet) * sizeof(UniChar));
             break;
+        }
 
         case __kCFCharSetClassBitmap:
             if (__CFCSetBitmapBits(theSet)) {
@@ -1542,6 +1608,11 @@ static CFMutableCharacterSetRef __CFCharacterSetCreateCopy(CFAllocatorRef alloc,
 
                 if (bitmap == NULL) {
                     bitmap = (uint8_t *)CFAllocatorAllocate(alloc, sizeof(uint8_t) * __kCFBitmapSize, 0);
+                    if (NULL == bitmap) {
+                        __CFCSetPutBitmapBits(cset, NULL);
+                        CFRelease(cset);
+                        return NULL;
+                    }
                     memmove(bitmap, __CFCSetBitmapBits(theSet), __kCFBitmapSize);
                     __CFCSetPutBitmapBits(cset, bitmap);
                 } else {
@@ -1559,6 +1630,11 @@ static CFMutableCharacterSetRef __CFCharacterSetCreateCopy(CFAllocatorRef alloc,
             if (compactBitmap) {
                 uint32_t size = __CFCSetGetCompactBitmapSize(compactBitmap);
                 uint8_t *newBitmap = (uint8_t *)CFAllocatorAllocate(alloc, size, 0);
+                if (NULL == newBitmap) {
+                    __CFCSetPutCompactBitmapBits(cset, NULL);
+                    CFRelease(cset);
+                    return NULL;
+                }
 
                 memmove(newBitmap, compactBitmap, size);
                 __CFCSetPutCompactBitmapBits(cset, newBitmap);
@@ -1576,6 +1652,10 @@ static CFMutableCharacterSetRef __CFCharacterSetCreateCopy(CFAllocatorRef alloc,
         for (idx = 1;idx <= MAX_ANNEX_PLANE;idx++) {
             if ((annexPlane = (CFMutableCharacterSetRef)__CFCSetGetAnnexPlaneCharacterSetNoAlloc(theSet, idx))) {
                 annexPlane = __CFCharacterSetCreateCopy(alloc, annexPlane, isMutable);
+                if (NULL == annexPlane) {
+                    CFRelease(cset);
+                    return NULL;
+                }
                 __CFCSetPutCharacterSetToAnnexPlane(cset, annexPlane, idx);
                 CFRelease(annexPlane);
             }
@@ -2549,8 +2629,10 @@ void CFCharacterSetIntersect(CFMutableCharacterSetRef theSet, CFCharacterSetRef 
                 for (idx = 1;idx <= MAX_ANNEX_PLANE;idx++) {
                     if ((otherSetPlane = (CFMutableCharacterSetRef)__CFCSetGetAnnexPlaneCharacterSetNoAlloc(theOtherSet, idx))) {
                         otherSetPlane = (CFMutableCharacterSetRef)CFCharacterSetCreateMutableCopy(CFGetAllocator(theSet), otherSetPlane);
-                        __CFCSetPutCharacterSetToAnnexPlane(theSet, otherSetPlane, idx);
-                        CFRelease(otherSetPlane);
+                        if (NULL != otherSetPlane) {
+                            __CFCSetPutCharacterSetToAnnexPlane(theSet, otherSetPlane, idx);
+                            CFRelease(otherSetPlane);
+                        }
                     }
                 }
                 __CFCSetAnnexSetIsInverted(theSet, __CFCSetAnnexIsInverted(theOtherSet));
