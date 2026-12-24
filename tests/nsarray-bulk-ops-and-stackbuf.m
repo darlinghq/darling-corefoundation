@@ -28,6 +28,7 @@ static void check(int ok, const char *name)
 static int g_live_copies = 0;
 
 @implementation CountingCopy
+@synthesize tag = _tag;
 + (instancetype)itemWithTag:(int)tag
 {
     CountingCopy *c = [[self alloc] init];
