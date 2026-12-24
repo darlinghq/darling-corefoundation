@@ -19,6 +19,9 @@ static void check(int ok, const char *name)
 }
 
 @interface CountingCopy : NSObject <NSCopying>
+{
+    int _tag;
+}
 @property (nonatomic, assign) int tag;
 @end
 
