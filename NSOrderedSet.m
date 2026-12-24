@@ -2950,7 +2950,7 @@ static inline BOOL _rangeExceeds(NSRange range, NSUInteger count)
         return;
     }
 
-    if (NSMaxRange(range) > [self count])
+    if (_rangeExceeds(range, [self count]))
     {
         [NSException raise:NSRangeException format:@"Range out of bounds of ordered set"];
         return;
@@ -2970,19 +2970,26 @@ static inline BOOL _rangeExceeds(NSRange range, NSUInteger count)
         }
     }
 
-    for (NSUInteger idx = 0; idx < count; idx++)
+    volatile NSUInteger retainedCount = 0;
+    @try
     {
-        [objects[idx] retain];
+        for (NSUInteger idx = 0; idx < count; idx++)
+        {
+            [objects[idx] retain];
+            retainedCount++;
+        }
+
+        [self _mutate];
+
+        [self removeObjectsInRange:range];
+        [self insertObjects:objects count:count atIndex:range.location];
     }
-
-    [self _mutate];
-
-    [self removeObjectsInRange:range];
-    [self insertObjects:objects count:count atIndex:range.location];
-
-    for (NSUInteger idx = 0; idx < count; idx++)
+    @finally
     {
-        [objects[idx] release];
+        for (NSUInteger idx = 0; idx < retainedCount; idx++)
+        {
+            [objects[idx] release];
+        }
     }
 }
 
@@ -3007,80 +3014,89 @@ static inline BOOL _rangeExceeds(NSRange range, NSUInteger count)
         return;
     }
 
-    id *objects = malloc(indexCount * sizeof(id));
+    id stackBuf[STACK_BUFFER_SIZE];
+    id *objects = _acquireOrderedSetBuf(stackBuf, indexCount);
     if (objects == NULL)
     {
         [NSException raise:NSMallocException format:@"Could not allocate buffer"];
         return;
     }
 
-    [objectArray getObjects:objects range:NSMakeRange(0, indexCount)];
-
-    for (NSUInteger idx = 0; idx < indexCount; idx++)
+    volatile NSUInteger retainedCount = 0;
+    @try
     {
-        if (objects[idx] == nil)
+        [objectArray getObjects:objects range:NSMakeRange(0, indexCount)];
+
+        for (NSUInteger idx = 0; idx < indexCount; idx++)
         {
-            free(objects);
-            [NSException raise:NSInvalidArgumentException format:@"Cannot add nil to ordered set"];
-            return;
+            if (objects[idx] == nil)
+            {
+                [NSException raise:NSInvalidArgumentException format:@"Cannot add nil to ordered set"];
+                return;
+            }
         }
-    }
 
-    for (NSUInteger idx = 0; idx < indexCount; idx++)
-    {
-        [objects[idx] retain];
-    }
+        for (NSUInteger idx = 0; idx < indexCount; idx++)
+        {
+            [objects[idx] retain];
+            retainedCount++;
+        }
 
-    [self _mutate];
+        [self _mutate];
 
 #if __BLOCKS__
-    [indexes enumerateRangesWithOptions:NSEnumerationReverse usingBlock:^(NSRange range, BOOL *stop) {
-        [self removeObjectsInRange:range];
-    }];
+        [indexes enumerateRangesWithOptions:NSEnumerationReverse usingBlock:^(NSRange range, BOOL *stop) {
+            [self removeObjectsInRange:range];
+        }];
 
-    __block id *currentObjectPtr = objects;
-    [indexes enumerateRangesUsingBlock:^(NSRange range, BOOL *stop) {
-        [self insertObjects:currentObjectPtr count:range.length atIndex:range.location];
-        currentObjectPtr += range.length;
-    }];
+        __block id *currentObjectPtr = objects;
+        [indexes enumerateRangesUsingBlock:^(NSRange range, BOOL *stop) {
+            [self insertObjects:currentObjectPtr count:range.length atIndex:range.location];
+            currentObjectPtr += range.length;
+        }];
 #else
-    for (NSUInteger last = [indexes lastIndex]; last != NSNotFound; )
-    {
-        NSUInteger first = last, previous;
-        while (first > 0 && (previous = [indexes indexLessThanIndex:first]) == first - 1)
+        for (NSUInteger last = [indexes lastIndex]; last != NSNotFound; )
         {
-            first = previous;
+            NSUInteger first = last, previous;
+            while (first > 0 && (previous = [indexes indexLessThanIndex:first]) == first - 1)
+            {
+                first = previous;
+            }
+            [self removeObjectsInRange:NSMakeRange(first, last - first + 1)];
+            last = first > 0 ? [indexes indexLessThanIndex:first] : NSNotFound;
         }
-        [self removeObjectsInRange:NSMakeRange(first, last - first + 1)];
-        last = first > 0 ? [indexes indexLessThanIndex:first] : NSNotFound;
-    }
 
-    id *currentObjectPtr = objects;
-    for (NSUInteger first = [indexes firstIndex]; first != NSNotFound; )
-    {
-        NSUInteger last = first, next;
-        while ((next = [indexes indexGreaterThanIndex:last]) == last + 1)
+        id *currentObjectPtr = objects;
+        for (NSUInteger first = [indexes firstIndex]; first != NSNotFound; )
         {
-            last = next;
+            NSUInteger last = first, next;
+            while ((next = [indexes indexGreaterThanIndex:last]) == last + 1)
+            {
+                last = next;
+            }
+            NSRange range = NSMakeRange(first, last - first + 1);
+            [self insertObjects:currentObjectPtr count:range.length atIndex:range.location];
+            currentObjectPtr += range.length;
+            first = next;
         }
-        NSRange range = NSMakeRange(first, last - first + 1);
-        [self insertObjects:currentObjectPtr count:range.length atIndex:range.location];
-        currentObjectPtr += range.length;
-        first = next;
-    }
 #endif
-
-    for (NSUInteger idx = 0; idx < indexCount; idx++)
-    {
-        [objects[idx] release];
     }
-
-    free(objects);
+    @finally
+    {
+        for (NSUInteger idx = 0; idx < retainedCount; idx++)
+        {
+            [objects[idx] release];
+        }
+        if (objects != stackBuf)
+        {
+            free(objects);
+        }
+    }
 }
 
 - (void)replaceObjectsInRange:(NSRange)range withObjectsFromSet:(NSSet *)set
 {
-    if (NSMaxRange(range) > [self count])
+    if (_rangeExceeds(range, [self count]))
     {
         [NSException raise:NSRangeException format:@"Range out of bounds of ordered set"];
         return;
@@ -3093,24 +3109,38 @@ static inline BOOL _rangeExceeds(NSRange range, NSUInteger count)
         return;
     }
 
-    id *objects = malloc(setCount * sizeof(id));
+    if (setCount == 0)
+    {
+        [self removeObjectsInRange:range];
+        return;
+    }
+
+    id stackBuf[STACK_BUFFER_SIZE];
+    id *objects = _acquireOrderedSetBuf(stackBuf, setCount);
     if (objects == NULL)
     {
         [NSException raise:NSMallocException format:@"Failed to allocate buffer"];
         return;
     }
 
-    [set getObjects:objects count:setCount];
-
-    [self _mutate];
-    [self replaceObjectsInRange:range withObjects:objects count:setCount];
-
-    free(objects);
+    @try
+    {
+        [set getObjects:objects count:setCount];
+        [self _mutate];
+        [self replaceObjectsInRange:range withObjects:objects count:setCount];
+    }
+    @finally
+    {
+        if (objects != stackBuf)
+        {
+            free(objects);
+        }
+    }
 }
 
 - (void)replaceObjectsInRange:(NSRange)range withObjectsFromOrderedSet:(NSOrderedSet *)orderedSet
 {
-    if (NSMaxRange(range) > [self count])
+    if (_rangeExceeds(range, [self count]))
     {
         [NSException raise:NSRangeException format:@"Range out of bounds of ordered set"];
         return;
@@ -3123,24 +3153,38 @@ static inline BOOL _rangeExceeds(NSRange range, NSUInteger count)
         return;
     }
 
-    id *objects = malloc(orderedSetCount * sizeof(id));
+    if (orderedSetCount == 0)
+    {
+        [self removeObjectsInRange:range];
+        return;
+    }
+
+    id stackBuf[STACK_BUFFER_SIZE];
+    id *objects = _acquireOrderedSetBuf(stackBuf, orderedSetCount);
     if (objects == NULL)
     {
         [NSException raise:NSMallocException format:@"Failed to allocate buffer"];
         return;
     }
 
-    [orderedSet getObjects:objects range:NSMakeRange(0, orderedSetCount)];
-
-    [self _mutate];
-    [self replaceObjectsInRange:range withObjects:objects count:orderedSetCount];
-
-    free(objects);
+    @try
+    {
+        [orderedSet getObjects:objects range:NSMakeRange(0, orderedSetCount)];
+        [self _mutate];
+        [self replaceObjectsInRange:range withObjects:objects count:orderedSetCount];
+    }
+    @finally
+    {
+        if (objects != stackBuf)
+        {
+            free(objects);
+        }
+    }
 }
 
 - (void)replaceObjectsInRange:(NSRange)range withObjectsFromOrderedSet:(NSOrderedSet *)orderedSet range:(NSRange)newRange
 {
-    if (NSMaxRange(range) > [self count])
+    if (_rangeExceeds(range, [self count]))
     {
         [NSException raise:NSRangeException format:@"Range out of bounds of ordered set"];
         return;
@@ -3148,35 +3192,49 @@ static inline BOOL _rangeExceeds(NSRange range, NSUInteger count)
 
     NSUInteger orderedSetCount = [orderedSet count];
 
-    if (NSMaxRange(newRange) > orderedSetCount)
+    if (_rangeExceeds(newRange, orderedSetCount))
     {
         [NSException raise:NSRangeException format:@"Range out of bounds of ordered set"];
         return;
     }
 
-    if (range.length == 0 && orderedSetCount == 0)
+    if (range.length == 0 && newRange.length == 0)
     {
         return;
     }
 
-    id *objects = malloc(orderedSetCount * sizeof(id));
+    if (newRange.length == 0)
+    {
+        [self removeObjectsInRange:range];
+        return;
+    }
+
+    id stackBuf[STACK_BUFFER_SIZE];
+    id *objects = _acquireOrderedSetBuf(stackBuf, newRange.length);
     if (objects == NULL)
     {
         [NSException raise:NSMallocException format:@"Failed to allocate buffer"];
         return;
     }
 
-    [orderedSet getObjects:objects range:newRange];
-
-    [self _mutate];
-    [self replaceObjectsInRange:range withObjects:objects count:orderedSetCount];
-
-    free(objects);
+    @try
+    {
+        [orderedSet getObjects:objects range:newRange];
+        [self _mutate];
+        [self replaceObjectsInRange:range withObjects:objects count:newRange.length];
+    }
+    @finally
+    {
+        if (objects != stackBuf)
+        {
+            free(objects);
+        }
+    }
 }
 
 - (void)replaceObjectsInRange:(NSRange)range withObjectsFromArray:(NSArray *)array
 {
-    if (NSMaxRange(range) > [self count])
+    if (_rangeExceeds(range, [self count]))
     {
         [NSException raise:NSRangeException format:@"Range out of bounds of ordered set"];
         return;
@@ -3189,24 +3247,38 @@ static inline BOOL _rangeExceeds(NSRange range, NSUInteger count)
         return;
     }
 
-    id *objects = malloc(arrayCount * sizeof(id));
+    if (arrayCount == 0)
+    {
+        [self removeObjectsInRange:range];
+        return;
+    }
+
+    id stackBuf[STACK_BUFFER_SIZE];
+    id *objects = _acquireOrderedSetBuf(stackBuf, arrayCount);
     if (objects == NULL)
     {
         [NSException raise:NSMallocException format:@"Failed to allocate buffer"];
         return;
     }
 
-    [array getObjects:objects range:NSMakeRange(0, arrayCount)];
-
-    [self _mutate];
-    [self replaceObjectsInRange:range withObjects:objects count:arrayCount];
-
-    free(objects);
+    @try
+    {
+        [array getObjects:objects range:NSMakeRange(0, arrayCount)];
+        [self _mutate];
+        [self replaceObjectsInRange:range withObjects:objects count:arrayCount];
+    }
+    @finally
+    {
+        if (objects != stackBuf)
+        {
+            free(objects);
+        }
+    }
 }
 
 - (void)replaceObjectsInRange:(NSRange)range withObjectsFromArray:(NSArray *)array range:(NSRange)newRange
 {
-    if (NSMaxRange(range) > [self count])
+    if (_rangeExceeds(range, [self count]))
     {
         [NSException raise:NSRangeException format:@"Range out of bounds of ordered set"];
         return;
@@ -3214,30 +3286,44 @@ static inline BOOL _rangeExceeds(NSRange range, NSUInteger count)
 
     NSUInteger arrayCount = [array count];
 
-    if (NSMaxRange(newRange) > arrayCount)
+    if (_rangeExceeds(newRange, arrayCount))
     {
         [NSException raise:NSRangeException format:@"Range out of bounds of array"];
         return;
     }
 
-    if (range.length == 0 && arrayCount == 0)
+    if (range.length == 0 && newRange.length == 0)
     {
         return;
     }
 
-    id *objects = malloc(arrayCount * sizeof(id));
+    if (newRange.length == 0)
+    {
+        [self removeObjectsInRange:range];
+        return;
+    }
+
+    id stackBuf[STACK_BUFFER_SIZE];
+    id *objects = _acquireOrderedSetBuf(stackBuf, newRange.length);
     if (objects == NULL)
     {
         [NSException raise:NSMallocException format:@"Failed to allocate buffer"];
         return;
     }
 
-    [array getObjects:objects range:newRange];
-
-    [self _mutate];
-    [self replaceObjectsInRange:range withObjects:objects count:arrayCount];
-
-    free(objects);
+    @try
+    {
+        [array getObjects:objects range:newRange];
+        [self _mutate];
+        [self replaceObjectsInRange:range withObjects:objects count:newRange.length];
+    }
+    @finally
+    {
+        if (objects != stackBuf)
+        {
+            free(objects);
+        }
+    }
 }
 
 - (void)insertObject:(id)object atIndex:(NSUInteger)idx
