@@ -828,15 +828,14 @@ static inline BOOL _rangeExceeds(NSRange range, NSUInteger count)
 
 - (NSUInteger)indexOfObject:(id)object inRange:(NSRange)range
 {
-    if (NSMaxRange(range) > [self count])
+    if (_rangeExceeds(range, [self count]))
     {
         [NSException raise:NSRangeException format:@"Range out of bounds for ordered set"];
-        return 0;
+        return NSNotFound;
     }
 
     NSUInteger idx = [self indexOfObject:object];
-
-    return NSLocationInRange(idx, range);
+    return (idx != NSNotFound && idx >= range.location && idx - range.location < range.length) ? idx : NSNotFound;
 }
 
 - (NSUInteger)hash
@@ -1097,12 +1096,23 @@ static inline BOOL _rangeExceeds(NSRange range, NSUInteger count)
 
 - (BOOL)isEqualToOrderedSet:(NSOrderedSet *)other
 {
-    if ([self count] != [other count])
+    if (self == other)
+    {
+        return YES;
+    }
+
+    if (other == nil)
     {
         return NO;
     }
 
-    if ([self count] == 0)
+    NSUInteger count = [self count];
+    if (count != [other count])
+    {
+        return NO;
+    }
+
+    if (count == 0)
     {
         return YES;
     }
@@ -1123,11 +1133,41 @@ static inline BOOL _rangeExceeds(NSRange range, NSUInteger count)
 
 - (BOOL)intersectsOrderedSet:(NSOrderedSet *)other
 {
-    for (id obj in self)
+    if (other == nil)
     {
-        if ([other containsObject:obj])
+        return NO;
+    }
+
+    NSUInteger selfCount = [self count];
+    if (selfCount == 0)
+    {
+        return NO;
+    }
+
+    NSUInteger otherCount = [other count];
+    if (otherCount == 0)
+    {
+        return NO;
+    }
+
+    if (selfCount <= otherCount)
+    {
+        for (id obj in self)
         {
-            return YES;
+            if ([other containsObject:obj])
+            {
+                return YES;
+            }
+        }
+    }
+    else
+    {
+        for (id obj in other)
+        {
+            if ([self containsObject:obj])
+            {
+                return YES;
+            }
         }
     }
 
@@ -1136,11 +1176,41 @@ static inline BOOL _rangeExceeds(NSRange range, NSUInteger count)
 
 - (BOOL)intersectsSet:(NSSet *)set
 {
-    for (id obj in self)
+    if (set == nil)
     {
-        if ([set containsObject:obj])
+        return NO;
+    }
+
+    NSUInteger selfCount = [self count];
+    if (selfCount == 0)
+    {
+        return NO;
+    }
+
+    NSUInteger setCount = [set count];
+    if (setCount == 0)
+    {
+        return NO;
+    }
+
+    if (selfCount <= setCount)
+    {
+        for (id obj in self)
         {
-            return YES;
+            if ([set containsObject:obj])
+            {
+                return YES;
+            }
+        }
+    }
+    else
+    {
+        for (id obj in set)
+        {
+            if ([self containsObject:obj])
+            {
+                return YES;
+            }
         }
     }
 
@@ -1149,6 +1219,22 @@ static inline BOOL _rangeExceeds(NSRange range, NSUInteger count)
 
 - (BOOL)isSubsetOfOrderedSet:(NSOrderedSet *)other
 {
+    if (self == other)
+    {
+        return YES;
+    }
+
+    NSUInteger count = [self count];
+    if (count == 0)
+    {
+        return YES;
+    }
+
+    if (other == nil || count > [other count])
+    {
+        return NO;
+    }
+
     for (id obj in self)
     {
         if (![other containsObject:obj])
@@ -1162,6 +1248,17 @@ static inline BOOL _rangeExceeds(NSRange range, NSUInteger count)
 
 - (BOOL)isSubsetOfSet:(NSSet *)set
 {
+    NSUInteger count = [self count];
+    if (count == 0)
+    {
+        return YES;
+    }
+
+    if (set == nil || count > [set count])
+    {
+        return NO;
+    }
+
     for (id obj in self)
     {
         if (![set containsObject:obj])
@@ -1249,10 +1346,11 @@ static inline BOOL _rangeExceeds(NSRange range, NSUInteger count)
     }
     if (opts & NSEnumerationReverse)
     {
-        for (int i = len - 1; i >= 0; i--)
+        for (NSUInteger i = len; i > 0; i--)
         {
+            NSUInteger idx = i - 1;
             BOOL stop = NO;
-            block([self objectAtIndex:i], i, &stop);
+            block([self objectAtIndex:idx], idx, &stop);
 
             if (stop)
             {
@@ -1337,17 +1435,19 @@ static inline BOOL _rangeExceeds(NSRange range, NSUInteger count)
                 }
             });
         }
+        return found;
     }
     if (opts & NSEnumerationReverse)
     {
-        for (int i = len - 1; i >= 0; i--)
+        for (NSUInteger i = len; i > 0; i--)
         {
+            NSUInteger idx = i - 1;
             BOOL stop = NO;
 
-            if (predicate([self objectAtIndex:i], i, &stop))
+            if (predicate([self objectAtIndex:idx], idx, &stop))
             {
                 stop = YES;
-                found = i;
+                found = idx;
             }
             if (stop)
             {
@@ -1363,7 +1463,7 @@ static inline BOOL _rangeExceeds(NSRange range, NSUInteger count)
         {
             BOOL stop = NO;
 
-            if (predicate(obj, i++, &stop))
+            if (predicate(obj, i, &stop))
             {
                 stop = YES;
                 found = i;
@@ -1372,6 +1472,7 @@ static inline BOOL _rangeExceeds(NSRange range, NSUInteger count)
             {
                 break;
             }
+            i++;
         }
     }
     return found;
@@ -1449,16 +1550,18 @@ static inline BOOL _rangeExceeds(NSRange range, NSUInteger count)
                 }
             });
         }
+        return (NSIndexSet *)[indices autorelease];
     }
     if (opts & NSEnumerationReverse)
     {
-        for (int i = len - 1; i >= 0; i--)
+        for (NSUInteger i = len; i > 0; i--)
         {
+            NSUInteger idx = i - 1;
             BOOL stop = NO;
 
-            if (predicate([self objectAtIndex:i], i, &stop))
+            if (predicate([self objectAtIndex:idx], idx, &stop))
             {
-                ((void (*)(id, SEL, NSUInteger))objc_msgSend)(indices, @selector(addIndex:), i);
+                ((void (*)(id, SEL, NSUInteger))objc_msgSend)(indices, @selector(addIndex:), idx);
             }
             if (stop)
             {
@@ -1473,7 +1576,7 @@ static inline BOOL _rangeExceeds(NSRange range, NSUInteger count)
         {
             BOOL stop = NO;
 
-            if (predicate(obj, i++, &stop))
+            if (predicate(obj, i, &stop))
             {
                 ((void (*)(id, SEL, NSUInteger))objc_msgSend)(indices, @selector(addIndex:), i);
             }
@@ -1481,6 +1584,7 @@ static inline BOOL _rangeExceeds(NSRange range, NSUInteger count)
             {
                 break;
             }
+            i++;
         }
     }
     return (NSIndexSet *)[indices autorelease];
@@ -1520,56 +1624,72 @@ static inline BOOL _rangeExceeds(NSRange range, NSUInteger count)
         return nil;
     }
 
+    if (_rangeExceeds(range, [self count]))
+    {
+        [NSException raise:NSRangeException format:@"Range out of bounds for ordered set"];
+        return nil;
+    }
+
     NSUInteger count = range.length;
-    id objects[STACK_BUFFER_SIZE] = {0};
-    CFIndex indices[STACK_BUFFER_SIZE] = {0};
+    if (count == 0)
+    {
+        return [NSArray array];
+    }
+
+    id objects[STACK_BUFFER_SIZE];
+    CFIndex indices[STACK_BUFFER_SIZE];
     id *objs = &objects[0];
     CFIndex *indexes = &indices[0];
 
     if (count > STACK_BUFFER_SIZE)
     {
+        if (count > SIZE_MAX / sizeof(id) || count > SIZE_MAX / sizeof(CFIndex))
+        {
+            [NSException raise:NSMallocException format:@"unable to allocate space to store %lu objects", (unsigned long)count];
+            return nil;
+        }
         objs = malloc(sizeof(id) * count);
-
         if (objs == NULL)
         {
-            CFStringRef reason = CFStringCreateWithFormat(kCFAllocatorDefault, NULL, CFSTR("unable to allocate space to store %d objects"), count);
-            @throw [NSException exceptionWithName:NSMallocException reason:(NSString *)reason userInfo:nil];
-            CFRelease(reason);
+            [NSException raise:NSMallocException format:@"unable to allocate space to store %lu objects", (unsigned long)count];
             return nil;
         }
         indexes = malloc(sizeof(CFIndex) * count);
         if (indexes == NULL)
         {
-            free(objects);
-            CFStringRef reason = CFStringCreateWithFormat(kCFAllocatorDefault, NULL, CFSTR("unable to allocate space to store %d indices"), count);
-            @throw [NSException exceptionWithName:NSMallocException reason:(NSString *)reason userInfo:nil];
-            CFRelease(reason);
+            free(objs);
+            [NSException raise:NSMallocException format:@"unable to allocate space to store %lu indices", (unsigned long)count];
             return nil;
         }
     }
 
-    [self getObjects:objs range:range];
-    CFSortIndexes(indexes, count, opts, ^(CFIndex i1, CFIndex i2) {
-        return (CFComparisonResult)cmptr(objs[i1], objs[i2]);
-    });
-    assert(sizeof(id) == sizeof(CFIndex));
-
-    for (int i = 0; i < count; i++)
+    NSArray *arr = nil;
+    @try
     {
-        indexes[i] = (CFIndex)objs[indexes[i]]; // re-use indexes allocation
+        [self getObjects:objs range:range];
+        CFSortIndexes(indexes, count, opts, ^(CFIndex i1, CFIndex i2) {
+            return (CFComparisonResult)cmptr(objs[i1], objs[i2]);
+        });
+        assert(sizeof(id) == sizeof(CFIndex));
+
+        for (NSUInteger i = 0; i < count; i++)
+        {
+            indexes[i] = (CFIndex)objs[indexes[i]]; // re-use indexes allocation
+        }
+
+        // Note: the indexes is reused as an object store.
+        arr = [[NSArray alloc] initWithObjects:(id *)indexes count:count];
     }
-
-    if (objs != objects)
+    @finally
     {
-        free(objs);
-    }
-
-    // Note: the indexes is reused as an object store.
-    NSArray *arr = [[NSArray alloc] initWithObjects:(id *)indexes count:count];
-
-    if (indices != indexes)
-    {
-        free(indexes);
+        if (objs != objects)
+        {
+            free(objs);
+        }
+        if (indices != indexes)
+        {
+            free(indexes);
+        }
     }
 
     return [arr autorelease];
@@ -4220,9 +4340,13 @@ static CFBasicHashCallbacks __NSOrderedSetMCallbacks = {
 
 - (id)initWithObject:(id)object
 {
-    _obj = [object retain];
-    _idx = [_obj count];
-    return nil;
+    self = [super init];
+    if (self != nil)
+    {
+        _obj = [object retain];
+        _idx = [_obj count];
+    }
+    return self;
 }
 
 - (void)dealloc
@@ -4245,11 +4369,10 @@ static CFBasicHashCallbacks __NSOrderedSetMCallbacks = {
     {
         [_obj release];
         _obj = nil;
+        return nil;
     }
 
-    _idx--;
-
-    return [_obj objectAtIndex:_idx];
+    return [_obj objectAtIndex:--_idx];
 }
 
 @end
