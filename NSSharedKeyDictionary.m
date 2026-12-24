@@ -6,6 +6,7 @@
 //
 
 #import "NSSharedKeyDictionary.h"
+#import <Foundation/NSException.h>
 #include <stdlib.h>
 
 @implementation NSSharedKeyDictionary

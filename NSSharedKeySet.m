@@ -6,6 +6,7 @@
 //
 
 #import "NSSharedKeySet.h"
+#import <Foundation/NSException.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
