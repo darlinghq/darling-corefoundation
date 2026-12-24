@@ -332,21 +332,33 @@ static void cvtSInt128ToFloat64(Float64 *out, const CFSInt128Struct *in) {
 static void cvtFloat64ToSInt128(CFSInt128Struct *out, const Float64 *in) {
     CFSInt128Struct i;
     Float64 d = *in;
-    if (d < FLOAT_NEGATIVE_2_TO_THE_127) {
+    if (isnan(d)) {
+	i.high = 0;
+	i.low = 0;
+	*out = i;
+	return;
+    }
+    if (d <= FLOAT_NEGATIVE_2_TO_THE_127) {
 	i.high = 0x8000000000000000LL;
 	i.low = 0x0000000000000000ULL;
 	*out = i;
 	return;
     }
-    if (FLOAT_POSITIVE_2_TO_THE_127<= d) {
+    if (FLOAT_POSITIVE_2_TO_THE_127 <= d) {
 	i.high = 0x7fffffffffffffffLL;
 	i.low = 0xffffffffffffffffULL;
 	*out = i;
 	return;
     }
-    Float64 t = floor(d / FLOAT_POSITIVE_2_TO_THE_64);
+    // Work on magnitude so (a - t * 2^64) stays exact and in [0, 2^64);
+    // negative small doubles like -0.1 would otherwise round up to 2^64.
+    Float64 a = fabs(d);
+    Float64 t = floor(a / FLOAT_POSITIVE_2_TO_THE_64);
     i.high = (int64_t)t;
-    i.low = (uint64_t)(d - t * FLOAT_POSITIVE_2_TO_THE_64);
+    i.low = (uint64_t)(a - t * FLOAT_POSITIVE_2_TO_THE_64);
+    if (d < 0.0) {
+	neg128(&i, &i);
+    }
     *out = i;
 }
 
@@ -1263,8 +1275,16 @@ static CFComparisonResult CFNumberCompare_new(CFNumberRef number1, CFNumberRef n
     // integers look equal, so we have to use integer comparison when possible.
     Float64 d1, d2;
     __CFNumberGetValue(number1, kCFNumberFloat64Type, &d1);
+    if (isnan(d1)) {
+	CFSInt128Struct i2;
+	__CFNumberGetValue(number2, kCFNumberSInt128Type, &i2);
+	if (isNeg128(&i2)) {
+	    return !swapResult ? kCFCompareGreaterThan : kCFCompareLessThan;
+	}
+	// nan compares less than positive 0 too
+	return !swapResult ? kCFCompareLessThan : kCFCompareGreaterThan;
+    }
     // if the double value is really big, cannot be equal to integer
-    // nan d1 will not compare true here
     if (d1 < FLOAT_NEGATIVE_2_TO_THE_127) {
 	return !swapResult ? kCFCompareLessThan : kCFCompareGreaterThan;
     }
@@ -1278,14 +1298,7 @@ static CFComparisonResult CFNumberCompare_new(CFNumberRef number1, CFNumberRef n
     if (kCFCompareEqualTo != res) {
 	return !swapResult ? res : -res;
     }
-    // now things are equal, but perhaps due to rounding or nan
-    if (isnan(d1)) {
-	if (isNeg128(&i2)) {
-	    return !swapResult ? kCFCompareGreaterThan : kCFCompareLessThan;
-	}
-	// nan compares less than positive 0 too
-	return !swapResult ? kCFCompareLessThan : kCFCompareGreaterThan;
-    }
+    // now things are equal, but perhaps due to rounding
     // at this point, we know we don't have NaN
     double s1 = copysign(1.0, d1);
     double s2 = isNeg128(&i2) ? -1.0 : 1.0;
