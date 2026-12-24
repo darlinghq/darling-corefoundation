@@ -86,6 +86,10 @@ CF_PRIVATE extern NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, N
 - (void)getObjects:(id *)objects count:(NSUInteger)count;
 @end
 
+#include <limits.h>
+#include <stdint.h>
+#include <string.h>
+
 #define STACK_BUFFER_SIZE 256
 
 @implementation NSOrderedSet
@@ -3213,7 +3217,6 @@ static __NSPlaceholderOrderedSet *mutablePlaceholder = nil;
             [NSException raise:NSInvalidArgumentException format:@"Cannot init ordered set with nil object"];
             return nil;
         }
-        [obj retain];
     }
 
     if (self == immutablePlaceholder)
@@ -3290,70 +3293,133 @@ SINGLETON_RR()
 
 + (id)__new:(const id *)objects :(NSUInteger)count :(BOOL)tbd
 {
-    NSUInteger sizeIdx = 0;
-    NSUInteger primeSize = 0;
-
-    id *uniqueObjects = NSBasicHashAllocate(count, 2 * sizeof(id), &primeSize, &sizeIdx, NO);
-
-    if (uniqueObjects == NULL)
+    if (count > ((1UL << 26) - 1))
     {
-        [NSException raise:NSMallocException format:@"Failed to allocate buffer"];
+        [NSException raise:NSMallocException format:@"Ordered set count exceeds maximum"];
         return nil;
     }
 
-    NSUInteger *uniqueIndexes = (NSUInteger *)uniqueObjects + primeSize;
-
-    NSUInteger uniqueCount = 0;
-
-    for (NSUInteger idx = 0; idx < count; idx++)
+    NSUInteger sizeIdx = __NSBasicHashGetSizeIdx(count);
+    if (sizeIdx == NSNotFound)
     {
-        id obj = objects[idx];
-        NSUInteger hash = [obj hash];
-        NSUInteger bucket = hash % primeSize;
-
-        if (uniqueIndexes[bucket] == 0)
-        {
-            uniqueIndexes[bucket] = idx + 1;
-            uniqueObjects[uniqueCount++] = obj;
-            continue;
-        }
-
-        BOOL unique = YES;
-        for (NSUInteger uniqueIdx = 0; uniqueIdx < uniqueCount; uniqueIdx++)
-        {
-            id uniqueObj = uniqueObjects[uniqueIdx];
-
-            if (uniqueObj == nil)
-            {
-                continue;
-            }
-
-            if (obj == uniqueObj || (hash == [uniqueObj hash] && [obj isEqual:uniqueObj]))
-            {
-                unique = NO;
-                break;
-            }
-        }
-
-        if (unique)
-        {
-            uniqueObjects[uniqueCount++] = obj;
-        }
+        [NSException raise:NSMallocException format:@"Ordered set count exceeds hash table capacity"];
+        return nil;
     }
 
-    size_t extraBytes = uniqueCount * sizeof(id) + primeSize * sizeof(NSUInteger);
-    __NSOrderedSetI *orderedSet = ___CFAllocateObject2(self, extraBytes);
+    NSUInteger primeSize = __NSBasicHashIPrimes[sizeIdx];
 
-    id *indexedIvarObjects = object_getIndexedIvars(orderedSet);
-    memmove(indexedIvarObjects, uniqueObjects, uniqueCount * sizeof(id));
+    id stackObjects[STACK_BUFFER_SIZE];
+    NSUInteger stackIndexes[STACK_BUFFER_SIZE];
+    id *heapObjects = NULL;
+    NSUInteger *heapIndexes = NULL;
+    id *uniqueObjects = stackObjects;
+    NSUInteger *uniqueIndexes = stackIndexes;
 
-    NSUInteger *indexedIvarIndexes = (NSUInteger *)indexedIvarObjects + uniqueCount;
-    memmove(indexedIvarIndexes, uniqueIndexes, primeSize * sizeof(NSUInteger));
+    if (primeSize <= STACK_BUFFER_SIZE)
+    {
+        memset(stackIndexes, 0, primeSize * sizeof(NSUInteger));
+    }
+    else
+    {
+        if (count > SIZE_MAX / sizeof(id) || primeSize > SIZE_MAX / sizeof(NSUInteger))
+        {
+            [NSException raise:NSMallocException format:@"Ordered set buffer size overflow"];
+            return nil;
+        }
+        heapObjects = malloc(count * sizeof(id));
+        if (heapObjects == NULL)
+        {
+            [NSException raise:NSMallocException format:@"Failed to allocate buffer"];
+            return nil;
+        }
+        heapIndexes = calloc(primeSize, sizeof(NSUInteger));
+        if (heapIndexes == NULL)
+        {
+            free(heapObjects);
+            [NSException raise:NSMallocException format:@"Failed to allocate buffer"];
+            return nil;
+        }
+        uniqueObjects = heapObjects;
+        uniqueIndexes = heapIndexes;
+    }
 
-    orderedSet->_used = uniqueCount;
-    orderedSet->_szidx = sizeIdx;
+    __NSOrderedSetI *orderedSet = nil;
+    @try
+    {
+        NSUInteger uniqueCount = 0;
 
-    NSBasicHashDeallocate(uniqueObjects);
+        for (NSUInteger idx = 0; idx < count; idx++)
+        {
+            id obj = objects[idx];
+            NSUInteger hash = [obj hash];
+            NSUInteger bucket = hash % primeSize;
+
+            for (NSUInteger probe = 0; probe < primeSize; probe++)
+            {
+                NSUInteger slot = uniqueIndexes[bucket];
+                if (slot == 0)
+                {
+                    uniqueIndexes[bucket] = uniqueCount + 1;
+                    uniqueObjects[uniqueCount++] = obj;
+                    break;
+                }
+
+                id existing = uniqueObjects[slot - 1];
+                if (obj == existing || (hash == [existing hash] && [obj isEqual:existing]))
+                {
+                    break;
+                }
+
+                if (++bucket == primeSize)
+                {
+                    bucket = 0;
+                }
+            }
+        }
+
+        if (uniqueCount > SIZE_MAX / sizeof(id) ||
+            primeSize > (SIZE_MAX - uniqueCount * sizeof(id)) / sizeof(NSUInteger))
+        {
+            [NSException raise:NSMallocException format:@"Ordered set storage size overflow"];
+            return nil;
+        }
+
+        size_t extraBytes = uniqueCount * sizeof(id) + primeSize * sizeof(NSUInteger);
+        orderedSet = ___CFAllocateObject2(self, extraBytes);
+        if (orderedSet == NULL)
+        {
+            [NSException raise:NSMallocException format:@"Failed to allocate ordered set"];
+            return nil;
+        }
+
+        id *indexedIvarObjects = object_getIndexedIvars(orderedSet);
+        if (uniqueCount > 0)
+        {
+            memmove(indexedIvarObjects, uniqueObjects, uniqueCount * sizeof(id));
+        }
+
+        NSUInteger *indexedIvarIndexes = (NSUInteger *)indexedIvarObjects + uniqueCount;
+        memmove(indexedIvarIndexes, uniqueIndexes, primeSize * sizeof(NSUInteger));
+
+        orderedSet->_used = uniqueCount;
+        orderedSet->_szidx = sizeIdx;
+
+        for (NSUInteger idx = 0; idx < uniqueCount; idx++)
+        {
+            CFRetain(indexedIvarObjects[idx]);
+        }
+    }
+    @finally
+    {
+        if (heapObjects != NULL)
+        {
+            free(heapObjects);
+        }
+        if (heapIndexes != NULL)
+        {
+            free(heapIndexes);
+        }
+    }
 
     return orderedSet;
 }
@@ -3514,51 +3580,39 @@ SINGLETON_RR()
 
 - (NSUInteger)indexOfObject:(id)object
 {
-    if (object == nil)
+    if (object == nil || _used == 0)
     {
         return NSNotFound;
     }
 
-    NSUInteger count = [self count];
-
+    NSUInteger count = _used;
     id *objects = object_getIndexedIvars(self);
     NSUInteger *indexes = (NSUInteger *)objects + count;
+    NSUInteger primeSize = __NSBasicHashIPrimes[_szidx];
     NSUInteger hash = [object hash];
-    NSUInteger bucket = hash % __NSBasicHashIPrimes[_szidx];
+    NSUInteger bucket = hash % primeSize;
 
-    NSUInteger possibleIdx = indexes[bucket];
-
-    if (possibleIdx == 0)
+    for (NSUInteger probe = 0; probe < primeSize; probe++)
     {
-        return NSNotFound;
-    }
-
-    id possibleObject = objects[possibleIdx - 1];
-
-    if (possibleObject == object || ([possibleObject hash] == hash && [possibleObject isEqual:object]))
-    {
-        return possibleIdx - 1;
-    }
-
-    NSUInteger foundIdx = NSNotFound;
-
-    for (NSUInteger idx = 0; idx < count; idx++)
-    {
-        id obj = objects[idx];
-        
-        if (obj == nil)
+        NSUInteger slot = indexes[bucket];
+        if (slot == 0)
         {
-            continue;
+            return NSNotFound;
         }
 
-        if (obj == object || ([obj hash] == hash && [obj isEqual:object]))
+        id existing = objects[slot - 1];
+        if (existing == object || ([existing hash] == hash && [existing isEqual:object]))
         {
-            foundIdx = idx;
-            break;
+            return slot - 1;
+        }
+
+        if (++bucket == primeSize)
+        {
+            bucket = 0;
         }
     }
 
-    return foundIdx;
+    return NSNotFound;
 }
 
 - (NSUInteger)count
@@ -3609,10 +3663,21 @@ static CFBasicHashCallbacks __NSOrderedSetMCallbacks = {
 + (id)__new:(const id *)addr :(NSUInteger)count :(BOOL)cfRelease
 {
     __NSOrderedSetM *orderedSet = ___CFAllocateObject2(self, 0);
+    if (orderedSet == NULL)
+    {
+        [NSException raise:NSMallocException format:@"Failed to allocate mutable ordered set"];
+        return nil;
+    }
 
     CFOptionFlags flags = kCFBasicHashIndirectKeys | kCFBasicHashExponentialHashing;
     orderedSet->_set = CFBasicHashCreate(kCFAllocatorDefault, flags, &__NSOrderedSetMCallbacks);
     orderedSet->_array = [[NSMutableArray alloc] initWithCapacity:count];
+    if (orderedSet->_set == NULL || orderedSet->_array == nil)
+    {
+        [orderedSet release];
+        [NSException raise:NSMallocException format:@"Failed to allocate mutable ordered set backing stores"];
+        return nil;
+    }
     orderedSet->_used = 0;
 
     if (addr == NULL || count == 0)
@@ -3620,20 +3685,20 @@ static CFBasicHashCallbacks __NSOrderedSetMCallbacks = {
         return orderedSet;
     }
 
+    if (count <= (NSUInteger)LONG_MAX)
+    {
+        CFBasicHashSetCapacity(orderedSet->_set, (CFIndex)count);
+    }
+
     for (NSUInteger idx = 0; idx < count; idx++)
     {
         const id object = addr[idx];
-        CFBasicHashBucket bucket = CFBasicHashFindBucket(orderedSet->_set, (uintptr_t)object);
-        if (bucket.count != 0)
+        if (!CFBasicHashAddValue(orderedSet->_set, (uintptr_t)object, (uintptr_t)object))
         {
             continue;
         }
 
         orderedSet->_used++;
-
-        CFBasicHashAddValue(orderedSet->_set, (uintptr_t)object, (uintptr_t)object);
-
-        [orderedSet->_array _mutate];
         [orderedSet->_array addObject:object];
 
         if (cfRelease)
@@ -3761,6 +3826,50 @@ static CFBasicHashCallbacks __NSOrderedSetMCallbacks = {
     [_array removeObjectAtIndex:idx];
 }
 
+- (void)removeAllObjects
+{
+    if (_used == 0)
+    {
+        return;
+    }
+
+    _used = 0;
+    CFBasicHashRemoveAllValues(_set);
+    [_array _mutate];
+    [_array removeAllObjects];
+}
+
+- (void)removeObjectsInRange:(NSRange)range
+{
+    if (range.location > _used || range.length > _used - range.location)
+    {
+        [NSException raise:NSRangeException format:@"Range out of bounds of ordered set"];
+        return;
+    }
+
+    if (range.length == 0)
+    {
+        return;
+    }
+
+    if (range.length == _used)
+    {
+        [self removeAllObjects];
+        return;
+    }
+
+    NSUInteger end = range.location + range.length;
+    for (NSUInteger i = range.location; i < end; i++)
+    {
+        id object = [_array objectAtIndex:i];
+        CFBasicHashRemoveValue(_set, (uintptr_t)object);
+    }
+
+    _used -= range.length;
+    [_array _mutate];
+    [_array removeObjectsInRange:range];
+}
+
 - (void)insertObject:(id)object atIndex:(NSUInteger)idx
 {
     if (object == nil)
@@ -3775,16 +3884,12 @@ static CFBasicHashCallbacks __NSOrderedSetMCallbacks = {
         return;
     }
 
-    CFBasicHashBucket bucket = CFBasicHashFindBucket(_set, (uintptr_t)object);
-    if (bucket.count != 0)
+    if (!CFBasicHashAddValue(_set, (uintptr_t)object, (uintptr_t)object))
     {
         return;
     }
 
     _used++;
-
-    CFBasicHashAddValue(_set, (uintptr_t)object, (uintptr_t)object);
-
     [_array _mutate];
     [_array insertObject:object atIndex:idx];
 }
@@ -3846,6 +3951,16 @@ static CFBasicHashCallbacks __NSOrderedSetMCallbacks = {
     return [_array objectAtIndex:idx];
 }
 
+- (BOOL)containsObject:(id)object
+{
+    if (object == nil)
+    {
+        return NO;
+    }
+
+    return CFBasicHashFindBucket(_set, (uintptr_t)object).count != 0;
+}
+
 - (NSUInteger)indexOfObject:(id)object
 {
     if (object == nil)
@@ -3859,7 +3974,7 @@ static CFBasicHashCallbacks __NSOrderedSetMCallbacks = {
         return NSNotFound;
     }
 
-    return [_array indexOfObjectIdenticalTo:object];
+    return [_array indexOfObjectIdenticalTo:(id)bucket.weak_value];
 }
 
 - (NSUInteger)count
