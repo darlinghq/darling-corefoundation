@@ -402,6 +402,7 @@ static inline BOOL _rangeExceeds(NSRange range, NSUInteger count)
     }
 
     volatile NSUInteger copiedCount = 0;
+    volatile BOOL didInit = NO;
     @try
     {
         [orderedSet getObjects:objects range:range];
@@ -415,6 +416,7 @@ static inline BOOL _rangeExceeds(NSRange range, NSUInteger count)
             }
         }
 
+        didInit = YES;
         self = [self initWithObjects:objects count:range.length];
     }
     @finally
@@ -429,6 +431,10 @@ static inline BOOL _rangeExceeds(NSRange range, NSUInteger count)
         if (objects != stackBuf)
         {
             free(objects);
+        }
+        if (!didInit)
+        {
+            [self release];
         }
     }
 
@@ -483,6 +489,7 @@ static inline BOOL _rangeExceeds(NSRange range, NSUInteger count)
     }
 
     volatile NSUInteger copiedCount = 0;
+    volatile BOOL didInit = NO;
     @try
     {
         [array getObjects:objects range:range];
@@ -496,6 +503,7 @@ static inline BOOL _rangeExceeds(NSRange range, NSUInteger count)
             }
         }
 
+        didInit = YES;
         self = [self initWithObjects:objects count:range.length];
     }
     @finally
@@ -510,6 +518,10 @@ static inline BOOL _rangeExceeds(NSRange range, NSUInteger count)
         if (objects != stackBuf)
         {
             free(objects);
+        }
+        if (!didInit)
+        {
+            [self release];
         }
     }
 
@@ -545,6 +557,7 @@ static inline BOOL _rangeExceeds(NSRange range, NSUInteger count)
     }
 
     volatile NSUInteger copiedCount = 0;
+    volatile BOOL didInit = NO;
     @try
     {
         [set getObjects:objects count:count];
@@ -558,6 +571,7 @@ static inline BOOL _rangeExceeds(NSRange range, NSUInteger count)
             }
         }
 
+        didInit = YES;
         self = [self initWithObjects:objects count:count];
     }
     @finally
@@ -572,6 +586,10 @@ static inline BOOL _rangeExceeds(NSRange range, NSUInteger count)
         if (objects != stackBuf)
         {
             free(objects);
+        }
+        if (!didInit)
+        {
+            [self release];
         }
     }
 
@@ -1410,14 +1428,20 @@ static inline BOOL _rangeExceeds(NSRange range, NSUInteger count)
         if (opts & NSEnumerationReverse)
         {
             dispatch_apply(len, dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^(size_t iter){
-                if (!stop)
+                if (!__atomic_load_n(&stop, __ATOMIC_RELAXED))
                 {
                     NSUInteger i = len - 1 - iter;
+                    BOOL localStop = NO;
 
-                    if (predicate([self objectAtIndex:i], i, &stop))
+                    if (predicate([self objectAtIndex:i], i, &localStop))
                     {
-                        stop = YES;
-                        found = i;
+                        NSUInteger expected = NSNotFound;
+                        __atomic_compare_exchange_n(&found, &expected, i, false, __ATOMIC_RELEASE, __ATOMIC_RELAXED);
+                        __atomic_store_n(&stop, YES, __ATOMIC_RELAXED);
+                    }
+                    else if (localStop)
+                    {
+                        __atomic_store_n(&stop, YES, __ATOMIC_RELAXED);
                     }
                 }
             });
@@ -1425,17 +1449,24 @@ static inline BOOL _rangeExceeds(NSRange range, NSUInteger count)
         else
         {
             dispatch_apply(len, dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^(size_t iter){
-                if (!stop)
+                if (!__atomic_load_n(&stop, __ATOMIC_RELAXED))
                 {
-                    if(predicate([self objectAtIndex:iter], iter, &stop))
+                    BOOL localStop = NO;
+
+                    if (predicate([self objectAtIndex:iter], iter, &localStop))
                     {
-                        stop = YES;
-                        found = iter;
+                        NSUInteger expected = NSNotFound;
+                        __atomic_compare_exchange_n(&found, &expected, iter, false, __ATOMIC_RELEASE, __ATOMIC_RELAXED);
+                        __atomic_store_n(&stop, YES, __ATOMIC_RELAXED);
+                    }
+                    else if (localStop)
+                    {
+                        __atomic_store_n(&stop, YES, __ATOMIC_RELAXED);
                     }
                 }
             });
         }
-        return found;
+        return __atomic_load_n(&found, __ATOMIC_ACQUIRE);
     }
     if (opts & NSEnumerationReverse)
     {
@@ -1527,13 +1558,21 @@ static inline BOOL _rangeExceeds(NSRange range, NSUInteger count)
         if (opts & NSEnumerationReverse)
         {
             dispatch_apply(len, dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^(size_t iter){
-                if (!stop)
+                if (!__atomic_load_n(&stop, __ATOMIC_RELAXED))
                 {
                     NSUInteger i = len - 1 - iter;
+                    BOOL localStop = NO;
 
-                    if (predicate([self objectAtIndex:i], i, &stop))
+                    if (predicate([self objectAtIndex:i], i, &localStop))
                     {
-                        ((void (*)(id, SEL, NSUInteger))objc_msgSend)(indices, @selector(addIndex:), i);
+                        @synchronized (indices)
+                        {
+                            ((void (*)(id, SEL, NSUInteger))objc_msgSend)(indices, @selector(addIndex:), i);
+                        }
+                    }
+                    if (localStop)
+                    {
+                        __atomic_store_n(&stop, YES, __ATOMIC_RELAXED);
                     }
                 }
             });
@@ -1541,11 +1580,20 @@ static inline BOOL _rangeExceeds(NSRange range, NSUInteger count)
         else
         {
             dispatch_apply(len, dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^(size_t iter){
-                if (!stop)
+                if (!__atomic_load_n(&stop, __ATOMIC_RELAXED))
                 {
-                    if(predicate([self objectAtIndex:iter], iter, &stop))
+                    BOOL localStop = NO;
+
+                    if (predicate([self objectAtIndex:iter], iter, &localStop))
                     {
-                        ((void (*)(id, SEL, NSUInteger))objc_msgSend)(indices, @selector(addIndex:), iter);
+                        @synchronized (indices)
+                        {
+                            ((void (*)(id, SEL, NSUInteger))objc_msgSend)(indices, @selector(addIndex:), iter);
+                        }
+                    }
+                    if (localStop)
+                    {
+                        __atomic_store_n(&stop, YES, __ATOMIC_RELAXED);
                     }
                 }
             });
@@ -1921,17 +1969,14 @@ static inline BOOL _rangeExceeds(NSRange range, NSUInteger count)
 - (void)moveObjectsAtIndexes:(NSIndexSet *)indexes toIndex:(NSUInteger)idx
 {
     NSUInteger count = [self count];
-
-    if (idx > count)
-    {
-        [NSException raise:NSInvalidArgumentException format:@"Index out of bounds of ordered set"];
-        return;
-    }
-
     NSUInteger idxCount = [indexes count];
 
     if (idxCount == 0)
     {
+        if (idx >= count)
+        {
+            [NSException raise:NSInvalidArgumentException format:@"Index out of bounds of ordered set"];
+        }
         return;
     }
 
@@ -1941,10 +1986,11 @@ static inline BOOL _rangeExceeds(NSRange range, NSUInteger count)
         return;
     }
 
-    NSArray *array = [self objectsAtIndexes:indexes];
-
-    [self _mutate];
-    [self removeObjectsAtIndexes:indexes];
+    if (idx > count - idxCount)
+    {
+        [NSException raise:NSInvalidArgumentException format:@"Index out of bounds of ordered set"];
+        return;
+    }
 
     id stackBuf[STACK_BUFFER_SIZE];
     id *objects = _acquireOrderedSetBuf(stackBuf, idxCount);
@@ -1956,7 +2002,10 @@ static inline BOOL _rangeExceeds(NSRange range, NSUInteger count)
 
     @try
     {
+        NSArray *array = [self objectsAtIndexes:indexes];
         [array getObjects:objects range:NSMakeRange(0, idxCount)];
+        [self _mutate];
+        [self removeObjectsAtIndexes:indexes];
         [self insertObjects:objects count:idxCount atIndex:idx];
     }
     @finally
@@ -2333,6 +2382,12 @@ static inline BOOL _rangeExceeds(NSRange range, NSUInteger count)
 
 - (void)removeObjectsInOrderedSet:(NSOrderedSet *)orderedSet
 {
+    if (orderedSet == self)
+    {
+        [self removeAllObjects];
+        return;
+    }
+
     if ([orderedSet count] == 0)
     {
         return;
@@ -2365,6 +2420,12 @@ static inline BOOL _rangeExceeds(NSRange range, NSUInteger count)
         return;
     }
 
+    if (orderedSet == self)
+    {
+        [self removeObjectsInRange:orderedSetRange];
+        return;
+    }
+
     [self _mutate];
 
     NSUInteger end = orderedSetRange.location + orderedSetRange.length;
@@ -2389,6 +2450,12 @@ static inline BOOL _rangeExceeds(NSRange range, NSUInteger count)
 
     if (range.length == 0 || [orderedSet count] == 0)
     {
+        return;
+    }
+
+    if (orderedSet == self)
+    {
+        [self removeObjectsInRange:range];
         return;
     }
 
@@ -2427,6 +2494,19 @@ static inline BOOL _rangeExceeds(NSRange range, NSUInteger count)
 
     if (range.length == 0 || orderedSetRange.length == 0)
     {
+        return;
+    }
+
+    if (orderedSet == self)
+    {
+        NSUInteger s1 = range.location, e1 = s1 + range.length;
+        NSUInteger s2 = orderedSetRange.location, e2 = s2 + orderedSetRange.length;
+        NSUInteger lo = (s1 > s2) ? s1 : s2;
+        NSUInteger hi = (e1 < e2) ? e1 : e2;
+        if (hi > lo)
+        {
+            [self removeObjectsInRange:NSMakeRange(lo, hi - lo)];
+        }
         return;
     }
 
@@ -4174,41 +4254,56 @@ static CFBasicHashCallbacks __NSOrderedSetMCallbacks = {
         return nil;
     }
 
-    CFOptionFlags flags = kCFBasicHashIndirectKeys | kCFBasicHashExponentialHashing;
-    orderedSet->_set = CFBasicHashCreate(kCFAllocatorDefault, flags, &__NSOrderedSetMCallbacks);
-    orderedSet->_array = [[NSMutableArray alloc] initWithCapacity:count];
-    if (orderedSet->_set == NULL || orderedSet->_array == nil)
+    volatile BOOL finished = NO;
+    @try
     {
-        [orderedSet release];
-        [NSException raise:NSMallocException format:@"Failed to allocate mutable ordered set backing stores"];
-        return nil;
-    }
-    orderedSet->_used = 0;
-
-    if (addr == NULL || count == 0)
-    {
-        return orderedSet;
-    }
-
-    if (count <= (NSUInteger)LONG_MAX)
-    {
-        CFBasicHashSetCapacity(orderedSet->_set, (CFIndex)count);
-    }
-
-    for (NSUInteger idx = 0; idx < count; idx++)
-    {
-        const id object = addr[idx];
-        if (!CFBasicHashAddValue(orderedSet->_set, (uintptr_t)object, (uintptr_t)object))
+        CFOptionFlags flags = kCFBasicHashIndirectKeys | kCFBasicHashExponentialHashing;
+        orderedSet->_set = CFBasicHashCreate(kCFAllocatorDefault, flags, &__NSOrderedSetMCallbacks);
+        orderedSet->_array = [[NSMutableArray alloc] initWithCapacity:count];
+        if (orderedSet->_set == NULL || orderedSet->_array == nil)
         {
-            continue;
+            [NSException raise:NSMallocException format:@"Failed to allocate mutable ordered set backing stores"];
+            return nil;
+        }
+        orderedSet->_used = 0;
+
+        if (addr != NULL && count > 0)
+        {
+#if __LP64__
+            const NSUInteger maxHashCap = 3241355160UL;
+#else
+            const NSUInteger maxHashCap = 292272755UL;
+#endif
+            if (count <= maxHashCap)
+            {
+                CFBasicHashSetCapacity(orderedSet->_set, (CFIndex)count);
+            }
+
+            for (NSUInteger idx = 0; idx < count; idx++)
+            {
+                const id object = addr[idx];
+                if (!CFBasicHashAddValue(orderedSet->_set, (uintptr_t)object, (uintptr_t)object))
+                {
+                    continue;
+                }
+
+                orderedSet->_used++;
+                [orderedSet->_array addObject:object];
+
+                if (cfRelease)
+                {
+                    CFRelease(object);
+                }
+            }
         }
 
-        orderedSet->_used++;
-        [orderedSet->_array addObject:object];
-
-        if (cfRelease)
+        finished = YES;
+    }
+    @finally
+    {
+        if (!finished)
         {
-            CFRelease(object);
+            [orderedSet release];
         }
     }
 
@@ -4346,7 +4441,7 @@ static CFBasicHashCallbacks __NSOrderedSetMCallbacks = {
 
 - (void)removeObjectsInRange:(NSRange)range
 {
-    if (range.location > _used || range.length > _used - range.location)
+    if (_rangeExceeds(range, _used))
     {
         [NSException raise:NSRangeException format:@"Range out of bounds of ordered set"];
         return;
@@ -4364,10 +4459,24 @@ static CFBasicHashCallbacks __NSOrderedSetMCallbacks = {
     }
 
     NSUInteger end = range.location + range.length;
-    for (NSUInteger i = range.location; i < end; i++)
+    volatile NSUInteger removedFromSet = 0;
+    @try
     {
-        id object = [_array objectAtIndex:i];
-        CFBasicHashRemoveValue(_set, (uintptr_t)object);
+        for (NSUInteger i = range.location; i < end; i++)
+        {
+            id object = [_array objectAtIndex:i];
+            CFBasicHashRemoveValue(_set, (uintptr_t)object);
+            removedFromSet++;
+        }
+    }
+    @catch (id ex)
+    {
+        for (NSUInteger j = 0; j < removedFromSet; j++)
+        {
+            id object = [_array objectAtIndex:range.location + j];
+            CFBasicHashAddValue(_set, (uintptr_t)object, (uintptr_t)object);
+        }
+        @throw;
     }
 
     _used -= range.length;
@@ -4394,9 +4503,18 @@ static CFBasicHashCallbacks __NSOrderedSetMCallbacks = {
         return;
     }
 
+    @try
+    {
+        [_array _mutate];
+        [_array insertObject:object atIndex:idx];
+    }
+    @catch (id ex)
+    {
+        CFBasicHashRemoveValue(_set, (uintptr_t)object);
+        @throw;
+    }
+
     _used++;
-    [_array _mutate];
-    [_array insertObject:object atIndex:idx];
 }
 
 - (void)_mutate
@@ -4436,7 +4554,7 @@ static CFBasicHashCallbacks __NSOrderedSetMCallbacks = {
         return;
     }
 
-    if (NSMaxRange(range) > _used)
+    if (_rangeExceeds(range, _used))
     {
         [NSException raise:NSRangeException format:@"Range out of bounds of ordered set"];
         return;
