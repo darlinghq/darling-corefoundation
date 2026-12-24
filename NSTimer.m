@@ -51,11 +51,22 @@ CF_PRIVATE
 #if __BLOCKS__
 - (id)initWithBlock:(void (^)(NSTimer*)) aBlock
 {
+    if (aBlock == NULL)
+    {
+        [self release];
+        return nil;
+    }
+
     self = [super init];
 
     if (self)
     {
         block = Block_copy(aBlock);
+        if (block == NULL)
+        {
+            [self release];
+            return nil;
+        }
     }
 
     return self;
@@ -65,7 +76,10 @@ CF_PRIVATE
 - (void)dealloc
 {
 #if __BLOCKS__
-    Block_release(block);
+    if (block != NULL)
+    {
+        Block_release(block);
+    }
 #endif
     [target release];
     [userInfo release];
@@ -78,16 +92,82 @@ CF_PRIVATE
 @interface __NSCFTimer : NSTimer
 @end
 
+extern void *_CFRunLoopTimerCopyContextInfo(CFRunLoopTimerRef rlt);
+
+static void __NSFireTimer(__NSCFTimer *timer, _NSTimerInfo *info);
+
+static id __NSCreateTimer(NSDate *fireDate, NSTimeInterval ti, BOOL repeats, _NSTimerInfo *timerInfo)
+{
+    if (timerInfo == nil)
+    {
+        return nil;
+    }
+
+    CFRunLoopTimerContext ctx = {
+        .version = 0,
+        .info = timerInfo,
+        .retain = &_NSCFRetain,
+        .release = &_NSCFRelease,
+    };
+
+    if (repeats == NO)
+    {
+        ti = 0;
+    }
+    else if (!(ti > 0.0))
+    {
+        ti = 0.0001; // If [ti] is less than or equal to 0.0 (or NaN), choose 0.1 milliseconds instead.
+    }
+
+    id timer = (id)CFRunLoopTimerCreate(kCFAllocatorDefault, [fireDate timeIntervalSinceReferenceDate], ti, 0, 0, (void (*)(CFRunLoopTimerRef, void *))&__NSFireTimer, &ctx);
+    [timerInfo release];
+    return timer;
+}
+
+CF_PRIVATE
+@interface _NSPlaceholderTimer : NSTimer
+@end
+
+@implementation _NSPlaceholderTimer
+SINGLETON_RR()
+- (BOOL)_isDeallocating { return NO; }
+- (BOOL)_tryRetain { return YES; }
+- (BOOL)isEqual:(id)other { return other == self; }
+- (NSUInteger)hash { return (NSUInteger)(uintptr_t)self; }
+- (id)init { return nil; }
+- (id)initWithFireDate:(NSDate *)fireDate interval:(NSTimeInterval)ti target:(id)target selector:(SEL)selector userInfo:(id)userInfo repeats:(BOOL)repeats
+{
+    return __NSCreateTimer(fireDate, ti, repeats, [[_NSTimerInfo alloc] initWithTarget:target selector:selector userInfo:userInfo]);
+}
+#if __BLOCKS__
+- (instancetype)initWithFireDate:(NSDate *)fireDate
+                        interval:(NSTimeInterval)ti
+                         repeats:(BOOL)repeats
+                           block:(void (^)(NSTimer *))block
+{
+    if (block == NULL)
+    {
+        return nil;
+    }
+    return __NSCreateTimer(fireDate, ti, repeats, [[_NSTimerInfo alloc] initWithBlock:block]);
+}
+#endif /* __BLOCKS__ */
+@end
+
 @implementation __NSCFTimer
 
 + (id)allocWithZone:(NSZone *)zone
 {
-    static __NSCFTimer *sharedTimer = nil;
-    static __CFOnceToken onceToken;
-    CF_ONCE_BEGIN(onceToken)
-        sharedTimer = [super allocWithZone:zone];
-    CF_ONCE_END(onceToken);
-    return sharedTimer;
+    if (self == [__NSCFTimer class])
+    {
+        static id sharedTimer = nil;
+        static __CFOnceToken onceToken = 0L;
+        CF_ONCE_BEGIN(onceToken)
+            sharedTimer = [_NSPlaceholderTimer allocWithZone:nil];
+        CF_ONCE_END(onceToken);
+        return sharedTimer;
+    }
+    return [super allocWithZone:zone];
 }
 
 + (BOOL)automaticallyNotifiesObserversForKey:(NSString *)key
@@ -102,8 +182,13 @@ CF_PRIVATE
 
 static void __NSFireTimer(__NSCFTimer *timer, _NSTimerInfo *info)
 {
+    if (info == NULL || !CFRunLoopTimerIsValid((CFRunLoopTimerRef)timer))
+    {
+        return;
+    }
     NS_AUTORELEASEPOOL_BEGIN
         [timer retain];
+        [info retain];
 #if __BLOCKS__
         if (info->block)
         {
@@ -112,87 +197,73 @@ static void __NSFireTimer(__NSCFTimer *timer, _NSTimerInfo *info)
         else
 #endif
         {
-            [info->target retain];
             [timer fire];
-            [info->target release];
         }
+        [info release];
         [timer release];
     NS_AUTORELEASEPOOL_END
 }
 
 - (id)initWithFireDate:(NSDate *)fireDate interval:(NSTimeInterval)ti target:(id)target selector:(SEL)selector userInfo:(id)userInfo repeats:(BOOL)repeats
 {
-    _NSTimerInfo *timerInfo = [[_NSTimerInfo alloc] initWithTarget:target selector:selector userInfo:userInfo];
-
-    CFRunLoopTimerContext ctx = {
-        .version = 0,
-        .info = timerInfo,
-        .retain = &_NSCFRetain,
-        .release = &_NSCFRelease,
-    };
-
-    if (repeats == NO)
-    {
-        ti = 0;
-    }
-    else if (ti <= 0.0)
-    {
-        ti = 0.0001; // If [ti] is less than or equal to 0.0, this method chooses the nonnegative value of 0.1 milliseconds instead.
-    }
-
-    id timer = (id)CFRunLoopTimerCreate(kCFAllocatorDefault, [fireDate timeIntervalSinceReferenceDate], ti, 0, 0, (void (*)(CFRunLoopTimerRef, void *))&__NSFireTimer, &ctx);
-    [timerInfo release];
-    return timer;
+    return __NSCreateTimer(fireDate, ti, repeats, [[_NSTimerInfo alloc] initWithTarget:target selector:selector userInfo:userInfo]);
 }
 
 #if __BLOCKS__
-- (instancetype)initWithFireDate:(NSDate *)fireDate 
-                        interval:(NSTimeInterval)ti 
-                         repeats:(BOOL)repeats 
+- (instancetype)initWithFireDate:(NSDate *)fireDate
+                        interval:(NSTimeInterval)ti
+                         repeats:(BOOL)repeats
                            block:(void (^)(NSTimer *))block
 {
-    _NSTimerInfo *timerInfo = [[_NSTimerInfo alloc] initWithBlock:block];
-
-    CFRunLoopTimerContext ctx = {
-        .version = 0,
-        .info = timerInfo,
-        .retain = &_NSCFRetain,
-        .release = &_NSCFRelease,
-    };
-
-    if (repeats == NO)
+    if (block == NULL)
     {
-        ti = 0;
+        return nil;
     }
-    else if (ti <= 0.0)
-    {
-        ti = 0.0001; // If [ti] is less than or equal to 0.0, this method chooses the nonnegative value of 0.1 milliseconds instead.
-    }
-
-    id timer = (id)CFRunLoopTimerCreate(kCFAllocatorDefault, [fireDate timeIntervalSinceReferenceDate], ti, 0, 0, (void (*)(CFRunLoopTimerRef, void *))&__NSFireTimer, &ctx);
-    [timerInfo release];
-    return timer;
+    return __NSCreateTimer(fireDate, ti, repeats, [[_NSTimerInfo alloc] initWithBlock:block]);
 }
 #endif /* __BLOCKS__ */
 
 - (void)fire
 {
-    CFRunLoopTimerContext ctx = {0};
-    CFRunLoopTimerGetContext((CFRunLoopTimerRef)self, &ctx);
-    ((void (*)(id, SEL, id))objc_msgSend)(((_NSTimerInfo *)ctx.info)->target, ((_NSTimerInfo *)ctx.info)->selector, self);
+    _NSTimerInfo *timerInfo = (_NSTimerInfo *)_CFRunLoopTimerCopyContextInfo((CFRunLoopTimerRef)self);
+    if (timerInfo == nil)
+    {
+        return;
+    }
 
-    if (CFRunLoopTimerDoesRepeat((CFRunLoopTimerRef)self) == NO)
+    [self retain];
+#if __BLOCKS__
+    if (timerInfo->block != NULL)
+    {
+        timerInfo->block(self);
+    }
+    else
+#endif
+    if (timerInfo->target != nil && timerInfo->selector != NULL)
+    {
+        id target = [timerInfo->target retain];
+        ((void (*)(id, SEL, id))objc_msgSend)(target, timerInfo->selector, self);
+        [target release];
+    }
+
+    if (CFRunLoopTimerIsValid((CFRunLoopTimerRef)self) && CFRunLoopTimerDoesRepeat((CFRunLoopTimerRef)self) == NO)
     {
         CFRunLoopTimerInvalidate((CFRunLoopTimerRef)self);
     }
+    [timerInfo release];
+    [self release];
 }
 
 - (id)userInfo
 {
-    CFRunLoopTimerContext ctx = {0};
-    CFRunLoopTimerGetContext((CFRunLoopTimerRef)self, &ctx);
-    _NSTimerInfo *timerInfo = (_NSTimerInfo *)ctx.info;
-    return timerInfo->userInfo;
+    _NSTimerInfo *timerInfo = (_NSTimerInfo *)_CFRunLoopTimerCopyContextInfo((CFRunLoopTimerRef)self);
+    if (timerInfo == nil)
+    {
+        return nil;
+    }
+    id ui = [[timerInfo->userInfo retain] autorelease];
+    [timerInfo release];
+    return ui;
 }
 
 - (void)setFireDate:(NSDate *)date
@@ -253,6 +324,10 @@ static void __NSFireTimer(__NSCFTimer *timer, _NSTimerInfo *info)
 
 - (BOOL)isEqual:(id)other
 {
+    if (other == self)
+    {
+        return YES;
+    }
     if (other == nil)
     {
         return NO;
