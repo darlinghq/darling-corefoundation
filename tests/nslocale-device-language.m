@@ -18,7 +18,7 @@ extern char **environ;
 int main(int argc, char **argv) {
     NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     int failures = 0;
-#define CHECK(cond, label) do { int ok = (cond); printf("%s %s\\n", ok ? "PASS" : "FAIL", label); failures += !ok; } while (0)
+#define CHECK(cond, label) do { int ok = (cond); printf("%s %s\n", ok ? "PASS" : "FAIL", label); failures += !ok; } while (0)
 
     NSArray *global = [(id)CFPreferencesCopyValue(CFSTR("AppleLanguages"), kCFPreferencesAnyApplication,
                                                   kCFPreferencesCurrentUser, kCFPreferencesAnyHost) autorelease];
