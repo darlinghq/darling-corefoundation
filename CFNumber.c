@@ -1046,7 +1046,10 @@ CFTypeID CFNumberGetTypeID(void) {
 #define MinCachedInt (-1)
 #define MaxCachedInt (12)
 #define NotToBeCached (MinCachedInt - 1)
-static CFNumberRef __CFNumberCache[MaxCachedInt - MinCachedInt + 1] = {NULL};	// Storing CFNumberRefs for range MinCachedInt..MaxCachedInt
+#define CachedIntTypes (kCFNumberSInt64Type - kCFNumberSInt8Type + 1)
+// Storing CFNumberRefs for range MinCachedInt..MaxCachedInt, one set per integer type: a number keeps the type it
+// was created with, so that CFNumberGetType() and -objCType give the same answer for small values as for others.
+static CFNumberRef __CFNumberCache[CachedIntTypes][MaxCachedInt - MinCachedInt + 1] = {{NULL}};
 
 CFNumberRef CFNumberCreate(CFAllocatorRef allocator, CFNumberType type, const void *valuePtr) {
     __CFAssertIsValidNumberType(type);
@@ -1062,6 +1065,7 @@ CFNumberRef CFNumberCreate(CFAllocatorRef allocator, CFNumberType type, const vo
     // regardless of allocator, since that is what has always
     // been done (and now must for compatibility).
     int64_t valToBeCached = NotToBeCached;
+    CFNumberRef *cacheSlot = NULL;
 
     if (__CFNumberTypeTable[type].floatBit) {
 	CFNumberRef cached = NULL;
@@ -1083,7 +1087,8 @@ CFNumberRef CFNumberCreate(CFAllocatorRef allocator, CFNumberType type, const vo
 	case kCFNumberSInt64Type:  {int64_t val = *(int64_t *)valuePtr; if (MinCachedInt <= val && val <= MaxCachedInt) valToBeCached = (int64_t)val; break;}
 	}
 	if (NotToBeCached != valToBeCached) {
-	    CFNumberRef cached = __CFNumberCache[valToBeCached - MinCachedInt];	    // Atomic to access the value in the cache
+	    cacheSlot = &__CFNumberCache[__CFNumberTypeTable[type].canonicalType - kCFNumberSInt8Type][valToBeCached - MinCachedInt];
+	    CFNumberRef cached = *cacheSlot;	    // Atomic to access the value in the cache
 	    if (NULL != cached) return (CFNumberRef)CFRetain(cached);
 	}
     }
@@ -1110,17 +1115,8 @@ CFLog(kCFLogLevelWarning, CFSTR("+++ Create old number '%@'"), __CFNumberCopyDes
 	// Put this in the cache unless the cache is already filled (by another thread).  If we do put it in the cache, retain it an extra time for the cache.
 	// Note that we don't bother freeing this result and returning the cached value if the cache was filled, since cached CFNumbers are not guaranteed unique.
 	// Barrier assures that the number that is placed in the cache is properly formed.
-	CFNumberType origType = __CFNumberGetType(result);
-	// Force all cached numbers to have the same type, so that the type does not
-	// depend on the order and original type in/with which the numbers are created.
-	// Forcing the type AFTER it was cached would cause a race condition with other
-	// threads pulling the number object out of the cache and using it.
-	__CFBitfieldSetValue(((struct __CFNumber *)result)->_base._cfinfo[CF_INFO_BITS], 4, 0, (uint8_t)kCFNumberSInt32Type);
-	if (OSAtomicCompareAndSwapPtrBarrier(NULL, (void *)result, (void *volatile *)&__CFNumberCache[valToBeCached - MinCachedInt])) {
+	if (OSAtomicCompareAndSwapPtrBarrier(NULL, (void *)result, (void *volatile *)cacheSlot)) {
 	    CFRetain(result);
-	} else {
-	    // Did not cache the number object, put original type back.
-	    __CFBitfieldSetValue(((struct __CFNumber *)result)->_base._cfinfo[CF_INFO_BITS], 4, 0, (uint8_t)origType);
 	}
 	return result;
     }
@@ -1686,6 +1682,7 @@ static CFComparisonResult CFNumberCompare_old(struct __CFNumber_old * number1, s
 #undef BITSFORDOUBLENAN
 #undef BITSFORDOUBLEPOSINF
 #undef BITSFORDOUBLENEGINF
+#undef CachedIntTypes
 #undef MinCachedInt
 #undef MaxCachedInt
 #undef NotToBeCached
