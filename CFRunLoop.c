@@ -2255,7 +2255,12 @@ static Boolean __CFRunLoopServiceMachPort(mach_port_name_t port, mach_msg_header
         msg->msgh_size = buffer_size;
         msg->msgh_id = 0;
         if (TIMEOUT_INFINITY == timeout) { CFRUNLOOP_SLEEP(); } else { CFRUNLOOP_POLL(); }
-        ret = mach_msg(msg, MACH_RCV_MSG|(voucherState ? MACH_RCV_VOUCHER : 0)|MACH_RCV_LARGE|((TIMEOUT_INFINITY != timeout) ? MACH_RCV_TIMEOUT : 0)|MACH_RCV_TRAILER_TYPE(MACH_MSG_TRAILER_FORMAT_0)|MACH_RCV_TRAILER_ELEMENTS(MACH_RCV_TRAILER_AV), 0, msg->msgh_size, port, timeout, MACH_PORT_NULL);
+        mach_msg_option_t interrupt = 0;
+#if DARLING_NO_LIBDISPATCH
+        // mach_msg would start a receive that a signal ended over with the whole timeout; the run loop takes the time that is left
+        if (TIMEOUT_INFINITY != timeout && 0 != timeout) interrupt = MACH_RCV_INTERRUPT;
+#endif
+        ret = mach_msg(msg, MACH_RCV_MSG|interrupt|(voucherState ? MACH_RCV_VOUCHER : 0)|MACH_RCV_LARGE|((TIMEOUT_INFINITY != timeout) ? MACH_RCV_TIMEOUT : 0)|MACH_RCV_TRAILER_TYPE(MACH_MSG_TRAILER_FORMAT_0)|MACH_RCV_TRAILER_ELEMENTS(MACH_RCV_TRAILER_AV), 0, msg->msgh_size, port, timeout, MACH_PORT_NULL);
 
         // Take care of all voucher-related work right after mach_msg.
         // If we don't release the previous voucher we're going to leak it.
@@ -2279,7 +2284,7 @@ static Boolean __CFRunLoopServiceMachPort(mach_port_name_t port, mach_msg_header
             *livePort = msg ? msg->msgh_local_port : MACH_PORT_NULL;
             return true;
         }
-        if (MACH_RCV_TIMED_OUT == ret) {
+        if (MACH_RCV_TIMED_OUT == ret || (interrupt && MACH_RCV_INTERRUPTED == ret)) {
             if (!originalBuffer) free(msg);
             *buffer = NULL;
             *livePort = MACH_PORT_NULL;
@@ -2375,11 +2380,20 @@ static void __CFRunLoopTimeout(void *arg) {
 }
 
 #else
-// Without libdispatch the timeout of a run is a Mach timer port in the wait set (as before Mac OS X 10.6)
+// Without libdispatch the timeout of a run is the receive timeout of the wait itself. A Mach timer port of its own for every
+// run would cost a round trip to the server each to create it, put it in the port set, arm it, take it out and destroy it.
 struct __timeout_context {
-    mach_port_name_t timeoutPort;
     uint64_t termTSR;
 };
+
+// The receive timeout that ends a wait at the deadline of the run (UINT64_MAX: no end), rounded up to whole milliseconds so
+// that the wait is not over before it.
+static mach_msg_timeout_t __CFRunLoopTimeoutUntil(uint64_t deadline) {
+    if (UINT64_MAX == deadline) return TIMEOUT_INFINITY;
+    uint64_t now = mach_absolute_time();
+    CFTimeInterval ms = deadline > now ? ceil(__CFTSRToTimeInterval(deadline - now) * 1000.0) : 0.0;
+    return ms < (CFTimeInterval)INT32_MAX ? (mach_msg_timeout_t)ms : INT32_MAX;
+}
 #endif /* !DARLING_NO_LIBDISPATCH */
 
 /* rl, rlm are locked on entrance and exit */
@@ -2430,16 +2444,12 @@ static int32_t __CFRunLoopRun(CFRunLoopRef rl, CFRunLoopModeRef rlm, CFTimeInter
         dispatch_source_set_timer(timeout_timer, dispatch_time(1, ns_at), DISPATCH_TIME_FOREVER, 1000ULL);
         dispatch_resume(timeout_timer);
 #else
-    mach_port_name_t timeoutPort = MACH_PORT_NULL;
     struct __timeout_context *timeout_context = (struct __timeout_context *)malloc(sizeof(*timeout_context));
-    timeout_context->timeoutPort = MACH_PORT_NULL;
     if (seconds <= 0.0) { // instant timeout
         seconds = 0.0;
         timeout_context->termTSR = 0ULL;
     } else if (seconds <= TIMER_INTERVAL_LIMIT) {
         timeout_context->termTSR = startTSR + __CFTimeIntervalToTSR(seconds);
-        timeoutPort = timeout_context->timeoutPort = mk_timer_create();
-        mk_timer_arm(timeoutPort, __CFUInt64ToAbsoluteTime(timeout_context->termTSR));
 #endif /* !DARLING_NO_LIBDISPATCH */
     } else { // infinite timeout
         seconds = 9999999999.0;
@@ -2506,9 +2516,6 @@ static int32_t __CFRunLoopRun(CFRunLoopRef rl, CFRunLoopModeRef rlm, CFTimeInter
         // want these ports to get serviced.
 
         __CFPortSetInsert(dispatchPort, waitSet);
-#if DARLING_NO_LIBDISPATCH
-        if (MACH_PORT_NULL != timeoutPort) __CFPortSetInsert(timeoutPort, waitSet);
-#endif
         
 	__CFRunLoopModeUnlock(rlm);
 	__CFRunLoopUnlock(rl);
@@ -2549,7 +2556,11 @@ static int32_t __CFRunLoopRun(CFRunLoopRef rl, CFRunLoopModeRef rlm, CFTimeInter
             memset(msg_buffer, 0, sizeof(msg_buffer));
         }
         msg = (mach_msg_header_t *)msg_buffer;
+#if DARLING_NO_LIBDISPATCH
+        __CFRunLoopServiceMachPort(waitSet, &msg, sizeof(msg_buffer), &livePort, poll ? 0 : __CFRunLoopTimeoutUntil(timeout_context->termTSR), &voucherState, &voucherCopy);
+#else
         __CFRunLoopServiceMachPort(waitSet, &msg, sizeof(msg_buffer), &livePort, poll ? 0 : TIMEOUT_INFINITY, &voucherState, &voucherCopy);
+#endif
 #endif
         
         
@@ -2569,9 +2580,6 @@ static int32_t __CFRunLoopRun(CFRunLoopRef rl, CFRunLoopModeRef rlm, CFTimeInter
         // in there if this function returns.
 
         __CFPortSetRemove(dispatchPort, waitSet);
-#if DARLING_NO_LIBDISPATCH
-        if (MACH_PORT_NULL != timeoutPort) __CFPortSetRemove(timeoutPort, waitSet);
-#endif
         
         __CFRunLoopSetIgnoreWakeUps(rl);
 
@@ -2648,12 +2656,6 @@ static int32_t __CFRunLoopRun(CFRunLoopRef rl, CFRunLoopModeRef rlm, CFTimeInter
                 // Re-arm the next timer
                 __CFArmNextTimerInMode(rlm, rl);
             }
-        }
-#endif
-#if DARLING_NO_LIBDISPATCH
-        else if (MACH_PORT_NULL != timeoutPort && livePort == timeoutPort) {
-            CFRUNLOOP_WAKEUP_FOR_TIMEOUT();
-            timeout_context->termTSR = 0ULL;
         }
 #endif
 #if !DARLING_NO_LIBDISPATCH
@@ -2734,7 +2736,6 @@ static int32_t __CFRunLoopRun(CFRunLoopRef rl, CFRunLoopModeRef rlm, CFTimeInter
         free(timeout_context);
     }
 #else
-    if (MACH_PORT_NULL != timeoutPort) mk_timer_destroy(timeoutPort);
     free(timeout_context);
 #endif /* !DARLING_NO_LIBDISPATCH */
 
