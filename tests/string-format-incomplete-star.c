@@ -1,3 +1,4 @@
+// CFLAGS: -framework CoreFoundation
 // Regression test for out-of-bounds reads of the '*' width/precision argument; see string-format-incomplete-star.md.
 // Each case runs in a forked child whose default allocator puts new large blocks directly after a PROT_NONE
 // page, so reading values[-2] faults. A signal or a wrong result in the child is a FAIL.
