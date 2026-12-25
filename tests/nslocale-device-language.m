@@ -1,92 +1,50 @@
 // CFLAGS: -framework Foundation -framework CoreFoundation -fno-objc-arc
-// Guest test: +[NSLocale _deviceLanguage] returns the first entry of +preferredLanguages,
-// falling back to @"en" when +preferredLanguages is empty or nil.
+// Copyright (C) 2026 Lubos Dolezel
+//
+// +[NSLocale _deviceLanguage]: the language code of the first language in the user's global settings, which the
+// process's own -AppleLanguages argument does not change. Measured on macOS 27.3.
 #import <Foundation/Foundation.h>
+#include <spawn.h>
 #include <stdio.h>
+#include <string.h>
+#include <sys/wait.h>
 
-static int pass, total;
-
-static void expect(const char *label, int ok) {
-    total++;
-    pass += ok;
-    printf("%s %s\n", ok ? "PASS" : "FAIL", label);
-}
-
-@interface EmptyPreferredLocale : NSLocale
-@end
-@implementation EmptyPreferredLocale
-+ (NSArray *)preferredLanguages {
-    return [NSArray array];
-}
+@interface NSLocale (DeviceLanguage)
++ (NSString *)_deviceLanguage;
 @end
 
-@interface NilPreferredLocale : NSLocale
-@end
-@implementation NilPreferredLocale
-+ (NSArray *)preferredLanguages {
-    return nil;
-}
-@end
+extern char **environ;
 
-@interface EmptyStrPreferredLocale : NSLocale
-@end
-@implementation EmptyStrPreferredLocale
-+ (NSArray *)preferredLanguages {
-    return [NSArray arrayWithObject:@""];
-}
-@end
-
-@interface NonStrPreferredLocale : NSLocale
-@end
-@implementation NonStrPreferredLocale
-+ (NSArray *)preferredLanguages {
-    return [NSArray arrayWithObject:[NSNull null]];
-}
-@end
-
-@interface CustomPreferredLocale : NSLocale
-@end
-@implementation CustomPreferredLocale
-+ (NSArray *)preferredLanguages {
-    return [NSArray arrayWithObjects:@"fr-CA", @"en", nil];
-}
-@end
-
-int main(void) {
+int main(int argc, char **argv) {
     NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
+    int failures = 0;
+#define CHECK(cond, label) do { int ok = (cond); printf("%s %s\\n", ok ? "PASS" : "FAIL", label); failures += !ok; } while (0)
 
-    SEL sel = @selector(_deviceLanguage);
-    BOOL responds = [NSLocale respondsToSelector:sel];
-    expect("NSLocale responds to +_deviceLanguage", responds);
-    if (!responds) {
-        printf("%d/%d passed\n", pass, total);
-        [pool drain];
-        return 1;
+    NSArray *global = [(id)CFPreferencesCopyValue(CFSTR("AppleLanguages"), kCFPreferencesAnyApplication,
+                                                  kCFPreferencesCurrentUser, kCFPreferencesAnyHost) autorelease];
+    if (global == nil)
+        global = [NSLocale preferredLanguages];
+    NSString *expected = @"en";
+    if ([global count] > 0)
+        expected = [[[global objectAtIndex:0] componentsSeparatedByCharactersInSet:
+                     [NSCharacterSet characterSetWithCharactersInString:@"-_"]] objectAtIndex:0];
+
+    NSString *language = [NSLocale _deviceLanguage];
+    CHECK([language isEqualToString:expected], "the language code of the first global language");
+
+    if (argc == 1) {
+        // Again in a process that asks for another language
+        char *child[] = { argv[0], "-AppleLanguages", "(xx-YY)", NULL };
+        pid_t pid;
+        int status = -1;
+        fflush(stdout);
+        CHECK(posix_spawn(&pid, argv[0], NULL, NULL, child, environ) == 0 && waitpid(pid, &status, 0) == pid,
+              "start a process with -AppleLanguages");
+        CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0, "the argument does not change it");
+    } else {
+        CHECK([[[NSLocale preferredLanguages] objectAtIndex:0] hasPrefix:@"xx"], "the argument is in effect");
     }
 
-    NSString *lang = [NSLocale performSelector:sel];
-    expect("_deviceLanguage returns non-nil NSString", lang != nil && [lang isKindOfClass:[NSString class]] && [lang length] > 0);
-
-    NSArray *preferred = [NSLocale preferredLanguages];
-    NSString *expected = ([preferred count] > 0) ? [preferred objectAtIndex:0] : @"en";
-    expect("_deviceLanguage matches primary preferredLanguage or en fallback", [lang isEqualToString:expected]);
-
-    NSString *emptyLang = [EmptyPreferredLocale performSelector:sel];
-    expect("empty preferredLanguages falls back to en", [emptyLang isEqualToString:@"en"]);
-
-    NSString *nilLang = [NilPreferredLocale performSelector:sel];
-    expect("nil preferredLanguages falls back to en", [nilLang isEqualToString:@"en"]);
-
-    NSString *emptyStrLang = [EmptyStrPreferredLocale performSelector:sel];
-    expect("empty string preferredLanguages entry falls back to en", [emptyStrLang isEqualToString:@"en"]);
-
-    NSString *nonStrLang = [NonStrPreferredLocale performSelector:sel];
-    expect("non-NSString preferredLanguages entry falls back to en", [nonStrLang isEqualToString:@"en"]);
-
-    NSString *customLang = [CustomPreferredLocale performSelector:sel];
-    expect("custom preferredLanguages returns first entry", [customLang isEqualToString:@"fr-CA"]);
-
-    printf("%d/%d passed\n", pass, total);
     [pool drain];
-    return pass == total ? 0 : 1;
+    return failures != 0;
 }

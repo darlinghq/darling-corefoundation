@@ -159,6 +159,7 @@ set(cf_sources
 	NSInvocation.m
 	NSInvoke-x86.S
 	NSLocale.m
+	NSLocaleDeviceLanguage.m
 	NSMessageBuilder.m
 	NSMethodSignature.m
 	NSNull.m

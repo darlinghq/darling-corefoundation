@@ -226,23 +226,6 @@ static CFStringRef copyLanguageAndScript(CFStringRef identifier, CFStringRef *la
     return [(NSArray *)CFLocaleCopyPreferredLanguages() autorelease];
 }
 
-// Private selector called by system frameworks (for example, ImagePlayground).
-// GUESS: exact macOS edge-case behavior when AppleLanguages is empty or contains region tags
-// is unprobed; returns the primary preferred language if it is a non-empty NSString, falling
-// back to @"en".
-// Test: tests/nslocale-device-language.m
-+ (NSString *)_deviceLanguage
-{
-    NSArray *langs = [self preferredLanguages];
-    if ([langs count] > 0) {
-        id first = [langs objectAtIndex:0];
-        if ([first isKindOfClass:[NSString class]] && [first length] > 0) {
-            return [[first retain] autorelease];
-        }
-    }
-    return @"en";
-}
-
 // QUIRK: +[NSLocale mostPreferredLanguageOf:withPreferredLanguages:forUsage:options:] is a private selector (CoreUI
 // sends it). Observed on macOS 26.7.3 (tier 2, black box through the Objective-C runtime after loading CoreUI; probes
 // vd-upstream/mac-probes/cristim/r3b/p145.m and p145b.m): the entry of `available` that fits the first preferred

@@ -73,7 +73,6 @@ static BOOL str_eq_c(id a, id b) {
 }
 - (void)dealloc { free(_buf); [super dealloc]; }
 - (const char *)UTF8String { return _buf ? _buf : ""; }
-- (NSUInteger)length { return _len; }
 - (BOOL)isEqual:(id)other { return other ? str_eq_c(self, other) : NO; }
 - (BOOL)isEqualToString:(NSString *)other { return other ? str_eq_c(self, other) : NO; }
 @end
@@ -85,7 +84,6 @@ static BOOL str_eq_c(id a, id b) {
 - (oneway void)release {}
 - (id)autorelease { return self; }
 - (const char *)UTF8String { return _bytes ? _bytes : ""; }
-- (NSUInteger)length { return _len; }
 - (BOOL)isEqual:(id)other { return other ? str_eq_c((id)self, other) : NO; }
 - (BOOL)isEqualToString:(NSString *)other { return other ? str_eq_c((id)self, other) : NO; }
 @end
@@ -102,10 +100,6 @@ static BOOL str_eq_c(id a, id b) {
     [super dealloc];
 }
 - (NSUInteger)count { return _count; }
-- (id)objectAtIndex:(NSUInteger)idx {
-    if (idx >= _count) mock_die("NSArray index out of bounds");
-    return _items[idx];
-}
 - (NSUInteger)countByEnumeratingWithState:(void *)state objects:(id *)buf count:(NSUInteger)len {
     (void)buf; (void)len;
     struct { unsigned long st; id *items; unsigned long *mut; unsigned long extra[5]; } *fs = state;

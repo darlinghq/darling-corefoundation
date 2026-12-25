@@ -22,31 +22,6 @@
 }
 @end
 
-@interface MockDevLangNil : NSLocale @end
-@implementation MockDevLangNil
-+ (NSArray *)preferredLanguages { return nil; }
-@end
-
-@interface MockDevLangEmpty : NSLocale @end
-@implementation MockDevLangEmpty
-+ (NSArray *)preferredLanguages { return [[[NSArray alloc] init] autorelease]; }
-@end
-
-@interface MockDevLangEmptyStr : NSLocale @end
-@implementation MockDevLangEmptyStr
-+ (NSArray *)preferredLanguages { return [NSArray arrayWithObject:@""]; }
-@end
-
-@interface MockDevLangNonStr : NSLocale @end
-@implementation MockDevLangNonStr
-+ (NSArray *)preferredLanguages { return [NSArray arrayWithObject:[[[NSArray alloc] init] autorelease]]; }
-@end
-
-@interface MockDevLangCustom : NSLocale @end
-@implementation MockDevLangCustom
-+ (NSArray *)preferredLanguages { return [NSArray arrayWithObject:@"fr-CA"]; }
-@end
-
 static int g_pass = 0, g_fail = 0;
 static void check(int cond, const char *name) {
     if (cond) g_pass++;
@@ -147,13 +122,6 @@ int main(void) {
           g_cf_live == liveBefore,
           "mostPreferredLanguageOf: handles NULL CFArrayCreate without leak");
     g_fail_cfarray_create = 0;
-
-    /* 7. _deviceLanguage falls back to @"en" on nil/empty/invalid entries and returns first valid string */
-    check([[MockDevLangNil _deviceLanguage] isEqualToString:@"en"], "_deviceLanguage nil preferredLanguages -> en");
-    check([[MockDevLangEmpty _deviceLanguage] isEqualToString:@"en"], "_deviceLanguage empty preferredLanguages -> en");
-    check([[MockDevLangEmptyStr _deviceLanguage] isEqualToString:@"en"], "_deviceLanguage empty string entry -> en");
-    check([[MockDevLangNonStr _deviceLanguage] isEqualToString:@"en"], "_deviceLanguage non-NSString entry -> en");
-    check([[MockDevLangCustom _deviceLanguage] isEqualToString:@"fr-CA"], "_deviceLanguage returns first valid entry");
 
     mock_drain_pool();
     check(g_cf_live == 0, "no leaked CF objects");
