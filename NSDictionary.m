@@ -1798,6 +1798,16 @@ static void cfdict_set_entry(__NSCFDictionary *dict, id obj, id key, SEL cmd)
     }
 }
 
+- (BOOL)isKindOfClass:(Class)aClass
+{
+    if (aClass == [NSMutableDictionary class] && !_CFDictionaryIsMutable((CFDictionaryRef)self))
+    {
+        return NO;
+    }
+
+    return [super isKindOfClass:aClass];
+}
+
 - (NSUInteger)retainCount
 {
     return CFGetRetainCount((CFTypeRef)self);
