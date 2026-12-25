@@ -20,15 +20,18 @@ static const char *locales[] = {"en", "ja@lb=strict", "ja@lb=loose", "th", "de_D
 static const char *texts[] = {
     "Hello, world. It's 3.14 o'clock!  Second sentence?\r\nNew para\n\n",
     "\xE3\x81\xA1\xE3\x82\x87\xE3\x81\xA3\xE3\x81\xA8\xE3\x80\x80\xE3\x83\xBC\xE3\x81\x81 \xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E\xE3\x81\xAE\xE6\x96\x87",
-    "\xE0\xB8\xAA\xE0\xB8\xA7\xE0\xB8\xB1\xE0\xB8\xAA\xE0\xB8\x94\xE0\xB8\xB5\xE0\xB8\x8A\xE0\xB8\npa\xE2\x80\xA9x e\xCC\x81!",
+    "\xE0\xB8\xAA\xE0\xB8\xA7\xE0\xB8\xB1\xE0\xB8\xAA\xE0\xB8\x94\xE0\xB8\xB5\xE0\xB8\x8A\xE0\xB8\x99\npa\xE2\x80\xA9x e\xCC\x81!",
 };
 static const UBreakIteratorType kinds[] = {UBRK_CHARACTER, UBRK_WORD, UBRK_LINE, UBRK_SENTENCE, __CFSTCACHE_PARAGRAPH};
 
 // Serialise every boundary and rule status.
 static int dump(UBreakIterator *b, char *out, size_t n) {
     size_t o = 0;
-    for (int32_t p = ubrk_first(b); p != UBRK_DONE; p = ubrk_next(b))
-        o += snprintf(out + o, n - o, "%d:%d,", p, ubrk_getRuleStatus(b));
+    for (int32_t p = ubrk_first(b); p != UBRK_DONE; p = ubrk_next(b)) {
+        int w = snprintf(out + o, n - o, "%d:%d,", p, ubrk_getRuleStatus(b));
+        if (w < 0 || (size_t)w >= n - o) return 0;
+        o += (size_t)w;
+    }
     return o > 0 && o < n;
 }
 
@@ -39,8 +42,13 @@ static int check_all(void) {
     for (size_t t = 0; t < sizeof texts / sizeof *texts; t++) {
         UChar u[256];
         UErrorCode e = U_ZERO_ERROR;
-        int32_t len;
+        int32_t len = 0;
         u_strFromUTF8(u, 256, &len, texts[t], -1, &e);
+        if (U_FAILURE(e) || len <= 0) {
+            printf("UTF8 FAIL t=%zu err=%d len=%d\n", t, e, len);
+            bad++;
+            continue;
+        }
         const char *loc = kinds[k] == __CFSTCACHE_PARAGRAPH ? "" : locales[l];
         UBreakIterator *fresh = __CFSTOpenFresh(kinds[k], loc, u, len);
         UBreakIterator *c1 = __CFSTCopyBreakIterator(kinds[k], locales[l], u, len);

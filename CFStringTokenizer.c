@@ -8,6 +8,7 @@
 #include "CFBase.h"
 #include "CFRuntime.h"
 #include "CFStringTokenizer.h"
+#include <limits.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <unicode/ubrk.h>
@@ -48,7 +49,7 @@ static void __CFStringTokenizerDeallocate(CFTypeRef cf) {
 
 static Boolean __CFStringTokenizerIsValidRange(CFStringRef string, CFRange range) {
     CFIndex len = CFStringGetLength(string);
-    return range.location >= 0 && range.length >= 0 && range.location <= len && range.length <= len - range.location;
+    return range.location >= 0 && range.length >= 0 && range.length <= INT32_MAX && range.location <= len && range.length <= len - range.location;
 }
 
 static UChar *__CFStringTokenizerCopyText(CFStringRef string, CFRange range) {
