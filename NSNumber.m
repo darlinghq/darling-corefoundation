@@ -270,7 +270,8 @@ static CFComparisonResult __NSCFNumberCompareWithNumberOrBoolean(CFNumberRef num
         case kCFNumberSInt16Type:
             return @encode(SInt16);
         case kCFNumberSInt32Type:
-            return @encode(SInt32);
+            // SInt32 is a long on 32-bit, which would encode as "l"; macOS answers "i".
+            return @encode(int);
         case kCFNumberSInt64Type:
             return @encode(SInt64);
         case kCFNumberFloat32Type:
