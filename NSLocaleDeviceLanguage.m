@@ -16,7 +16,8 @@
 // Test: tests/nslocale-device-language.m
 + (NSString *)_deviceLanguage
 {
-    NSString *language = @"en";
+    // CoreFoundation does not link Foundation, so the strings are made with CF calls
+    CFStringRef language = NULL;
     CFTypeRef list = CFPreferencesCopyValue(CFSTR("AppleLanguages"), kCFPreferencesAnyApplication,
                                             kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
     // Nothing set: what the session's locale gives
@@ -29,13 +30,13 @@
             if (CFStringGetCString(first, code, sizeof(code), kCFStringEncodingUTF8)) {
                 code[strcspn(code, "-_")] = '\0';
                 if (code[0] != '\0')
-                    language = [NSString stringWithUTF8String:code];
+                    language = CFStringCreateWithCString(kCFAllocatorDefault, code, kCFStringEncodingUTF8);
             }
         }
     }
     if (list != NULL)
         CFRelease(list);
-    return language;
+    return language != NULL ? [(NSString *)language autorelease] : (NSString *)CFSTR("en");
 }
 
 @end
