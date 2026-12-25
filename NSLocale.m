@@ -236,7 +236,8 @@ static CFStringRef copyLanguageAndScript(CFStringRef identifier, CFStringRef *la
     NSArray *langs = [self preferredLanguages];
     if ([langs count] > 0) {
         id first = [langs objectAtIndex:0];
-        if ([first isKindOfClass:[NSString class]] && [first length] > 0) {
+        Class stringClass = objc_lookUpClass("NSString");
+        if (stringClass != Nil && [first isKindOfClass:stringClass] && [first length] > 0) {
             return [[first retain] autorelease];
         }
     }
