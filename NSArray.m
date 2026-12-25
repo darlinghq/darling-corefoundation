@@ -1956,6 +1956,17 @@ NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, NSBinarySearchingOp
     return nil;
 }
 
+- (instancetype)initWithObject:(id)object
+{
+    if (object == nil)
+    {
+        [self release];
+        [NSException raise:NSInvalidArgumentException format:@"*** %s: object cannot be nil", __PRETTY_FUNCTION__];
+        return nil;
+    }
+    return [self initWithObjects:&object count:1];
+}
+
 - (instancetype)initWithObjects:(id)firstObj, ...
 {
     va_list args;
