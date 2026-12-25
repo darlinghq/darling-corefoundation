@@ -97,6 +97,7 @@ extern Class class_getSuperclass(Class cls);
 }
 - (id)initWithUTF8String:(const char *)s;
 - (const char *)UTF8String;
+- (NSUInteger)length;
 - (BOOL)isEqualToString:(NSString *)other;
 @end
 
@@ -111,6 +112,7 @@ extern Class class_getSuperclass(Class cls);
 - (oneway void)release;
 - (id)autorelease;
 - (const char *)UTF8String;
+- (NSUInteger)length;
 - (BOOL)isEqual:(id)other;
 - (BOOL)isEqualToString:(NSString *)other;
 @end
@@ -122,6 +124,7 @@ extern Class class_getSuperclass(Class cls);
 }
 + (id)arrayWithObject:(id)obj;
 - (NSUInteger)count;
+- (id)objectAtIndex:(NSUInteger)idx;
 - (NSUInteger)countByEnumeratingWithState:(void *)state objects:(id *)buf count:(NSUInteger)len;
 @end
 
