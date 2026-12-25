@@ -40,6 +40,8 @@
 #if DEPLOYMENT_TARGET_MACOSX || DEPLOYMENT_TARGET_EMBEDDED || DEPLOYMENT_TARGET_EMBEDDED_MINI
 #include <dlfcn.h>
 #include <mach-o/dyld.h>
+#include <mach-o/dyld_priv.h>
+#include <mach-o/loader.h>
 #include <mach/mach.h>
 #include <crt_externs.h>
 #include <unistd.h>
@@ -1724,7 +1726,8 @@ static void _CFRelease(CFTypeRef cf) {
 #undef __kCFAllocatorTypeID_CONST
 #undef __CFGenericAssertIsCF
 
-// not sure where to put this, but this seems like as good a place as any
+// Whether the process is a Mac Catalyst application. Security, for one, sends
+// the keychain calls of such a process to the data protection keychain.
 int _CFMZEnabled() {
-	return 0;
-};
+	return dyld_get_active_platform() == PLATFORM_MACCATALYST;
+}
