@@ -135,6 +135,10 @@ static Boolean CFEqual(CFTypeRef a, CFTypeRef b) {
     if (!a || !b) return false;
     return strcmp(((const MockStr *)a)->s, ((const MockStr *)b)->s) == 0;
 }
+static Boolean CFStringHasSuffix(CFStringRef s, CFStringRef suffix) {
+    size_t n = strlen(s->s), m = strlen(suffix->s);
+    return n >= m && strcmp(s->s + n - m, suffix->s) == 0;
+}
 static CFStringRef CFCopyUserName(void) {
     g_copy_user_calls++;
     return g_mock_euid == 501 ? mk_str("alice") : mk_str("bob");
@@ -227,7 +231,8 @@ static void CFDictionaryApplyFunction(CFDictionaryRef d, void (*fn)(const void *
     for (size_t i = 0; i < d->cnt; i++) fn(d->keys[i], d->vals[i], ctx);
 }
 static Boolean _CFPreferencesDomainSynchronize(CFPreferencesDomainRef dm) { (void)dm; return true; }
-static CFURLRef _CFPreferencesURLForStandardDomain(CFStringRef dom, CFStringRef u, CFStringRef h) {
+static CFURLRef _CFPreferencesURLForStandardDomain(CFStringRef dom, CFStringRef u, CFStringRef h, CFStringRef container) {
+    (void)container;
     char buf[256];
     snprintf(buf, sizeof(buf), "%s|%s|%s", u->s, h->s, dom->s);
     return (CFURLRef)mk_str(buf);

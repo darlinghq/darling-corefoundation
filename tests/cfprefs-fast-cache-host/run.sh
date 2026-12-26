@@ -30,6 +30,8 @@ awk '
   /^static void _CFPreferencesFastCacheInsertLocked\(/ { fn=1 }
   /^static CFStringRef  _CFPreferencesCachePrefixForUserHost\(/ { fn=1 }
   /^static CFStringRef  _CFPreferencesStandardDomainCacheKey\(/ { fn=1 }
+  /^static CFPreferencesDomainRef _CFPreferencesContainerDomain\(.*;$/ { print; next }
+  /^static CFPreferencesDomainRef _CFPreferencesContainerDomain\(.*\{$/ { fn=1 }
   /^CFPreferencesDomainRef _CFPreferencesStandardDomain\(/ { fn=1 }
   /^static void __CFPreferencesPerformSynchronize\(/ { fn=1 }
   /^CF_PRIVATE Boolean _CFSynchronizeDomainCache\(/ { fn=1 }

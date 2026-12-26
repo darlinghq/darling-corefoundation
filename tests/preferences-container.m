@@ -88,7 +88,7 @@ static void testApplicationValues(void)
 	CHECK(appValue(@"flag") == nil);
 }
 
-// The global values of the container come before those of the user.
+// The global values are those of the container, not those of the user.
 static void testGlobalValues(void)
 {
 	NSString *directory = [box stringByAppendingPathComponent:@"globals/Library/Preferences"];
@@ -97,7 +97,7 @@ static void testGlobalValues(void)
 	box = [box stringByAppendingPathComponent:@"globals"];
 	for (NSString *key in @[@"DarlingTestBoth", @"DarlingTestOutside"])
 		CFPreferencesSetValue((__bridge CFStringRef)key, CFSTR("user"), kCFPreferencesAnyApplication, USER, ANY);
-	CHECK([appValue(@"DarlingTestBoth") isEqual:@"container"] && [appValue(@"DarlingTestOutside") isEqual:@"user"]);
+	CHECK([appValue(@"DarlingTestBoth") isEqual:@"container"] && appValue(@"DarlingTestOutside") == nil);
 	for (NSString *key in @[@"DarlingTestBoth", @"DarlingTestOutside"])
 		CFPreferencesSetValue((__bridge CFStringRef)key, NULL, kCFPreferencesAnyApplication, USER, ANY);
 	CFPreferencesSynchronize(kCFPreferencesAnyApplication, USER, ANY);

@@ -179,20 +179,18 @@ void CFPreferencesSetAppValue(CFStringRef key, CFTypeRef value, CFStringRef appN
 }
 
 
-// Preferences of an application that keeps them in <container>/Library/Preferences. The application's own values outside
-// the container are not looked at, the global ones are. Observed on macOS 26.7.3. Test: tests/preferences-container.m
+// Preferences of an application that keeps them in <container>/Library/Preferences. Nothing outside the container is looked
+// at, not even the global values. Observed on macOS 26.7.3. Test: tests/preferences-container.m
 CFPropertyListRef _CFPreferencesCopyAppValueWithContainer(CFStringRef key, CFStringRef appName, CFStringRef container) {
     if (!container) return CFPreferencesCopyAppValue(key, appName);
-    const struct { CFStringRef appName, host, container; } places[] = {
-        { appName, kCFPreferencesCurrentHost, container },
-        { appName, kCFPreferencesAnyHost, container },
-        { kCFPreferencesAnyApplication, kCFPreferencesCurrentHost, container },
-        { kCFPreferencesAnyApplication, kCFPreferencesAnyHost, container },
-        { kCFPreferencesAnyApplication, kCFPreferencesCurrentHost, NULL },
-        { kCFPreferencesAnyApplication, kCFPreferencesAnyHost, NULL },
+    const struct { CFStringRef appName, host; } places[] = {
+        { appName, kCFPreferencesCurrentHost },
+        { appName, kCFPreferencesAnyHost },
+        { kCFPreferencesAnyApplication, kCFPreferencesCurrentHost },
+        { kCFPreferencesAnyApplication, kCFPreferencesAnyHost },
     };
     for (size_t i = 0; i < sizeof(places) / sizeof(places[0]); i++) {
-        CFPropertyListRef value = _CFPreferencesCopyValueWithContainer(key, places[i].appName, kCFPreferencesCurrentUser, places[i].host, places[i].container);
+        CFPropertyListRef value = _CFPreferencesCopyValueWithContainer(key, places[i].appName, kCFPreferencesCurrentUser, places[i].host, container);
         if (value) return value;
     }
     return NULL;
