@@ -571,6 +571,14 @@ SINGLETON_RR()
 
 + (id)dictionary
 {
+#if __OBJC2__
+    // The Swift runtime keeps this one without retaining it, for errors without a user info.
+    if (self == [NSDictionary class])
+    {
+        extern struct { Class isa; } __NSDictionary0__struct;
+        return (id)&__NSDictionary0__struct;
+    }
+#endif
     return [[[self alloc] initWithObjects:NULL forKeys:NULL count:0] autorelease];
 }
 
