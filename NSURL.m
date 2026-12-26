@@ -2128,6 +2128,9 @@ static const CFStringRef CFURLBookmarkForFileKey = CFSTR("suitableForFile");
 // A CFURL resource value is kept as a dictionary with its string under this key.
 static const CFStringRef CFURLBookmarkURLValueKey = CFSTR("DLURL");
 
+// Present in data converted from an alias record.
+static const CFStringRef CFURLBookmarkFromAliasKey = CFSTR("fromAlias");
+
 static void CFURLBookmarkSetSInt64(CFMutableDictionaryRef record, CFStringRef key, SInt64 number)
 {
     CFNumberRef value = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt64Type, &number);
@@ -2279,6 +2282,13 @@ CFURLRef CFURLCreateByResolvingBookmarkData(CFAllocatorRef allocator, CFDataRef 
     if (record == NULL)
         return NULL;
 
+    // QUIRK: data converted from an alias record is always stale, whether it resolves or not. Not documented.
+    // Evidence: black-box observation on macOS 10.14.4 (x86_64), tier 2.
+    // Test: tests/cfurl-bookmark-alias-record.m.
+    Boolean fromAlias = CFDictionaryGetValue(record, CFURLBookmarkFromAliasKey) == kCFBooleanTrue;
+    if (fromAlias && isStale != NULL)
+        *isStale = true;
+
     CFURLRef result = NULL;
     CFStringRef urlString = CFURLBookmarkGetValue(record, CFURLBookmarkURLKey, CFStringGetTypeID());
     if (urlString != NULL)
@@ -2341,7 +2351,7 @@ CFURLRef CFURLCreateByResolvingBookmarkData(CFAllocatorRef allocator, CFDataRef 
         {
             char recorded[PATH_MAX];
             Boolean samePath = path != NULL && CFStringGetFileSystemRepresentation(path, recorded, sizeof(recorded)) && strcmp(recorded, candidates[chosen]) == 0;
-            *isStale = (knowsInode && !matched) || !samePath;
+            *isStale = fromAlias || (knowsInode && !matched) || !samePath;
         }
         result = CFURLCreateFromFileSystemRepresentation(allocator, (const UInt8 *)candidates[chosen], strlen(candidates[chosen]), S_ISDIR(chosenInfo.st_mode));
         if (result != NULL && CFDictionaryGetValue(record, CFURLBookmarkReferenceKey) == kCFBooleanTrue)
@@ -2374,6 +2384,53 @@ CFURLRef CFURLCreateByResolvingBookmarkData(CFAllocatorRef allocator, CFDataRef 
     }
     CFRelease(record);
     return result;
+}
+
+// The path an alias record names, or NULL when it cannot be read. The records Darling makes are those of
+// FSNewAlias in CarbonCore (Aliases.cpp): the 6 byte header of user type and size, a version (1), two flag
+// bytes, two 8 byte dates, the lengths of the name, the volume name and the path, then those three strings.
+// The layout of macOS alias records is not known here, so their path is not found.
+static CFStringRef CFURLBookmarkCopyAliasPath(CFDataRef alias)
+{
+    const size_t kVersionOffset = 6, kLengthsOffset = 26, kStringsOffset = 32;
+    const UInt8 *bytes = CFDataGetBytePtr(alias);
+    size_t length = (size_t)CFDataGetLength(alias);
+    uint16_t version, lengths[3];
+
+    if (length < kStringsOffset)
+        return NULL;
+    memcpy(&version, bytes + kVersionOffset, sizeof(version));
+    memcpy(lengths, bytes + kLengthsOffset, sizeof(lengths));
+    size_t pathOffset = kStringsOffset + lengths[0] + lengths[1];
+    if (version != 1 || lengths[2] == 0 || pathOffset + lengths[2] > length || bytes[pathOffset] != '/')
+        return NULL;
+    return CFStringCreateWithBytes(kCFAllocatorDefault, bytes + pathOffset, lengths[2], kCFStringEncodingUTF8, false);
+}
+
+// QUIRK: bookmark data is made for any input, also for an alias record whose item is gone or for data that
+// is no alias record; resolving it then fails. Not documented. Evidence: black-box observation on macOS
+// 10.14.4 (x86_64), tier 2. Test: tests/cfurl-bookmark-alias-record.m.
+CFDataRef CFURLCreateBookmarkDataFromAliasRecord(CFAllocatorRef allocator, CFDataRef aliasRecordDataRef)
+{
+    if (aliasRecordDataRef == NULL)
+        return NULL;
+
+    CFMutableDictionaryRef record = CFDictionaryCreateMutable(kCFAllocatorDefault, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    CFStringRef path = CFURLBookmarkCopyAliasPath(aliasRecordDataRef);
+    CFDictionarySetValue(record, CFURLBookmarkPathKey, path != NULL ? path : CFSTR(""));
+    CFDictionarySetValue(record, CFURLBookmarkFromAliasKey, kCFBooleanTrue);
+    if (path != NULL)
+        CFRelease(path);
+
+    CFDataRef list = CFPropertyListCreateData(kCFAllocatorDefault, record, kCFPropertyListBinaryFormat_v1_0, 0, NULL);
+    CFRelease(record);
+    if (list == NULL)
+        return NULL;
+    CFMutableDataRef data = CFDataCreateMutable(allocator, 0);
+    CFDataAppendBytes(data, CFURLBookmarkMagic, sizeof(CFURLBookmarkMagic));
+    CFDataAppendBytes(data, CFDataGetBytePtr(list), CFDataGetLength(list));
+    CFRelease(list);
+    return data;
 }
 
 // A bookmark of an item that does not exist is not made, and neither is one of an item whose path is not
