@@ -179,21 +179,29 @@ void CFPreferencesSetAppValue(CFStringRef key, CFTypeRef value, CFStringRef appN
 }
 
 
-// Preferences of an application that keeps them in <container>/Library/Preferences. Nothing outside the container is looked
-// at, not even the global values. Observed on macOS 26.7.3. Test: tests/preferences-container.m
+static Boolean __CFPreferencesIsContainer(CFStringRef container) {
+    return container && CFStringGetLength(container) > 0;
+}
+
+// Preferences of an application that keeps them in <container>/Library/Preferences. The search order is the usual one, but
+// the user's own and global values are only those of the container. Observed on macOS 26.7.3, where registered defaults
+// are found for every application name. Test: tests/preferences-container.m
 CFPropertyListRef _CFPreferencesCopyAppValueWithContainer(CFStringRef key, CFStringRef appName, CFStringRef container) {
-    if (!container) return CFPreferencesCopyAppValue(key, appName);
-    const struct { CFStringRef appName, host; } places[] = {
-        { appName, kCFPreferencesCurrentHost },
-        { appName, kCFPreferencesAnyHost },
-        { kCFPreferencesAnyApplication, kCFPreferencesCurrentHost },
-        { kCFPreferencesAnyApplication, kCFPreferencesAnyHost },
+    if (!__CFPreferencesIsContainer(container)) return CFPreferencesCopyAppValue(key, appName);
+    const struct { CFStringRef appName, user, host; } places[] = {
+        { appName, kCFPreferencesCurrentUser, kCFPreferencesCurrentHost },
+        { appName, kCFPreferencesCurrentUser, kCFPreferencesAnyHost },
+        { kCFPreferencesAnyApplication, kCFPreferencesCurrentUser, kCFPreferencesCurrentHost },
+        { kCFPreferencesAnyApplication, kCFPreferencesCurrentUser, kCFPreferencesAnyHost },
+        { appName, kCFPreferencesAnyUser, kCFPreferencesAnyHost },
+        { kCFPreferencesAnyApplication, kCFPreferencesAnyUser, kCFPreferencesAnyHost },
     };
     for (size_t i = 0; i < sizeof(places) / sizeof(places[0]); i++) {
-        CFPropertyListRef value = _CFPreferencesCopyValueWithContainer(key, places[i].appName, kCFPreferencesCurrentUser, places[i].host, container);
+        CFPropertyListRef value = _CFPreferencesCopyValueWithContainer(key, places[i].appName, places[i].user, places[i].host, container);
         if (value) return value;
     }
-    return NULL;
+    CFPreferencesDomainRef registration = __CFRegistrationDomainIfExists();
+    return registration ? _CFPreferencesDomainCreateValueForKey(registration, key) : NULL;
 }
 
 Boolean _CFPreferencesGetAppBooleanValueWithContainer(CFStringRef key, CFStringRef appName, CFStringRef container, Boolean *keyExistsAndHasValidFormat) {
@@ -201,7 +209,7 @@ Boolean _CFPreferencesGetAppBooleanValueWithContainer(CFStringRef key, CFStringR
 }
 
 void _CFPreferencesSetAppValueWithContainer(CFStringRef key, CFPropertyListRef value, CFStringRef appName, CFStringRef container) {
-    if (container) _CFPreferencesSetValueWithContainer(key, value, appName, kCFPreferencesCurrentUser, kCFPreferencesAnyHost, container);
+    if (__CFPreferencesIsContainer(container)) _CFPreferencesSetValueWithContainer(key, value, appName, kCFPreferencesCurrentUser, kCFPreferencesAnyHost, container);
     else CFPreferencesSetAppValue(key, value, appName);
 }
 

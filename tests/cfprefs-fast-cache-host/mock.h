@@ -135,6 +135,7 @@ static Boolean CFEqual(CFTypeRef a, CFTypeRef b) {
     if (!a || !b) return false;
     return strcmp(((const MockStr *)a)->s, ((const MockStr *)b)->s) == 0;
 }
+static CFIndex CFStringGetLength(CFStringRef s) { return (CFIndex)strlen(s->s); }
 static Boolean CFStringHasSuffix(CFStringRef s, CFStringRef suffix) {
     size_t n = strlen(s->s), m = strlen(suffix->s);
     return n >= m && strcmp(s->s + n - m, suffix->s) == 0;

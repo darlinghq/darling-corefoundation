@@ -652,6 +652,7 @@ static CFPreferencesDomainRef _CFPreferencesContainerDomain(CFStringRef domainNa
         hostName = kCFPreferencesAnyHost;
         container = NULL; // /Library/Preferences is shared
     }
+    if (container && CFStringGetLength(container) == 0) container = NULL;
     int bucket = container ? -1 : _CFPreferencesFastBucket(userName, hostName);
     _CFPrefsUID curUID = (bucket >= 0 && bucket < 2) ? _CFPreferencesCurrentUID() : 0;
     if (bucket >= 0) {
