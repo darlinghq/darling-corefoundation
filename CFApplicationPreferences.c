@@ -60,17 +60,14 @@ CFPropertyListRef CFPreferencesCopyAppValue(CFStringRef key, CFStringRef appName
     return standardPrefs ? _CFApplicationPreferencesCreateValueForKey2(standardPrefs, key) : NULL;
 }
 
-CF_EXPORT Boolean CFPreferencesAppBooleanValue(CFStringRef key, CFStringRef appName, Boolean *keyExistsAndHasValidFormat) {
-    CFPropertyListRef value;
+// Releases value.
+static Boolean __CFPreferencesBooleanValue(CFPropertyListRef value, Boolean *keyExistsAndHasValidFormat) {
     Boolean result, valid;
     CFTypeID typeID = 0;
-    CFAssert1(appName != NULL, __kCFLogAssertion, "%s(): Cannot access application preferences with a NULL application name", __PRETTY_FUNCTION__);
-    CFAssert1(key != NULL, __kCFLogAssertion, "%s(): Cannot access preferences with a NULL key", __PRETTY_FUNCTION__);
 
     if (!keyExistsAndHasValidFormat) {
         keyExistsAndHasValidFormat = &valid;
     }
-    value = CFPreferencesCopyAppValue(key, appName);
     if (!value) {
         *keyExistsAndHasValidFormat = false;
         return false;
@@ -107,6 +104,12 @@ CF_EXPORT Boolean CFPreferencesAppBooleanValue(CFStringRef key, CFStringRef appN
     }
     CFRelease(value);
     return result;
+}
+
+CF_EXPORT Boolean CFPreferencesAppBooleanValue(CFStringRef key, CFStringRef appName, Boolean *keyExistsAndHasValidFormat) {
+    CFAssert1(appName != NULL, __kCFLogAssertion, "%s(): Cannot access application preferences with a NULL application name", __PRETTY_FUNCTION__);
+    CFAssert1(key != NULL, __kCFLogAssertion, "%s(): Cannot access preferences with a NULL key", __PRETTY_FUNCTION__);
+    return __CFPreferencesBooleanValue(CFPreferencesCopyAppValue(key, appName), keyExistsAndHasValidFormat);
 }
 
 CF_PRIVATE CFIndex CFPreferencesAppIntegerValue(CFStringRef key, CFStringRef appName, Boolean *keyExistsAndHasValidFormat) {
@@ -175,6 +178,34 @@ void CFPreferencesSetAppValue(CFStringRef key, CFTypeRef value, CFStringRef appN
     }
 }
 
+
+// Preferences of an application that keeps them in <container>/Library/Preferences. The application's own values outside
+// the container are not looked at, the global ones are. Observed on macOS 26.7.3. Test: tests/preferences-container.m
+CFPropertyListRef _CFPreferencesCopyAppValueWithContainer(CFStringRef key, CFStringRef appName, CFStringRef container) {
+    if (!container) return CFPreferencesCopyAppValue(key, appName);
+    const struct { CFStringRef appName, host, container; } places[] = {
+        { appName, kCFPreferencesCurrentHost, container },
+        { appName, kCFPreferencesAnyHost, container },
+        { kCFPreferencesAnyApplication, kCFPreferencesCurrentHost, container },
+        { kCFPreferencesAnyApplication, kCFPreferencesAnyHost, container },
+        { kCFPreferencesAnyApplication, kCFPreferencesCurrentHost, NULL },
+        { kCFPreferencesAnyApplication, kCFPreferencesAnyHost, NULL },
+    };
+    for (size_t i = 0; i < sizeof(places) / sizeof(places[0]); i++) {
+        CFPropertyListRef value = _CFPreferencesCopyValueWithContainer(key, places[i].appName, kCFPreferencesCurrentUser, places[i].host, places[i].container);
+        if (value) return value;
+    }
+    return NULL;
+}
+
+Boolean _CFPreferencesGetAppBooleanValueWithContainer(CFStringRef key, CFStringRef appName, CFStringRef container, Boolean *keyExistsAndHasValidFormat) {
+    return __CFPreferencesBooleanValue(_CFPreferencesCopyAppValueWithContainer(key, appName, container), keyExistsAndHasValidFormat);
+}
+
+void _CFPreferencesSetAppValueWithContainer(CFStringRef key, CFPropertyListRef value, CFStringRef appName, CFStringRef container) {
+    if (container) _CFPreferencesSetValueWithContainer(key, value, appName, kCFPreferencesCurrentUser, kCFPreferencesAnyHost, container);
+    else CFPreferencesSetAppValue(key, value, appName);
+}
 
 static CFLock_t __CFApplicationPreferencesLock = CFLockInit; // Locks access to __CFStandardUserPreferences
 static CFMutableDictionaryRef __CFStandardUserPreferences = NULL; // Mutable dictionary; keys are app names, values are _CFApplicationPreferences 
