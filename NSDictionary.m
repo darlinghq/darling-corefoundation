@@ -551,6 +551,22 @@ SINGLETON_RR()
 
 @end
 
+// CFDictionaryContainsValue and CFDictionaryGetCountOfValue send these to a dictionary that is not CoreFoundation's
+// own, such as @{}. Test: tests/cfdictionary-values.m
+@implementation NSDictionary (CFDictionaryValues)
+
+- (NSUInteger)countForObject:(id)object
+{
+    return [[self allKeysForObject:object] count];
+}
+
+- (BOOL)containsObject:(id)object
+{
+    return [self countForObject:object] != 0;
+}
+
+@end
+
 @implementation NSDictionary (NSDictionaryCreation)
 
 + (id)dictionary
