@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 // Verify CFURLGetFSRef guards non-file URLs (even with existing disk paths),
-// empty POSIX paths, missing paths, valid ASCII paths, and relative pure 3-byte UTF-8 BMP
+// empty POSIX paths, missing paths, valid ASCII paths, URLs that are relative to a base URL, and relative pure 3-byte UTF-8 BMP
 // filenames where UTF-8 byte length equals CFStringGetMaximumSizeForEncoding().
 #import <CoreFoundation/CoreFoundation.h>
 #import <CoreServices/CoreServices.h>
@@ -66,6 +66,18 @@ int main(void) {
                 CFRelease(roundtrip);
             }
         }
+
+        // A URL that is relative to a base URL is the file that the two name together, wherever the working directory is
+        CFURLRef baseUrl = CFURLCreateWithFileSystemPath(kCFAllocatorDefault, (CFStringRef)dir, kCFURLPOSIXPathStyle, true);
+        CFURLRef partUrl = CFURLCreateWithFileSystemPathRelativeToBase(kCFAllocatorDefault, CFSTR("ascii.txt"), kCFURLPOSIXPathStyle, false, baseUrl);
+        FSRef absoluteRef;
+        check_result("relative URL with a base succeeds", CFURLGetFSRef(partUrl, &ref) && CFURLGetFSRef(asciiUrl, &absoluteRef));
+        check_result("relative URL with a base names the same file", FSCompareFSRefs(&ref, &absoluteRef) == noErr);
+        CFRelease(partUrl);
+        partUrl = CFURLCreateWithFileSystemPathRelativeToBase(kCFAllocatorDefault, CFSTR("missing.txt"), kCFURLPOSIXPathStyle, false, baseUrl);
+        check_result("missing file relative to a base returns false", !CFURLGetFSRef(partUrl, &ref));
+        CFRelease(partUrl);
+        CFRelease(baseUrl);
 
         // Pure 3-byte UTF-8 BMP relative filename: length=3, max UTF-8 size=9, actual bytes=9.
         // Fails if bufferSize is len (9 -> bufferSize-1=8 in __CFStringEncodeByteStream), succeeds with len+1 (10).

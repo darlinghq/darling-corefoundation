@@ -40,6 +40,8 @@
 #if DEPLOYMENT_TARGET_MACOSX || DEPLOYMENT_TARGET_EMBEDDED || DEPLOYMENT_TARGET_EMBEDDED_MINI
 #include <dlfcn.h>
 #include <mach-o/dyld.h>
+#include <mach-o/dyld_priv.h>
+#include <mach-o/loader.h>
 #include <mach/mach.h>
 #include <crt_externs.h>
 #include <unistd.h>
@@ -512,6 +514,8 @@ CFTypeID CFGetTypeID(CFTypeRef cf) {
 }
 
 CFStringRef CFCopyTypeIDDescription(CFTypeID type) {
+    // CoreGraphics and others use a class as the type ID, which isn't in the table.
+    if (type >= __CFRuntimeClassTableSize) return CFStringCreateWithCString(kCFAllocatorSystemDefault, class_getName((Class)type), kCFStringEncodingUTF8);
     CFAssert2((NULL != __CFRuntimeClassTable[type]) && __kCFNotATypeTypeID != type && __kCFTypeTypeID != type, __kCFLogAssertion, "%s(): type %d is not a CF type ID", __PRETTY_FUNCTION__, type);
     return CFStringCreateWithCString(kCFAllocatorSystemDefault, __CFRuntimeClassTable[type]->className, kCFStringEncodingASCII);
 }
@@ -1722,7 +1726,8 @@ static void _CFRelease(CFTypeRef cf) {
 #undef __kCFAllocatorTypeID_CONST
 #undef __CFGenericAssertIsCF
 
-// not sure where to put this, but this seems like as good a place as any
+// Whether the process is a Mac Catalyst application. Security, for one, sends
+// the keychain calls of such a process to the data protection keychain.
 int _CFMZEnabled() {
-	return 0;
-};
+	return dyld_get_active_platform() == PLATFORM_MACCATALYST;
+}

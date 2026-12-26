@@ -7,7 +7,6 @@
 
 #import "NSTimeZoneInternal.h"
 #import "NSObjectInternal.h"
-#import <Foundation/NSCache.h>
 #import "CFInternal.h"
 
 NSNotificationName const NSSystemTimeZoneDidChangeNotification = @"kCFTimeZoneSystemTimeZoneDidChangeNotification";
@@ -89,6 +88,20 @@ NSNotificationName const NSSystemTimeZoneDidChangeNotification = @"kCFTimeZoneSy
     return YES;
 }
 
+- (NSUInteger)hash
+{
+    return [[self name] hash];
+}
+
+- (BOOL)isEqual:(id)object
+{
+    if (self == object)
+        return YES;
+    if (object == nil || ![object isNSTimeZone__])
+        return NO;
+    return [self isEqualToTimeZone:(NSTimeZone *)object];
+}
+
 @end
 
 @implementation NSTimeZone (NSExtendedTimeZone)
@@ -148,8 +161,7 @@ NSNotificationName const NSSystemTimeZoneDidChangeNotification = @"kCFTimeZoneSy
 
 - (NSString *)abbreviation
 {
-    NSRequestConcreteImplementation();
-    return nil;
+    return [self abbreviationForDate:[NSDate date]];
 }
 
 - (BOOL)isDaylightSavingTime
@@ -167,9 +179,36 @@ NSNotificationName const NSSystemTimeZoneDidChangeNotification = @"kCFTimeZoneSy
     return [self nextDaylightSavingTimeTransitionAfterDate:[NSDate date]];
 }
 
+- (NSString *)description
+{
+    NSDate *now = [[NSDate alloc] init];
+    NSString *abbrev = nil;
+    NSInteger offset = 0;
+    @try {
+        abbrev = [self abbreviationForDate:now];
+        offset = [self secondsFromGMTForDate:now];
+    } @finally {
+        [now release];
+    }
+    CFStringRef description = CFStringCreateWithFormat(kCFAllocatorDefault, NULL, CFSTR("%@ (%@) %ld"), [self name], abbrev, (long)offset);
+    return [(NSString *)description autorelease];
+}
+
 - (BOOL)isEqualToTimeZone:(NSTimeZone *)aTimeZone
 {
-    return [[self name] isEqualToString:[aTimeZone name]] && [[self data] isEqualToData:[aTimeZone data]];
+    if (self == aTimeZone)
+        return YES;
+    if (aTimeZone == nil)
+        return NO;
+
+    NSString *n1 = [self name];
+    NSString *n2 = [aTimeZone name];
+    if (!(n1 == n2 || (n1 != nil && n2 != nil && [n1 isEqualToString:n2])))
+        return NO;
+
+    NSData *d1 = [self data];
+    NSData *d2 = [aTimeZone data];
+    return (d1 == d2 || (d1 != nil && d2 != nil && [d1 isEqualToData:d2]));
 }
 
 - (NSString *)localizedName:(NSTimeZoneNameStyle)style locale:(NSLocale *)locale
@@ -185,7 +224,7 @@ NSNotificationName const NSSystemTimeZoneDidChangeNotification = @"kCFTimeZoneSy
 
 + (id)timeZoneWithName:(NSString *)tzName
 {
-    return [[[NSTimeZone alloc] initWithName:tzName] autorelease];
+    return [[[self alloc] initWithName:tzName] autorelease];
 }
 
 + (id)timeZoneWithName:(NSString *)tzName data:(NSData *)aData
@@ -200,12 +239,24 @@ NSNotificationName const NSSystemTimeZoneDidChangeNotification = @"kCFTimeZoneSy
 
 + (id)timeZoneWithAbbreviation:(NSString *)abbreviation
 {
-    CFStringRef name = CFDictionaryGetValue((CFDictionaryRef)[NSTimeZone abbreviationDictionary], abbreviation);
-    if (name != nil)
-    {
-        return [[[self alloc] initWithName:(NSString *)name] autorelease];
+    if (abbreviation == nil)
+        return nil;
+
+    CFDictionaryRef dict = CFTimeZoneCopyAbbreviationDictionary();
+    if (dict == NULL)
+        return nil;
+
+    id result = nil;
+    @try {
+        CFStringRef name = CFDictionaryGetValue(dict, (CFStringRef)abbreviation);
+        if (name != NULL)
+        {
+            result = [[[self alloc] initWithName:(NSString *)name] autorelease];
+        }
+    } @finally {
+        CFRelease(dict);
     }
-    return nil;
+    return result;
 }
 
 
@@ -227,8 +278,6 @@ NSNotificationName const NSSystemTimeZoneDidChangeNotification = @"kCFTimeZoneSy
 
 @implementation __NSPlaceholderTimeZone
 
-static NSCache *tzCache = nil;
-
 + (id)immutablePlaceholder
 {
     static __CFOnceToken once = 0L;
@@ -237,14 +286,6 @@ static NSCache *tzCache = nil;
         placeholder = [__NSPlaceholderTimeZone alloc];
     CF_ONCE_END(once);
     return placeholder;
-}
-
-+ (void)initialize
-{
-    static __CFOnceToken once = 0L;
-    CF_ONCE_BEGIN(once)
-        tzCache = [[NSCache alloc] init];
-    CF_ONCE_END(once);
 }
 
 - (NSDate *)nextDaylightSavingTimeTransitionAfterDate:(NSDate *)aDate
@@ -296,18 +337,10 @@ SINGLETON_RR()
     return nil;
 }
 
-static NSTimeZone *NSTimeZoneCacheFind(NSString *name)
-{
-    return [tzCache objectForKey:name];
-}
-
-static void NSTimeZoneCacheAdd(NSString *name, NSTimeZone *tz)
-{
-    [tzCache setObject:tz forKey:name cost:[[tz data] length]];
-}
-
 - (id)initWithName:(NSString *)name
 {
+    if (name == nil)
+        return nil;
     return (id)CFTimeZoneCreateWithName(kCFAllocatorDefault, (CFStringRef)name, YES);
 }
 
@@ -318,14 +351,10 @@ static void NSTimeZoneCacheAdd(NSString *name, NSTimeZone *tz)
 
 - (id)__initWithName:(NSString *)name data:(NSData *)data cache:(BOOL)shouldCache
 {
-    NSTimeZone *tz = (NSTimeZone *)CFTimeZoneCreate(kCFAllocatorDefault, (CFStringRef)name, (CFDataRef)data);
-    
-    if (tz != NULL && shouldCache)
-    {
-        NSTimeZoneCacheAdd(name, tz);
-    }
-
-    return (id)tz;
+    if (name == nil || data == nil)
+        return nil;
+    (void)shouldCache;
+    return (id)CFTimeZoneCreate(kCFAllocatorDefault, (CFStringRef)name, (CFDataRef)data);
 }
 
 @end
@@ -334,7 +363,23 @@ static void NSTimeZoneCacheAdd(NSString *name, NSTimeZone *tz)
 
 - (NSString *)localizedName:(NSTimeZoneNameStyle)style locale:(NSLocale *)locale
 {
-    return [(NSString *)CFTimeZoneCopyLocalizedName((CFTimeZoneRef)self, (CFTimeZoneNameStyle)style, (CFLocaleRef)locale) autorelease];
+    CFLocaleRef cfLocale = (CFLocaleRef)locale;
+    BOOL releaseLocale = NO;
+    if (cfLocale == NULL)
+    {
+        cfLocale = CFLocaleCopyCurrent();
+        if (cfLocale == NULL)
+            return nil;
+        releaseLocale = YES;
+    }
+    CFStringRef res = NULL;
+    @try {
+        res = CFTimeZoneCopyLocalizedName((CFTimeZoneRef)self, (CFTimeZoneNameStyle)style, cfLocale);
+    } @finally {
+        if (releaseLocale)
+            CFRelease(cfLocale);
+    }
+    return [(NSString *)res autorelease];
 }
 
 - (NSDate *)nextDaylightSavingTimeTransitionAfterDate:(NSDate *)aDate
@@ -343,14 +388,30 @@ static void NSTimeZoneCacheAdd(NSString *name, NSTimeZone *tz)
     return (time == 0) ? nil : [NSDate dateWithTimeIntervalSinceReferenceDate:time];
 }
 
+- (NSDate *)nextDaylightSavingTimeTransition
+{
+    CFAbsoluteTime time = CFTimeZoneGetNextDaylightSavingTimeTransition((CFTimeZoneRef)self, CFAbsoluteTimeGetCurrent());
+    return (time == 0.0) ? nil : [NSDate dateWithTimeIntervalSinceReferenceDate:time];
+}
+
 - (NSTimeInterval)daylightSavingTimeOffsetForDate:(NSDate *)aDate
 {
     return CFTimeZoneGetDaylightSavingTimeOffset((CFTimeZoneRef)self, [aDate timeIntervalSinceReferenceDate]);
 }
 
+- (NSTimeInterval)daylightSavingTimeOffset
+{
+    return CFTimeZoneGetDaylightSavingTimeOffset((CFTimeZoneRef)self, CFAbsoluteTimeGetCurrent());
+}
+
 - (BOOL)isDaylightSavingTimeForDate:(NSDate *)aDate
 {
     return CFTimeZoneIsDaylightSavingTime((CFTimeZoneRef)self, [aDate timeIntervalSinceReferenceDate]);
+}
+
+- (BOOL)isDaylightSavingTime
+{
+    return CFTimeZoneIsDaylightSavingTime((CFTimeZoneRef)self, CFAbsoluteTimeGetCurrent()) ? YES : NO;
 }
 
 - (NSString *)abbreviationForDate:(NSDate *)aDate
@@ -366,18 +427,33 @@ static void NSTimeZoneCacheAdd(NSString *name, NSTimeZone *tz)
 
 - (NSString *)description
 {
-    CFStringRef description = CFStringCreateWithFormat(kCFAllocatorDefault, NULL, CFSTR("%@ (%@) %d"), [self name], [self abbreviation], [self secondsFromGMT]);
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    CFStringRef abbrev = CFTimeZoneCopyAbbreviation((CFTimeZoneRef)self, now);
+    CFStringRef description = NULL;
+    @try {
+        long offset = (long)CFTimeZoneGetSecondsFromGMT((CFTimeZoneRef)self, now);
+        description = CFStringCreateWithFormat(kCFAllocatorDefault, NULL, CFSTR("%@ (%@) %ld"), [self name], abbrev, offset);
+    } @finally {
+        if (abbrev != NULL)
+            CFRelease(abbrev);
+    }
     return [(NSString *)description autorelease];
 }
 
 - (NSString *)abbreviation
 {
-    return [self abbreviationForDate:[NSDate date]];
+    CFStringRef abbreviation = CFTimeZoneCopyAbbreviation((CFTimeZoneRef)self, CFAbsoluteTimeGetCurrent());
+    return [(NSString *)abbreviation autorelease];
 }
 
 - (NSInteger)secondsFromGMTForDate:(NSDate *)aDate
 {
     return CFTimeZoneGetSecondsFromGMT((CFTimeZoneRef)self, [aDate timeIntervalSinceReferenceDate]);
+}
+
+- (NSInteger)secondsFromGMT
+{
+    return (NSInteger)CFTimeZoneGetSecondsFromGMT((CFTimeZoneRef)self, CFAbsoluteTimeGetCurrent());
 }
 
 - (NSData *)data
@@ -422,11 +498,23 @@ static void NSTimeZoneCacheAdd(NSString *name, NSTimeZone *tz)
 
 - (BOOL)isEqual:(id)obj
 {
+    if (self == obj)
+    {
+        return YES;
+    }
     if (obj == nil)
     {
         return NO;
     }
-    return CFEqual((CFTypeRef)self, (CFTypeRef)obj);
+    if ([obj class] == [self class])
+    {
+        return CFEqual((CFTypeRef)self, (CFTypeRef)obj) ? YES : NO;
+    }
+    if ([obj isNSTimeZone__])
+    {
+        return [self isEqualToTimeZone:(NSTimeZone *)obj];
+    }
+    return NO;
 }
 
 @end

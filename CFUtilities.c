@@ -286,15 +286,20 @@ static CFDictionaryRef _CFCopyVersionDictionary(CFStringRef path) {
     return (CFDictionaryRef)plist;
 }
 
-CFStringRef CFCopySystemVersionString(void) {
+CFStringRef _CFCopySystemVersionDictionaryValue(CFStringRef key) {
+    if (!key) return NULL;
     CFStringRef versionString;
     CFDictionaryRef dict = _CFCopyServerVersionDictionary();
     if (!dict) dict = _CFCopySystemVersionDictionary();
     if (!dict) return NULL;
-    versionString = (CFStringRef)CFDictionaryGetValue(dict, CFSTR("FullVersionString"));
+    versionString = (CFStringRef)CFDictionaryGetValue(dict, key);
     if (versionString) CFRetain(versionString);
     CFRelease(dict);
     return versionString;
+}
+
+CFStringRef CFCopySystemVersionString(void) {
+    return _CFCopySystemVersionDictionaryValue(CFSTR("FullVersionString"));
 }
 
 // Obsolete: These two functions cache the dictionaries to avoid calling _CFCopyVersionDictionary() more than once per dict desired
@@ -319,6 +324,16 @@ CFDictionaryRef _CFCopySystemVersionDictionary(void) {
     CFStringRef path = copySystemVersionPath(CFSTR("/System/Library/CoreServices/SystemVersion.plist"));
     CFPropertyListRef plist = _CFCopyVersionDictionary(path);
     CFRelease(path);
+    return (CFDictionaryRef)plist;
+}
+
+CFDictionaryRef _CFCopySystemVersionPlatformDictionary(void) {
+    CFStringRef path = copySystemVersionPath(CFSTR("/System/Library/CoreServices/.SystemVersionPlatform.plist"));
+    CFPropertyListRef plist = _CFCopyVersionDictionary(path);
+    CFRelease(path);
+    if (!plist) {
+        plist = _CFCopySystemVersionDictionary();
+    }
     return (CFDictionaryRef)plist;
 }
 

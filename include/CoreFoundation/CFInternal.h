@@ -897,6 +897,11 @@ CF_PRIVATE void __CFAttributedStringInitialize(void);
 // NULL when the domain has none or it gives nil. Defined in NSError.m.
 CF_PRIVATE CFTypeRef _CFErrorCopyValueFromProvider(CFErrorRef err, CFStringRef key);
 
+// Per-URL resource property cache owned by Darling's CFURL/NSURL property APIs,
+// kept separate from url->_resourceInfo (which belongs to CoreServicesInternal).
+CF_PRIVATE CFMutableDictionaryRef __CFURLCopyPropertyCache(CFURLRef url);
+CF_PRIVATE CFMutableDictionaryRef __CFURLCopyOrInstallPropertyCache(CFURLRef url, CFMutableDictionaryRef candidate);
+
 CF_EXTERN_C_END
 
 #endif /* ! __COREFOUNDATION_CFINTERNAL__ */

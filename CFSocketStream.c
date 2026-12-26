@@ -31,6 +31,9 @@
 #include "CFInternal.h"
 #include "CFStreamInternal.h"
 #include "CFStreamPriv.h"
+#include <limits.h>
+#include <sys/socket.h>
+#include <unistd.h>
 
 #if DEPLOYMENT_TARGET_MACOSX || DEPLOYMENT_TARGET_EMBEDDED
 // On Mach these live in CF for historical reasons, even though they are declared in CFNetwork
@@ -256,4 +259,38 @@ CF_PRIVATE CFErrorRef _CFErrorFromStreamError(CFAllocatorRef alloc, CFStreamErro
         }
     }
     return result;
+}
+
+// A bound pair is the two ends of a local socket: what is written to one stream is read from the other. The
+// socket's buffer is what holds data in transit.
+void CFStreamCreateBoundPair(CFAllocatorRef alloc, CFReadStreamRef *readStream, CFWriteStreamRef *writeStream,
+                             CFIndex transferBufferSize) {
+    if (readStream)
+        *readStream = NULL;
+    if (writeStream)
+        *writeStream = NULL;
+
+    int fds[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, fds) != 0)
+        return;
+
+    if (transferBufferSize > 0) {
+        int size = transferBufferSize > INT_MAX ? INT_MAX : (int)transferBufferSize;
+        setsockopt(fds[0], SOL_SOCKET, SO_RCVBUF, &size, sizeof(size));
+        setsockopt(fds[1], SOL_SOCKET, SO_SNDBUF, &size, sizeof(size));
+    }
+
+    if (readStream)
+        CFStreamCreatePairWithSocket(alloc, fds[0], readStream, NULL);
+    if (writeStream)
+        CFStreamCreatePairWithSocket(alloc, fds[1], NULL, writeStream);
+
+    if (readStream && *readStream)
+        CFReadStreamSetProperty(*readStream, kCFStreamPropertyShouldCloseNativeSocket, kCFBooleanTrue);
+    else
+        close(fds[0]);
+    if (writeStream && *writeStream)
+        CFWriteStreamSetProperty(*writeStream, kCFStreamPropertyShouldCloseNativeSocket, kCFBooleanTrue);
+    else
+        close(fds[1]);
 }

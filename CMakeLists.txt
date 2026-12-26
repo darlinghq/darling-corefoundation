@@ -103,6 +103,7 @@ set(cf_c_sources
 	CFURLAccess.c
 	CFURL.c
 	CFURLConstants.c
+	CFURLResourceKeys.c
 	CFUserNotification.c
 	CFUtilities.c
 	CFUUID.c
@@ -158,6 +159,7 @@ set(cf_sources
 	NSInvocation.m
 	NSInvoke-x86.S
 	NSLocale.m
+	NSLocaleDeviceLanguage.m
 	NSMessageBuilder.m
 	NSMethodSignature.m
 	NSNull.m

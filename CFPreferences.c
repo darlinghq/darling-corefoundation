@@ -39,8 +39,11 @@
 #include <CoreFoundation/CFPriv.h>
 #include "CFInternal.h"
 #include <sys/stat.h>
-#if DEPLOYMENT_TARGET_MACOSX
+#if DEPLOYMENT_TARGET_MACOSX || DEPLOYMENT_TARGET_EMBEDDED || DEPLOYMENT_TARGET_EMBEDDED_MINI || DEPLOYMENT_TARGET_LINUX || DEPLOYMENT_TARGET_FREEBSD
 #include <unistd.h>
+extern void __CFGetUGIDs(uid_t *euid, gid_t *egid);
+#endif
+#if DEPLOYMENT_TARGET_MACOSX
 #include <CoreFoundation/CFUUID.h>
 #endif
 
@@ -277,7 +280,52 @@ Boolean __CFPreferencesShouldWriteXML(void) {
 
 static CFLock_t domainCacheLock = CFLockInit;
 static CFMutableDictionaryRef  domainCache = NULL; // mutable
+static CFMutableDictionaryRef  domainCacheFast[3] = { NULL, NULL, NULL };
+#if DEPLOYMENT_TARGET_MACOSX || DEPLOYMENT_TARGET_EMBEDDED || DEPLOYMENT_TARGET_EMBEDDED_MINI || DEPLOYMENT_TARGET_LINUX || DEPLOYMENT_TARGET_FREEBSD
+typedef uid_t _CFPrefsUID;
+#else
+typedef unsigned int _CFPrefsUID;
+#endif
+static _CFPrefsUID domainCacheFastUID[2] = { 0, 0 };
+static Boolean domainCacheFastUIDSet[2] = { false, false };
 static Boolean domainCacheExitHandlerInstalled = false;
+
+static inline _CFPrefsUID _CFPreferencesCurrentUID(void) {
+#if DEPLOYMENT_TARGET_MACOSX || DEPLOYMENT_TARGET_EMBEDDED || DEPLOYMENT_TARGET_EMBEDDED_MINI || DEPLOYMENT_TARGET_LINUX || DEPLOYMENT_TARGET_FREEBSD
+    uid_t euid = 0;
+    __CFGetUGIDs(&euid, NULL);
+    return euid ? euid : getuid();
+#else
+    return 0;
+#endif
+}
+
+static inline int _CFPreferencesFastBucket(CFStringRef userName, CFStringRef hostName) {
+    if (userName == kCFPreferencesCurrentUser && hostName == kCFPreferencesAnyHost) return 0;
+    if (userName == kCFPreferencesCurrentUser && hostName == kCFPreferencesCurrentHost) return 1;
+    if (userName == kCFPreferencesAnyUser && hostName == kCFPreferencesAnyHost) return 2;
+    return -1;
+}
+
+static void _CFPreferencesFastCacheInsertLocked(int bucket, _CFPrefsUID curUID, CFStringRef domainName, CFPreferencesDomainRef domain) {
+    if (bucket < 0 || !domainName || !domain) return;
+    if (bucket < 2 && domainCacheFastUIDSet[bucket] && domainCacheFastUID[bucket] != curUID) return;
+    CFAllocatorRef alloc = __CFPreferencesAllocator();
+    if (!domainCacheFast[bucket]) {
+        domainCacheFast[bucket] = CFDictionaryCreateMutable(alloc, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    }
+    if (!domainCacheFast[bucket]) return;
+    // Manual copy skips insertion cleanly on OOM instead of passing NULL into CFBasicHash.
+    CFStringRef keyCopy = CFStringCreateCopy(alloc, domainName);
+    if (keyCopy) {
+        CFDictionarySetValue(domainCacheFast[bucket], keyCopy, domain);
+        CFRelease(keyCopy);
+        if (bucket < 2) {
+            domainCacheFastUID[bucket] = curUID;
+            domainCacheFastUIDSet[bucket] = true;
+        }
+    }
+}
 
 // A change is stored with the domain's file as soon as it is made (see the file-backed domain), as the
 // preferences daemon of macOS keeps it for the application. What could not be written then (the file or its
@@ -566,13 +614,28 @@ static CFURLRef _CFPreferencesURLForStandardDomain(CFStringRef domainName, CFStr
 }
 
 CFPreferencesDomainRef _CFPreferencesStandardDomain(CFStringRef  domainName, CFStringRef  userName, CFStringRef  hostName) {
+    if (!domainName) return NULL;
     CFPreferencesDomainRef domain;
     CFStringRef  domainKey;
     Boolean shouldReleaseDomain = true;
     // The any-user domains live in /Library/Preferences whichever host is
     // named, so both selectors must reach the same cached domain.
     if (userName == kCFPreferencesAnyUser) hostName = kCFPreferencesAnyHost;
-     domainKey = _CFPreferencesStandardDomainCacheKey(domainName, userName, hostName);
+    int bucket = _CFPreferencesFastBucket(userName, hostName);
+    _CFPrefsUID curUID = (bucket >= 0 && bucket < 2) ? _CFPreferencesCurrentUID() : 0;
+    if (bucket >= 0) {
+        __CFLock(&domainCacheLock);
+        if (domainCacheFast[bucket] && (bucket == 2 || (domainCacheFastUIDSet[bucket] && domainCacheFastUID[bucket] == curUID))) {
+            domain = (CFPreferencesDomainRef)CFDictionaryGetValue(domainCacheFast[bucket], domainName);
+            if (domain) {
+                __CFUnlock(&domainCacheLock);
+                return domain;
+            }
+        }
+        __CFUnlock(&domainCacheLock);
+    }
+    domainKey = _CFPreferencesStandardDomainCacheKey(domainName, userName, hostName);
+    if (!domainKey) return NULL;
     __CFLock(&domainCacheLock);
     if (!domainCache) {
         CFAllocatorRef alloc = __CFPreferencesAllocator();
@@ -583,6 +646,9 @@ CFPreferencesDomainRef _CFPreferencesStandardDomain(CFStringRef  domainName, CFS
         atexit(__CFPreferencesSynchronizeAtExit);
     }
     domain = (CFPreferencesDomainRef)CFDictionaryGetValue(domainCache, domainKey);
+    if (domain && bucket >= 0) {
+        _CFPreferencesFastCacheInsertLocked(bucket, curUID, domainName, domain);
+    }
     __CFUnlock(&domainCacheLock);
     if (!domain) {
         // Domain's not in the cache; load from permanent storage
@@ -608,6 +674,9 @@ CFPreferencesDomainRef _CFPreferencesStandardDomain(CFStringRef  domainName, CFS
             } else {
                 // We must not have found the domain in the cache, so it's ok for us to put this in.
                 CFDictionarySetValue(domainCache, domainKey, domain);                
+            }
+            if (bucket >= 0) {
+                _CFPreferencesFastCacheInsertLocked(bucket, curUID, domainName, domain);
             }
             if(shouldReleaseDomain) CFRelease(domain);
         }
@@ -636,6 +705,14 @@ CF_PRIVATE Boolean _CFSynchronizeDomainCache(void) {
 CF_PRIVATE void _CFPreferencesPurgeDomainCache(void) {
     _CFSynchronizeDomainCache();
     __CFLock(&domainCacheLock);
+    for (int i = 0; i < 3; i++) {
+        if (domainCacheFast[i]) {
+            CFRelease(domainCacheFast[i]);
+            domainCacheFast[i] = NULL;
+        }
+    }
+    domainCacheFastUIDSet[0] = false;
+    domainCacheFastUIDSet[1] = false;
     if (domainCache) {
         CFRelease(domainCache);
         domainCache = NULL;

@@ -176,6 +176,10 @@ CF_PRIVATE
 
 + (NSCharacterSet *)characterSetWithCharactersInString:(NSString *)string
 {
+    if (string == nil)
+    {
+        return nil;
+    }
     return [(NSCharacterSet *)CFCharacterSetCreateWithCharactersInString(kCFAllocatorDefault, (CFStringRef)string) autorelease];
 }
 
@@ -186,7 +190,12 @@ CF_PRIVATE
 
 + (NSCharacterSet *)characterSetWithContentsOfFile:(NSString *)path
 {
-    return [self characterSetWithBitmapRepresentation:[NSData dataWithContentsOfMappedFile:path]];
+    NSData *data = [NSData dataWithContentsOfMappedFile:path];
+    if (data == nil)
+    {
+        return nil;
+    }
+    return [self characterSetWithBitmapRepresentation:data];
 }
 
 // self is a plain placeholder instance: [[NSMutableCharacterSet alloc] init] is an empty set that can be changed
@@ -274,6 +283,10 @@ static CFCharacterSetRef CreateCharacterSetFromArchive(NSCoder *coder)
             return NULL;
         }
         CFDataRef data = CFDataCreate(kCFAllocatorDefault, bytes, length);
+        if (data == NULL)
+        {
+            return NULL;
+        }
         CFCharacterSetRef set = CFCharacterSetCreateWithBitmapRepresentation(kCFAllocatorDefault, data);
         CFRelease(data);
         return set;
@@ -287,7 +300,12 @@ static CFCharacterSetRef CreateCharacterSetFromArchive(NSCoder *coder)
         {
             return NULL;
         }
-        set = (CFCharacterSetRef)CFRetain(CFCharacterSetGetPredefined((CFCharacterSetPredefinedSet)identifier));
+        CFCharacterSetRef predefined = CFCharacterSetGetPredefined((CFCharacterSetPredefinedSet)identifier);
+        if (predefined == NULL)
+        {
+            return NULL;
+        }
+        set = (CFCharacterSetRef)CFRetain(predefined);
     }
     else if ([coder containsValueForKey:@"NSRange"])
     {
@@ -302,12 +320,17 @@ static CFCharacterSetRef CreateCharacterSetFromArchive(NSCoder *coder)
     }
     else if ([coder containsValueForKey:@"NSString"])
     {
-        NSString *string = [coder decodeObjectOfClass:objc_lookUpClass("NSString") forKey:@"NSString"];
+        Class stringClass = objc_lookUpClass("NSString");
+        NSString *string = [coder decodeObjectOfClass:stringClass forKey:@"NSString"];
         // QUIRK: the empty set is archived with a nil string under NSString, so a nil value
         // is an empty set unless decoding failed (a coder that records failures says so).
         // Not documented. Evidence: black-box observation on macOS 26.7.3 (tier 2), MC26.13.
         // Test: test_quirk_empty_string_set_stores_nil_string in tests/nscharacterset-secure-coding.m
         if (string == nil && [coder respondsToSelector:@selector(error)] && [(id)coder error] != nil)
+        {
+            return NULL;
+        }
+        if (string != nil && ![string isKindOfClass:stringClass])
         {
             return NULL;
         }
@@ -322,6 +345,10 @@ static CFCharacterSetRef CreateCharacterSetFromArchive(NSCoder *coder)
         return NULL;
     }
 
+    if (set == NULL)
+    {
+        return NULL;
+    }
     if ([coder decodeBoolForKey:@"NSIsInverted"])
     {
         CFCharacterSetRef inverted = CFCharacterSetCreateInvertedSet(kCFAllocatorDefault, set);
@@ -647,6 +674,10 @@ static CFCharacterSetRef CreateCharacterSetFromArchive(NSCoder *coder)
 
 - (void)formIntersectionWithCharacterSet:(NSCharacterSet *)other
 {
+    if (other == nil)
+    {
+        return;
+    }
     if (__CFCharacterSetIsMutable((CFCharacterSetRef)self))
     {
         CFCharacterSetIntersect((CFMutableCharacterSetRef)self, (CFCharacterSetRef)other);
@@ -655,6 +686,10 @@ static CFCharacterSetRef CreateCharacterSetFromArchive(NSCoder *coder)
 
 - (void)formUnionWithCharacterSet:(NSCharacterSet *)other
 {
+    if (other == nil)
+    {
+        return;
+    }
     if (__CFCharacterSetIsMutable((CFCharacterSetRef)self))
     {
         CFCharacterSetUnion((CFMutableCharacterSetRef)self, (CFCharacterSetRef)other);
@@ -663,6 +698,10 @@ static CFCharacterSetRef CreateCharacterSetFromArchive(NSCoder *coder)
 
 - (void)removeCharactersInString:(NSString *)string
 {
+    if (string == nil)
+    {
+        return;
+    }
     if (__CFCharacterSetIsMutable((CFCharacterSetRef)self))
     {
         CFCharacterSetRemoveCharactersInString((CFMutableCharacterSetRef)self, (CFStringRef)string);
@@ -671,6 +710,10 @@ static CFCharacterSetRef CreateCharacterSetFromArchive(NSCoder *coder)
 
 - (void)addCharactersInString:(NSString *)string
 {
+    if (string == nil)
+    {
+        return;
+    }
     if (__CFCharacterSetIsMutable((CFCharacterSetRef)self))
     {
         CFCharacterSetAddCharactersInString((CFMutableCharacterSetRef)self, (CFStringRef)string);
@@ -710,6 +753,10 @@ static CFCharacterSetRef CreateCharacterSetFromArchive(NSCoder *coder)
 
 - (BOOL)isSupersetOfSet:(id)other
 {
+    if (other == nil)
+    {
+        return NO;
+    }
     return CFCharacterSetIsSupersetOfSet((CFCharacterSetRef)self, (CFCharacterSetRef)other);
 }
 
@@ -765,6 +812,10 @@ static CFCharacterSetRef CreateCharacterSetFromArchive(NSCoder *coder)
 
 - (BOOL)isEqual:(id)other
 {
+    if (other == self)
+    {
+        return YES;
+    }
     if (other == nil)
     {
         return NO;

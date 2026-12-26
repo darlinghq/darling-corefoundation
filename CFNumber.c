@@ -332,21 +332,33 @@ static void cvtSInt128ToFloat64(Float64 *out, const CFSInt128Struct *in) {
 static void cvtFloat64ToSInt128(CFSInt128Struct *out, const Float64 *in) {
     CFSInt128Struct i;
     Float64 d = *in;
-    if (d < FLOAT_NEGATIVE_2_TO_THE_127) {
+    if (isnan(d)) {
+	i.high = 0;
+	i.low = 0;
+	*out = i;
+	return;
+    }
+    if (d <= FLOAT_NEGATIVE_2_TO_THE_127) {
 	i.high = 0x8000000000000000LL;
 	i.low = 0x0000000000000000ULL;
 	*out = i;
 	return;
     }
-    if (FLOAT_POSITIVE_2_TO_THE_127<= d) {
+    if (FLOAT_POSITIVE_2_TO_THE_127 <= d) {
 	i.high = 0x7fffffffffffffffLL;
 	i.low = 0xffffffffffffffffULL;
 	*out = i;
 	return;
     }
-    Float64 t = floor(d / FLOAT_POSITIVE_2_TO_THE_64);
+    // Work on magnitude so (a - t * 2^64) stays exact and in [0, 2^64);
+    // negative small doubles like -0.1 would otherwise round up to 2^64.
+    Float64 a = fabs(d);
+    Float64 t = floor(a / FLOAT_POSITIVE_2_TO_THE_64);
     i.high = (int64_t)t;
-    i.low = (uint64_t)(d - t * FLOAT_POSITIVE_2_TO_THE_64);
+    i.low = (uint64_t)(a - t * FLOAT_POSITIVE_2_TO_THE_64);
+    if (d < 0.0) {
+	neg128(&i, &i);
+    }
     *out = i;
 }
 
@@ -1034,7 +1046,10 @@ CFTypeID CFNumberGetTypeID(void) {
 #define MinCachedInt (-1)
 #define MaxCachedInt (12)
 #define NotToBeCached (MinCachedInt - 1)
-static CFNumberRef __CFNumberCache[MaxCachedInt - MinCachedInt + 1] = {NULL};	// Storing CFNumberRefs for range MinCachedInt..MaxCachedInt
+#define CachedIntTypes (kCFNumberSInt64Type - kCFNumberSInt8Type + 1)
+// Storing CFNumberRefs for range MinCachedInt..MaxCachedInt, one set per integer type: a number keeps the type it
+// was created with, so that CFNumberGetType() and -objCType give the same answer for small values as for others.
+static CFNumberRef __CFNumberCache[CachedIntTypes][MaxCachedInt - MinCachedInt + 1] = {{NULL}};
 
 CFNumberRef CFNumberCreate(CFAllocatorRef allocator, CFNumberType type, const void *valuePtr) {
     __CFAssertIsValidNumberType(type);
@@ -1050,6 +1065,7 @@ CFNumberRef CFNumberCreate(CFAllocatorRef allocator, CFNumberType type, const vo
     // regardless of allocator, since that is what has always
     // been done (and now must for compatibility).
     int64_t valToBeCached = NotToBeCached;
+    CFNumberRef *cacheSlot = NULL;
 
     if (__CFNumberTypeTable[type].floatBit) {
 	CFNumberRef cached = NULL;
@@ -1071,7 +1087,8 @@ CFNumberRef CFNumberCreate(CFAllocatorRef allocator, CFNumberType type, const vo
 	case kCFNumberSInt64Type:  {int64_t val = *(int64_t *)valuePtr; if (MinCachedInt <= val && val <= MaxCachedInt) valToBeCached = (int64_t)val; break;}
 	}
 	if (NotToBeCached != valToBeCached) {
-	    CFNumberRef cached = __CFNumberCache[valToBeCached - MinCachedInt];	    // Atomic to access the value in the cache
+	    cacheSlot = &__CFNumberCache[__CFNumberTypeTable[type].canonicalType - kCFNumberSInt8Type][valToBeCached - MinCachedInt];
+	    CFNumberRef cached = *cacheSlot;	    // Atomic to access the value in the cache
 	    if (NULL != cached) return (CFNumberRef)CFRetain(cached);
 	}
     }
@@ -1098,17 +1115,8 @@ CFLog(kCFLogLevelWarning, CFSTR("+++ Create old number '%@'"), __CFNumberCopyDes
 	// Put this in the cache unless the cache is already filled (by another thread).  If we do put it in the cache, retain it an extra time for the cache.
 	// Note that we don't bother freeing this result and returning the cached value if the cache was filled, since cached CFNumbers are not guaranteed unique.
 	// Barrier assures that the number that is placed in the cache is properly formed.
-	CFNumberType origType = __CFNumberGetType(result);
-	// Force all cached numbers to have the same type, so that the type does not
-	// depend on the order and original type in/with which the numbers are created.
-	// Forcing the type AFTER it was cached would cause a race condition with other
-	// threads pulling the number object out of the cache and using it.
-	__CFBitfieldSetValue(((struct __CFNumber *)result)->_base._cfinfo[CF_INFO_BITS], 4, 0, (uint8_t)kCFNumberSInt32Type);
-	if (OSAtomicCompareAndSwapPtrBarrier(NULL, (void *)result, (void *volatile *)&__CFNumberCache[valToBeCached - MinCachedInt])) {
+	if (OSAtomicCompareAndSwapPtrBarrier(NULL, (void *)result, (void *volatile *)cacheSlot)) {
 	    CFRetain(result);
-	} else {
-	    // Did not cache the number object, put original type back.
-	    __CFBitfieldSetValue(((struct __CFNumber *)result)->_base._cfinfo[CF_INFO_BITS], 4, 0, (uint8_t)origType);
 	}
 	return result;
     }
@@ -1263,8 +1271,16 @@ static CFComparisonResult CFNumberCompare_new(CFNumberRef number1, CFNumberRef n
     // integers look equal, so we have to use integer comparison when possible.
     Float64 d1, d2;
     __CFNumberGetValue(number1, kCFNumberFloat64Type, &d1);
+    if (isnan(d1)) {
+	CFSInt128Struct i2;
+	__CFNumberGetValue(number2, kCFNumberSInt128Type, &i2);
+	if (isNeg128(&i2)) {
+	    return !swapResult ? kCFCompareGreaterThan : kCFCompareLessThan;
+	}
+	// nan compares less than positive 0 too
+	return !swapResult ? kCFCompareLessThan : kCFCompareGreaterThan;
+    }
     // if the double value is really big, cannot be equal to integer
-    // nan d1 will not compare true here
     if (d1 < FLOAT_NEGATIVE_2_TO_THE_127) {
 	return !swapResult ? kCFCompareLessThan : kCFCompareGreaterThan;
     }
@@ -1278,14 +1294,7 @@ static CFComparisonResult CFNumberCompare_new(CFNumberRef number1, CFNumberRef n
     if (kCFCompareEqualTo != res) {
 	return !swapResult ? res : -res;
     }
-    // now things are equal, but perhaps due to rounding or nan
-    if (isnan(d1)) {
-	if (isNeg128(&i2)) {
-	    return !swapResult ? kCFCompareGreaterThan : kCFCompareLessThan;
-	}
-	// nan compares less than positive 0 too
-	return !swapResult ? kCFCompareLessThan : kCFCompareGreaterThan;
-    }
+    // now things are equal, but perhaps due to rounding
     // at this point, we know we don't have NaN
     double s1 = copysign(1.0, d1);
     double s2 = isNeg128(&i2) ? -1.0 : 1.0;
@@ -1673,6 +1682,7 @@ static CFComparisonResult CFNumberCompare_old(struct __CFNumber_old * number1, s
 #undef BITSFORDOUBLENAN
 #undef BITSFORDOUBLEPOSINF
 #undef BITSFORDOUBLENEGINF
+#undef CachedIntTypes
 #undef MinCachedInt
 #undef MaxCachedInt
 #undef NotToBeCached
