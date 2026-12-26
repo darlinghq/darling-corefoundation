@@ -41,6 +41,8 @@
 #include <CoreFoundation/CFUUID.h>
 #include <stdio.h>
 #include <limits.h>
+#include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #include "CFInternal.h"
 #if DEPLOYMENT_TARGET_MACOSX || DEPLOYMENT_TARGET_EMBEDDED || DEPLOYMENT_TARGET_WINDOWS
@@ -287,43 +289,22 @@ static CFTypeID stringtype = -1, datatype = -1, numbertype = -1, datetype = -1;
 static CFTypeID booltype = -1, nulltype = -1, dicttype = -1, arraytype = -1;
 static CFTypeID uuidtype = -1, urltype = -1, osettype = -1, settype = -1;
 
-static void initStatics() {
-    if ((CFTypeID)-1 == stringtype) {
+static void initStatics(void) {
+    static __CFOnceToken once;
+    CF_ONCE_BEGIN(once) {
         stringtype = CFStringGetTypeID();
-    }
-    if ((CFTypeID)-1 == datatype) {
         datatype = CFDataGetTypeID();
-    }
-    if ((CFTypeID)-1 == numbertype) {
         numbertype = CFNumberGetTypeID();
-    }
-    if ((CFTypeID)-1 == booltype) {
         booltype = CFBooleanGetTypeID();
-    }
-    if ((CFTypeID)-1 == datetype) {
         datetype = CFDateGetTypeID();
-    }
-    if ((CFTypeID)-1 == dicttype) {
         dicttype = CFDictionaryGetTypeID();
-    }
-    if ((CFTypeID)-1 == arraytype) {
         arraytype = CFArrayGetTypeID();
-    }
-    if ((CFTypeID)-1 == settype) {
         settype = CFSetGetTypeID();
-    }
-    if ((CFTypeID)-1 == nulltype) {
         nulltype = CFNullGetTypeID();
-    }
-    if ((CFTypeID)-1 == uuidtype) {
         uuidtype = CFUUIDGetTypeID();
-    }
-    if ((CFTypeID)-1 == urltype) {
         urltype = CFURLGetTypeID();
-    }
-    if ((CFTypeID)-1 == osettype) {
         osettype = -1;
-    }
+    } CF_ONCE_END(once);
 }
 
 static void _appendInt(__CFBinaryPlistWriteBuffer *buf, uint64_t bigint) {
@@ -371,6 +352,7 @@ static void _appendUID(__CFBinaryPlistWriteBuffer *buf, CFKeyedArchiverUIDRef ui
 }
 
 static void _appendString(__CFBinaryPlistWriteBuffer *buf, CFStringRef str) {
+    if (buf->error) return;
     CFIndex ret, count = CFStringGetLength(str);
     CFIndex needed, idx2;
     uint8_t *bytes, buffer[1024];
@@ -386,19 +368,24 @@ static void _appendString(__CFBinaryPlistWriteBuffer *buf, CFStringRef str) {
         }
         bufferWrite(buf, bytes, needed);
     } else {
-        UniChar *chars;
+        UniChar stackChars[256];
+        UniChar *chars = (count <= 256) ? stackChars : (UniChar *)CFAllocatorAllocate(kCFAllocatorSystemDefault, (size_t)count * sizeof(UniChar), 0);
+        if (!chars) {
+            if (bytes != buffer) CFAllocatorDeallocate(kCFAllocatorSystemDefault, bytes);
+            buf->error = __CFPropertyListCreateError(kCFPropertyListWriteStreamError, CFSTR("Binary property list writing could not allocate UTF-16 buffer."));
+            return;
+        }
         uint8_t marker = (uint8_t)(kCFBinaryPlistMarkerUnicode16String | (count < 15 ? count : 0xf));
         bufferWrite(buf, &marker, 1);
         if (15 <= count) {
 	    _appendInt(buf, (uint64_t)count);
         }
-        chars = (UniChar *)CFAllocatorAllocate(kCFAllocatorSystemDefault, count * sizeof(UniChar), 0);
         CFStringGetCharacters(str, CFRangeMake(0, count), chars);
         for (idx2 = 0; idx2 < count; idx2++) {
 	    chars[idx2] = CFSwapInt16HostToBig(chars[idx2]);
         }
         bufferWrite(buf, (uint8_t *)chars, count * sizeof(UniChar));
-        CFAllocatorDeallocate(kCFAllocatorSystemDefault, chars);
+        if (chars != stackChars) CFAllocatorDeallocate(kCFAllocatorSystemDefault, chars);
     }
     if (bytes != buffer) CFAllocatorDeallocate(kCFAllocatorSystemDefault, bytes);
 }
@@ -730,25 +717,82 @@ CFIndex __CFBinaryPlistWriteToStreamWithOptions(CFPropertyListRef plist, CFTypeR
 
 CF_PRIVATE bool __CFBinaryPlistCreateObjectFiltered(const uint8_t *databytes, uint64_t datalen, uint64_t startOffset, const CFBinaryPlistTrailer *trailer, CFAllocatorRef allocator, CFOptionFlags mutabilityOption, CFMutableDictionaryRef objects, CFMutableSetRef set, CFIndex curDepth, CFSetRef keyPaths, CFPropertyListRef *plist);
 
+typedef struct {
+    uint64_t offset;
+    CFPropertyListRef obj;
+} __CFBinaryPlistCacheEntry;
+
+typedef struct {
+    __CFBinaryPlistCacheEntry *entries;
+    size_t mask;
+    size_t cap;
+    size_t minUsed;
+    size_t maxUsed;
+    bool anyUsed;
+} __CFBinaryPlistOffsetCache;
+
+CF_INLINE size_t __CFBinaryPlistOffsetHash(uint64_t offset, size_t mask) {
+    return (size_t)((offset * 11400714819323198485ULL) >> 32) & mask;
+}
+
+CF_INLINE CFPropertyListRef __CFBinaryPlistCacheGet(__CFBinaryPlistOffsetCache *cache, CFMutableDictionaryRef objects, uint64_t startOffset) {
+    if (cache) {
+        size_t idx = __CFBinaryPlistOffsetHash(startOffset, cache->mask);
+        for (;;) {
+            uint64_t entryOff = cache->entries[idx].offset;
+            if (entryOff == startOffset) return cache->entries[idx].obj;
+            if (entryOff == 0) return NULL;
+            idx = (idx + 1) & cache->mask;
+        }
+    }
+    return objects ? CFDictionaryGetValue(objects, (const void *)(uintptr_t)startOffset) : NULL;
+}
+
+CF_INLINE void __CFBinaryPlistCacheSet(__CFBinaryPlistOffsetCache *cache, CFMutableDictionaryRef objects, uint64_t startOffset, CFPropertyListRef obj) {
+    if (cache) {
+        size_t idx = __CFBinaryPlistOffsetHash(startOffset, cache->mask);
+        for (;;) {
+            uint64_t entryOff = cache->entries[idx].offset;
+            if (entryOff == startOffset) return;
+            if (entryOff == 0) {
+                cache->entries[idx].offset = startOffset;
+                cache->entries[idx].obj = CFRetain(obj);
+                if (!cache->anyUsed) {
+                    cache->minUsed = idx;
+                    cache->maxUsed = idx;
+                    cache->anyUsed = true;
+                } else {
+                    if (idx < cache->minUsed) cache->minUsed = idx;
+                    if (idx > cache->maxUsed) cache->maxUsed = idx;
+                }
+                return;
+            }
+            idx = (idx + 1) & cache->mask;
+        }
+    } else if (objects) {
+        CFDictionarySetValue(objects, (const void *)(uintptr_t)startOffset, obj);
+    }
+}
+
 /* Grab a valSize-bytes integer out of the buffer pointed at by data and return it.
  */
 CF_INLINE uint64_t _getSizedInt(const uint8_t *data, uint8_t valSize) {
-#if defined(__i386__) || defined(__x86_64__)
     if (valSize == 1) {
         return (uint64_t)*data;
     } else if (valSize == 2) {
-        uint16_t val = *(uint16_t *)data;
+        uint16_t val;
+        memcpy(&val, data, sizeof(val));
         return (uint64_t)CFSwapInt16BigToHost(val);
     } else if (valSize == 4) {
-        uint32_t val = *(uint32_t *)data;
+        uint32_t val;
+        memcpy(&val, data, sizeof(val));
         return (uint64_t)CFSwapInt32BigToHost(val);
     } else if (valSize == 8) {
-        uint64_t val = *(uint64_t *)data;
+        uint64_t val;
+        memcpy(&val, data, sizeof(val));
         return CFSwapInt64BigToHost(val);
     }
-#endif
-    // Compatability with existing archives, including anything with a non-power-of-2 
-    // size and 16-byte values, and architectures that don't support unaligned access
+    // Compatibility with existing archives, including non-power-of-2 and 16-byte values.
     uint64_t res = 0;
     for (CFIndex idx = 0; idx < valSize; idx++) {
         res = (res << 8) + data[idx];
@@ -1058,15 +1102,15 @@ extern CFSetRef __CFSetCreateTransfer(CFAllocatorRef allocator, const void * *kl
 extern CFArrayRef __CFArrayCreateTransfer(CFAllocatorRef allocator, const void * *klist, CFIndex numValues);
 CF_PRIVATE void __CFPropertyListCreateSplitKeypaths(CFAllocatorRef allocator, CFSetRef currentKeys, CFSetRef *theseKeys, CFSetRef *nextKeys);
 
-CF_PRIVATE bool __CFBinaryPlistCreateObjectFiltered(const uint8_t *databytes, uint64_t datalen, uint64_t startOffset, const CFBinaryPlistTrailer *trailer, CFAllocatorRef allocator, CFOptionFlags mutabilityOption, CFMutableDictionaryRef objects, CFMutableSetRef set, CFIndex curDepth, CFSetRef keyPaths, CFPropertyListRef *plist) {
+static bool __CFBinaryPlistCreateObjectInternal(const uint8_t *databytes, uint64_t datalen, uint64_t startOffset, const CFBinaryPlistTrailer *trailer, CFAllocatorRef allocator, CFOptionFlags mutabilityOption, __CFBinaryPlistOffsetCache *offsetCache, CFMutableDictionaryRef objects, CFMutableSetRef set, CFIndex curDepth, CFSetRef keyPaths, CFPropertyListRef *plist) {
 
-    if (objects) {
-	*plist = CFDictionaryGetValue(objects, (const void *)(uintptr_t)startOffset);
-	if (*plist) {
+    if (offsetCache || objects) {
+        *plist = __CFBinaryPlistCacheGet(offsetCache, objects, startOffset);
+        if (*plist) {
             // have to assume that '*plist' was previously created with same allocator that is now being passed in
             CFRetain(*plist);
-	    return true;
-	}
+            return true;
+        }
     }
 
     // at any one invocation of this function, set should contain the offsets in the "path" down to this object
@@ -1120,8 +1164,8 @@ CF_PRIVATE bool __CFBinaryPlistCreateObjectFiltered(const uint8_t *databytes, ui
 	    *plist = CFNumberCreate(allocator, kCFNumberSInt64Type, &bigint);
 	}
 	// these are always immutable
-	if (objects && *plist) {
-	    CFDictionarySetValue(objects, (const void *)(uintptr_t)startOffset, *plist);
+	if (*plist) {
+	    __CFBinaryPlistCacheSet(offsetCache, objects, startOffset, *plist);
 	}
 	return (*plist) ? true : false;
     }
@@ -1140,8 +1184,8 @@ CF_PRIVATE bool __CFBinaryPlistCreateObjectFiltered(const uint8_t *databytes, ui
 	    float f = CFConvertFloat32SwappedToHost(swapped32);
 	    *plist = CFNumberCreate(allocator, kCFNumberFloat32Type, &f);
 	    // these are always immutable
-	    if (objects && *plist) {
-		CFDictionarySetValue(objects, (const void *)(uintptr_t)startOffset, *plist);
+	    if (*plist) {
+		__CFBinaryPlistCacheSet(offsetCache, objects, startOffset, *plist);
 	    }
 	    return (*plist) ? true : false;
 	}
@@ -1158,8 +1202,8 @@ CF_PRIVATE bool __CFBinaryPlistCreateObjectFiltered(const uint8_t *databytes, ui
 	    double d = CFConvertFloat64SwappedToHost(swapped64);
 	    *plist = CFNumberCreate(allocator, kCFNumberFloat64Type, &d);
 	    // these are always immutable
-	    if (objects && *plist) {
-		CFDictionarySetValue(objects, (const void *)(uintptr_t)startOffset, *plist);
+	    if (*plist) {
+		__CFBinaryPlistCacheSet(offsetCache, objects, startOffset, *plist);
 	    }
 	    return (*plist) ? true : false;
 	}
@@ -1180,8 +1224,8 @@ CF_PRIVATE bool __CFBinaryPlistCreateObjectFiltered(const uint8_t *databytes, ui
 	    double d = CFConvertFloat64SwappedToHost(swapped64);
 	    *plist = CFDateCreate(allocator, d);
 	    // these are always immutable
-	    if (objects && *plist) {
-		CFDictionarySetValue(objects, (const void *)(uintptr_t)startOffset, *plist);
+	    if (*plist) {
+		__CFBinaryPlistCacheSet(offsetCache, objects, startOffset, *plist);
 	    }
 	    return (*plist) ? true : false;
 	}
@@ -1208,8 +1252,8 @@ CF_PRIVATE bool __CFBinaryPlistCreateObjectFiltered(const uint8_t *databytes, ui
 	} else {
 	    *plist = CFDataCreate(allocator, ptr, cnt);
 	}
-        if (objects && *plist && (mutabilityOption != kCFPropertyListMutableContainersAndLeaves)) {
-	    CFDictionarySetValue(objects, (const void *)(uintptr_t)startOffset, *plist);
+        if (*plist && (mutabilityOption != kCFPropertyListMutableContainersAndLeaves)) {
+	    __CFBinaryPlistCacheSet(offsetCache, objects, startOffset, *plist);
 	}
 	return (*plist) ? true : false;
 	}
@@ -1235,8 +1279,8 @@ CF_PRIVATE bool __CFBinaryPlistCreateObjectFiltered(const uint8_t *databytes, ui
 	} else {
 	    *plist = CFStringCreateWithBytes(allocator, ptr, cnt, kCFStringEncodingASCII, false);
 	}
-        if (objects && *plist && (mutabilityOption != kCFPropertyListMutableContainersAndLeaves)) {
-	    CFDictionarySetValue(objects, (const void *)(uintptr_t)startOffset, *plist);
+        if (*plist && (mutabilityOption != kCFPropertyListMutableContainersAndLeaves)) {
+	    __CFBinaryPlistCacheSet(offsetCache, objects, startOffset, *plist);
 	}
 	return (*plist) ? true : false;
 	}
@@ -1258,9 +1302,10 @@ CF_PRIVATE bool __CFBinaryPlistCreateObjectFiltered(const uint8_t *databytes, ui
 	if (databytes + objectsRangeEnd < extent) FAIL_FALSE;
 	size_t byte_cnt = check_size_t_mul(cnt, sizeof(UniChar), &err);
 	if (CF_NO_ERROR != err) FAIL_FALSE;
-	UniChar *chars = (UniChar *)CFAllocatorAllocate(kCFAllocatorSystemDefault, byte_cnt, 0);
+	UniChar stackChars[256];
+	UniChar *chars = (cnt <= 256) ? stackChars : (UniChar *)CFAllocatorAllocate(kCFAllocatorSystemDefault, byte_cnt, 0);
 	if (!chars) FAIL_FALSE;
-	memmove(chars, ptr, byte_cnt);
+	if (cnt > 0) memmove(chars, ptr, byte_cnt);
 	for (CFIndex idx = 0; idx < cnt; idx++) {
 	    chars[idx] = CFSwapInt16BigToHost(chars[idx]);
 	}
@@ -1271,9 +1316,9 @@ CF_PRIVATE bool __CFBinaryPlistCreateObjectFiltered(const uint8_t *databytes, ui
 	} else {
 	    *plist = CFStringCreateWithCharacters(allocator, chars, cnt);
 	}
-        CFAllocatorDeallocate(kCFAllocatorSystemDefault, chars);
-        if (objects && *plist && (mutabilityOption != kCFPropertyListMutableContainersAndLeaves)) {
-	    CFDictionarySetValue(objects, (const void *)(uintptr_t)startOffset, *plist);
+        if (chars != stackChars) CFAllocatorDeallocate(kCFAllocatorSystemDefault, chars);
+        if (*plist && (mutabilityOption != kCFPropertyListMutableContainersAndLeaves)) {
+	    __CFBinaryPlistCacheSet(offsetCache, objects, startOffset, *plist);
 	}
 	return (*plist) ? true : false;
 	}
@@ -1291,8 +1336,8 @@ CF_PRIVATE bool __CFBinaryPlistCreateObjectFiltered(const uint8_t *databytes, ui
 	if (UINT32_MAX < bigint) FAIL_FALSE;
 	*plist = _CFKeyedArchiverUIDCreate(allocator, (uint32_t)bigint);
 	// these are always immutable
-	if (objects && *plist) {
-	    CFDictionarySetValue(objects, (const void *)(uintptr_t)startOffset, *plist);
+	if (*plist) {
+	    __CFBinaryPlistCacheSet(offsetCache, objects, startOffset, *plist);
 	}
 	return (*plist) ? true : false;
 	}
@@ -1377,10 +1422,12 @@ CF_PRIVATE bool __CFBinaryPlistCreateObjectFiltered(const uint8_t *databytes, ui
             for (CFIndex idx = 0; idx < arrayCount; idx++) {            
                 CFPropertyListRef pl;
                 off = _getOffsetOfRefAt(databytes, ptr, trailer);
-                if (!__CFBinaryPlistCreateObjectFiltered(databytes, datalen, off, trailer, allocator, mutabilityOption, objects, set, curDepth + 1, NULL, &pl)) {
+                if (!__CFBinaryPlistCreateObjectInternal(databytes, datalen, off, trailer, allocator, mutabilityOption, offsetCache, objects, set, curDepth + 1, NULL, &pl)) {
                     while (idx--) {
                         CFRelease(list[idx]);
                     }	    
+                    if (set) CFSetRemoveValue(set, (const void *)(uintptr_t)startOffset);
+                    if (madeSet) CFRelease(set);
                     if (list != buffer) CFAllocatorDeallocate(kCFAllocatorSystemDefault, list);
                     FAIL_FALSE;
                 }
@@ -1390,7 +1437,10 @@ CF_PRIVATE bool __CFBinaryPlistCreateObjectFiltered(const uint8_t *databytes, ui
             if ((marker & 0xf0) == kCFBinaryPlistMarkerArray) {
                 if (mutabilityOption != kCFPropertyListImmutable) {
                     *plist = CFArrayCreateMutable(allocator, 0, &kCFTypeArrayCallBacks);
-                    CFArrayReplaceValues((CFMutableArrayRef)*plist, CFRangeMake(0, 0), list, arrayCount);
+                    if (*plist) {
+                        if (arrayCount > 0) _CFArraySetCapacity((CFMutableArrayRef)*plist, arrayCount);
+                        CFArrayReplaceValues((CFMutableArrayRef)*plist, CFRangeMake(0, 0), list, arrayCount);
+                    }
                     for (CFIndex idx = 0; idx < arrayCount; idx++) {
                         CFRelease(list[idx]);
                     }
@@ -1407,9 +1457,11 @@ CF_PRIVATE bool __CFBinaryPlistCreateObjectFiltered(const uint8_t *databytes, ui
             } else {
                 if (mutabilityOption != kCFPropertyListImmutable) {
                     *plist = CFSetCreateMutable(allocator, 0, &kCFTypeSetCallBacks);
-                    if (*plist && arrayCount > 0) _CFSetSetCapacity((CFMutableSetRef)*plist, arrayCount);
-                    for (CFIndex idx = 0; idx < arrayCount; idx++) {
-                        CFSetAddValue((CFMutableSetRef)*plist, list[idx]);
+                    if (*plist) {
+                        if (arrayCount > 0) _CFSetSetCapacity((CFMutableSetRef)*plist, arrayCount);
+                        for (CFIndex idx = 0; idx < arrayCount; idx++) {
+                            CFSetAddValue((CFMutableSetRef)*plist, list[idx]);
+                        }
                     }
                     for (CFIndex idx = 0; idx < arrayCount; idx++) {
                         CFRelease(list[idx]);
@@ -1431,8 +1483,8 @@ CF_PRIVATE bool __CFBinaryPlistCreateObjectFiltered(const uint8_t *databytes, ui
             CFRelease(set);
             set = NULL;
         }
-	if (objects && *plist && (mutabilityOption == kCFPropertyListImmutable)) {
-	    CFDictionarySetValue(objects, (const void *)(uintptr_t)startOffset, *plist);
+	if (*plist && (mutabilityOption == kCFPropertyListImmutable)) {
+	    __CFBinaryPlistCacheSet(offsetCache, objects, startOffset, *plist);
 	}
 	if (list != buffer) CFAllocatorDeallocate(kCFAllocatorSystemDefault, list);
 	return (*plist) ? true : false;
@@ -1514,11 +1566,13 @@ CF_PRIVATE bool __CFBinaryPlistCreateObjectFiltered(const uint8_t *databytes, ui
             for (CFIndex idx = 0; idx < dictionaryCount; idx++) {
                 CFPropertyListRef pl = NULL;
                 off = _getOffsetOfRefAt(databytes, ptr, trailer);
-                if (!__CFBinaryPlistCreateObjectFiltered(databytes, datalen, off, trailer, allocator, mutabilityOption, objects, set, curDepth + 1, NULL, &pl) || (idx < dictionaryCount / 2 && !_plistIsPrimitive(pl))) {
+                if (!__CFBinaryPlistCreateObjectInternal(databytes, datalen, off, trailer, allocator, mutabilityOption, offsetCache, objects, set, curDepth + 1, NULL, &pl) || (idx < dictionaryCount / 2 && !_plistIsPrimitive(pl))) {
                     if (pl && !(0)) CFRelease(pl);
                     while (idx--) {
                         CFRelease(list[idx]);
                     }
+                    if (set) CFSetRemoveValue(set, (const void *)(uintptr_t)startOffset);
+                    if (madeSet) CFRelease(set);
                     if (list != buffer) CFAllocatorDeallocate(kCFAllocatorSystemDefault, list);
                     FAIL_FALSE;
                 }
@@ -1527,9 +1581,11 @@ CF_PRIVATE bool __CFBinaryPlistCreateObjectFiltered(const uint8_t *databytes, ui
             }            
             if (mutabilityOption != kCFPropertyListImmutable) {
                 *plist = CFDictionaryCreateMutable(allocator, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
-                if (*plist && dictionaryCount > 0) _CFDictionarySetCapacity((CFMutableDictionaryRef)*plist, dictionaryCount / 2);
-                for (CFIndex idx = 0; idx < dictionaryCount / 2; idx++) {
-                    CFDictionaryAddValue((CFMutableDictionaryRef)*plist, list[idx], list[idx + dictionaryCount / 2]);
+                if (*plist) {
+                    if (dictionaryCount > 0) _CFDictionarySetCapacity((CFMutableDictionaryRef)*plist, dictionaryCount / 2);
+                    for (CFIndex idx = 0; idx < dictionaryCount / 2; idx++) {
+                        CFDictionaryAddValue((CFMutableDictionaryRef)*plist, list[idx], list[idx + dictionaryCount / 2]);
+                    }
                 }
                 for (CFIndex idx = 0; idx < dictionaryCount; idx++) {
                     CFRelease(list[idx]);
@@ -1550,8 +1606,8 @@ CF_PRIVATE bool __CFBinaryPlistCreateObjectFiltered(const uint8_t *databytes, ui
             CFRelease(set);
             set = NULL;
         }
-	if (objects && *plist && (mutabilityOption == kCFPropertyListImmutable)) {
-	    CFDictionarySetValue(objects, (const void *)(uintptr_t)startOffset, *plist);
+	if (*plist && (mutabilityOption == kCFPropertyListImmutable)) {
+	    __CFBinaryPlistCacheSet(offsetCache, objects, startOffset, *plist);
 	}
 	if (list != buffer) CFAllocatorDeallocate(kCFAllocatorSystemDefault, list);
 	return (*plist) ? true : false;
@@ -1560,9 +1616,24 @@ CF_PRIVATE bool __CFBinaryPlistCreateObjectFiltered(const uint8_t *databytes, ui
     FAIL_FALSE;
 }
 
+CF_PRIVATE bool __CFBinaryPlistCreateObjectFiltered(const uint8_t *databytes, uint64_t datalen, uint64_t startOffset, const CFBinaryPlistTrailer *trailer, CFAllocatorRef allocator, CFOptionFlags mutabilityOption, CFMutableDictionaryRef objects, CFMutableSetRef set, CFIndex curDepth, CFSetRef keyPaths, CFPropertyListRef *plist) {
+    return __CFBinaryPlistCreateObjectInternal(databytes, datalen, startOffset, trailer, allocator, mutabilityOption, NULL, objects, set, curDepth, keyPaths, plist);
+}
+
 bool __CFBinaryPlistCreateObject(const uint8_t *databytes, uint64_t datalen, uint64_t startOffset, const CFBinaryPlistTrailer *trailer, CFAllocatorRef allocator, CFOptionFlags mutabilityOption, CFMutableDictionaryRef objects, CFPropertyListRef *plist) {
 	// for compatibility with Foundation's use, need to leave this here
     return __CFBinaryPlistCreateObjectFiltered(databytes, datalen, startOffset, trailer, allocator, mutabilityOption, objects, NULL, 0, NULL, plist);
+}
+
+static size_t __CFBinaryPlistCacheCapacity(uint64_t numObjects) {
+    if (numObjects > (SIZE_MAX / 2) / sizeof(__CFBinaryPlistCacheEntry)) return 0;
+    size_t need = (size_t)numObjects * 2;
+    size_t cap = 16;
+    while (cap < need) {
+        if (cap > (SIZE_MAX / 2) / sizeof(__CFBinaryPlistCacheEntry)) return 0;
+        cap <<= 1;
+    }
+    return cap;
 }
 
 CF_PRIVATE bool __CFTryParseBinaryPlist(CFAllocatorRef allocator, CFDataRef data, CFOptionFlags option, CFPropertyListRef *plist, CFStringRef *errorString) {
@@ -1573,37 +1644,45 @@ CF_PRIVATE bool __CFTryParseBinaryPlist(CFAllocatorRef allocator, CFDataRef data
     uint64_t datalen = CFDataGetLength(data);
 
     if (8 <= datalen && __CFBinaryPlistGetTopLevelInfo(databytes, datalen, &marker, &offset, &trailer)) {
-	// FALSE: We know for binary plist parsing that the result objects will be retained
-	// by their containing collections as the parsing proceeds, so we do not need
-	// to use retaining callbacks for the objects map in this case. WHY: the file might
-	// be malformed and contain hash-equal keys for the same dictionary (for example)
-	// and the later key will cause the previous one to be released when we set the second
-	// in the dictionary.
-	CFMutableDictionaryRef objects = CFDictionaryCreateMutable(kCFAllocatorSystemDefault, 0, NULL, &kCFTypeDictionaryValueCallBacks);
-	_CFDictionarySetCapacity(objects, trailer._numObjects);
+	size_t cap = __CFBinaryPlistCacheCapacity(trailer._numObjects);
+	if (cap == 0) {
+	    if (plist) *plist = NULL;
+	    if (errorString) *errorString = (CFStringRef)CFRetain(CFSTR("binary data is corrupt"));
+	    return false;
+	}
+	__CFBinaryPlistCacheEntry stackCache[256];
+	__CFBinaryPlistOffsetCache cache;
+	cache.cap = cap;
+	cache.mask = cap - 1;
+	cache.minUsed = 0;
+	cache.maxUsed = 0;
+	cache.anyUsed = false;
+	if (cap <= 256) {
+	    memset(stackCache, 0, cap * sizeof(__CFBinaryPlistCacheEntry));
+	    cache.entries = stackCache;
+	} else {
+	    cache.entries = (__CFBinaryPlistCacheEntry *)calloc(cap, sizeof(__CFBinaryPlistCacheEntry));
+	    if (!cache.entries) {
+		if (plist) *plist = NULL;
+		if (errorString) *errorString = (CFStringRef)CFRetain(CFSTR("binary data is corrupt"));
+		return false;
+	    }
+	}
 	CFPropertyListRef pl = NULL;
         bool result = true;
-        if (__CFBinaryPlistCreateObjectFiltered(databytes, datalen, offset, &trailer, allocator, option, objects, NULL, 0, NULL, &pl)) {
+        if (__CFBinaryPlistCreateObjectInternal(databytes, datalen, offset, &trailer, allocator, option, &cache, NULL, NULL, 0, NULL, &pl)) {
 	    if (plist) *plist = pl;
-#if 0
-// code to check the 1.5 version code against any binary plist successfully parsed above
-extern size_t __CFBinaryPlistWrite15(CFPropertyListRef plist, CFMutableDataRef data, CFErrorRef *error);
-extern CFPropertyListRef __CFBinaryPlistCreate15(const uint8_t *databytes, uint64_t datalen, CFErrorRef *error);
-
-CFMutableDataRef mdata = CFDataCreateMutable(0, 0);
-size_t s = __CFBinaryPlistWrite15(pl, mdata, NULL);
-//double ratio = (double)s / (double)datalen;
-//if (ratio < 0.75 || ratio > 4.0) CFLog(4, CFSTR("@@@ note: Binary plist of %ld bytes is %ld bytes (%f) in version 1.5"), datalen, s, ratio);
-if (s != CFDataGetLength(mdata)) CFLog(3, CFSTR("### error: returned length not equal to data length (%ld != %ld)"), s, CFDataGetLength(mdata));
-CFPropertyListRef pl2 = __CFBinaryPlistCreate15((const uint8_t *)CFDataGetBytePtr(mdata), CFDataGetLength(mdata), NULL);
-if (!CFEqual(pl, pl2)) CFLog(3, CFSTR("*** error: plists before and after are not equal\n--------\n%@\n--------\n%@\n--------"), pl, pl2);
-#endif
         } else {
 	    if (plist) *plist = NULL;
             if (errorString) *errorString = (CFStringRef)CFRetain(CFSTR("binary data is corrupt"));
             result = false;
 	}
-        CFRelease(objects);
+	if (cache.anyUsed) {
+	    for (size_t idx = cache.minUsed; idx <= cache.maxUsed; idx++) {
+		if (cache.entries[idx].obj) CFRelease(cache.entries[idx].obj);
+	    }
+	}
+	if (cache.entries != stackCache) free(cache.entries);
         return result;
     }
     FAIL_FALSE;

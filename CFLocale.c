@@ -787,11 +787,33 @@ static CFStringRef __CFLocaleCopyFallbackPreferredLanguage(void) {
     return lang ? lang : (CFStringRef)CFRetain(CFSTR("en"));
 }
 
+// The raw value of an -AppleLanguages argument, saved when the process starts (CFRuntime.c).
+extern void *__CFAppleLanguages;
+
+// The argument as a property list, if it is an array. macOS puts it ahead of the AppleLanguages preference and
+// ignores a value that is no array (observed on macOS 26.7.3). Test: tests/locale-languages-argument.m
+static CFArrayRef __CFLocaleCopyArgumentLanguages(void) {
+    CFPropertyListRef value = NULL;
+    if (__CFAppleLanguages) {
+        CFDataRef data = CFDataCreate(kCFAllocatorSystemDefault, (const UInt8 *)__CFAppleLanguages, strlen((const char *)__CFAppleLanguages));
+        if (data) {
+            value = CFPropertyListCreateWithData(kCFAllocatorSystemDefault, data, kCFPropertyListImmutable, NULL, NULL);
+            CFRelease(data);
+        }
+    }
+    if (value && CFArrayGetTypeID() != CFGetTypeID(value)) {
+        CFRelease(value);
+        value = NULL;
+    }
+    return (CFArrayRef)value;
+}
+
 CFArrayRef CFLocaleCopyPreferredLanguages(void) {
     CFMutableArrayRef newArray = CFArrayCreateMutable(kCFAllocatorSystemDefault, 0, &kCFTypeArrayCallBacks);
     Boolean present = false;
 #if DEPLOYMENT_TARGET_MACOSX || DEPLOYMENT_TARGET_EMBEDDED || DEPLOYMENT_TARGET_WINDOWS
-    CFArrayRef languagesArray = (CFArrayRef)CFPreferencesCopyAppValue(CFSTR("AppleLanguages"), kCFPreferencesCurrentApplication);
+    CFArrayRef languagesArray = __CFLocaleCopyArgumentLanguages();
+    if (!languagesArray) languagesArray = (CFArrayRef)CFPreferencesCopyAppValue(CFSTR("AppleLanguages"), kCFPreferencesCurrentApplication);
     present = languagesArray && (CFArrayGetTypeID() == CFGetTypeID(languagesArray));
     if (present) {
 	for (CFIndex idx = 0, cnt = CFArrayGetCount(languagesArray); idx < cnt; idx++) {
