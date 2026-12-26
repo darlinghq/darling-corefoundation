@@ -284,7 +284,9 @@ CF_EXPORT void CFNotificationCenterPostNotificationWithOptions(CFNotificationCen
     for (CFIndex idx = 0; idx < count; idx++) {
         CFNotificationObserver *observer = (CFNotificationObserver *)CFArrayGetValueAtIndex(observers, idx);
         if (name == NULL || observer->name == NULL || CFStringCompare(observer->name, name, 0) == kCFCompareEqualTo) {
-            if (object == NULL || observer->object == NULL || object == observer->object) {
+            // An observer of one object does not get a notification without an object
+            // (macOS 26.7.3, tests/cfnotification-post-without-object.c).
+            if (observer->object == NULL || object == observer->object) {
                 observer->callBack(center, (void *)observer->observer, name, object, userInfo);
             }
         }
