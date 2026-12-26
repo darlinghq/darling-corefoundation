@@ -1232,6 +1232,12 @@ SINGLETON_RR()
     }
 }
 
+// Not in the public headers, but macOS arrays answer it and apps send it to them.
+- (NSArray *)allObjects
+{
+    return [NSArray arrayWithArray:self];
+}
+
 // QUIRK: the enumerator of a mutable array visits the objects the array had when the enumerator was made, and raises
 // nothing when the array changes meanwhile; only fast enumeration (for ... in) raises for a mutated collection.
 // Not documented (the documentation only says that changing a collection while enumerating it is unsafe).
