@@ -323,22 +323,375 @@ void _CFDistributedPost(CFStringRef name, CFStringRef object, CFDictionaryRef us
 	if (data != NULL) CFRelease(data);
 }
 #else
-// Without XPC (the ppc slice) there is no distributed delivery: observers are not registered and posts reach nobody.
+// Plain Mach transport for clients without XPC (the ppc slice), matching LSDMachProtocol.h framing.
 #include "CFDistributedNotificationInternal.h"
+#include <CoreFoundation/CFArray.h>
+#include <CoreFoundation/CFData.h>
+#include <CoreFoundation/CFDictionary.h>
+#include <CoreFoundation/CFMachPort.h>
+#include <CoreFoundation/CFNumber.h>
+#include <CoreFoundation/CFPropertyList.h>
+#include <CoreFoundation/CFRunLoop.h>
+#include <CoreFoundation/CFString.h>
+#include <mach/mach.h>
+#include <pthread.h>
+#include <servers/bootstrap.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <time.h>
 
+typedef struct {
+	mach_msg_header_t header;
+	mach_msg_body_t body;
+	mach_msg_port_descriptor_t port;
+	uint8_t length[4];
+} CFDNMachHead;
+
+typedef struct {
+	int64_t id;
+	const void *observer;
+	CFNotificationCallback callBack;
+	CFStringRef name;
+	CFStringRef object;
+	CFNotificationSuspensionBehavior behavior;
+} DistributedObserver;
+
+typedef struct PendingLocal {
+	CFArrayRef ids;
+	CFStringRef name;
+	CFStringRef object;
+	CFDictionaryRef userInfo;
+	struct PendingLocal *next;
+} PendingLocal;
+
+static pthread_mutex_t gLock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t gConnectLock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_once_t gOnce = PTHREAD_ONCE_INIT;
+static CFMutableArrayRef gObservers;
+static int64_t gNextID = 1;
+static Boolean gSuspended;
+static int gState; // 0 untried, 1 connected, 2 unreachable
+static mach_port_t gClientPort = MACH_PORT_NULL, gServerPort = MACH_PORT_NULL;
+static time_t gRetryAfter;
+static CFRunLoopSourceRef gLocalSource;
+static PendingLocal *gPendingHead, *gPendingTail;
+
+static CFNotificationCenterRef centerRef(void) { return CFNotificationCenterGetDistributedCenter(); }
+static void freeObserver(DistributedObserver *o) { if (o->name) CFRelease(o->name); if (o->object) CFRelease(o->object); free(o); }
+static Boolean stringsEqual(CFStringRef a, CFStringRef b) { return CFStringCompare(a, b, 0) == kCFCompareEqualTo; }
+static CFMutableDictionaryRef newDict(void) { return CFDictionaryCreateMutable(kCFAllocatorDefault, 5, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks); }
+static Boolean validString(CFStringRef s) {
+	if (!s) return true;
+	char buf[CFDN_MAX_STRING + 1]; CFIndex used = 0;
+	if (!CFStringGetCString(s, buf, sizeof(buf), kCFStringEncodingUTF8)) return false;
+	CFStringGetBytes(s, CFRangeMake(0, CFStringGetLength(s)), kCFStringEncodingUTF8, 0, false, NULL, 0, &used);
+	return used <= CFDN_MAX_STRING && strlen(buf) == (size_t)used;
+}
+static void setKey(CFMutableDictionaryRef d, const char *k, CFTypeRef v) {
+	if (!d || !v) return;
+	CFStringRef key = CFStringCreateWithCString(kCFAllocatorDefault, k, kCFStringEncodingUTF8);
+	if (key) { CFDictionarySetValue(d, key, v); CFRelease(key); }
+}
+static void setInt64(CFMutableDictionaryRef d, const char *k, int64_t v) {
+	CFNumberRef n = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt64Type, &v);
+	if (n) { setKey(d, k, n); CFRelease(n); }
+}
+static void setString(CFMutableDictionaryRef d, const char *k, CFStringRef v) { if (v) setKey(d, k, v); }
+static CFDictionaryRef cfdnMachParse(const mach_msg_header_t *msg, mach_port_t *outPort) {
+	if (outPort) *outPort = MACH_PORT_NULL;
+	if (!msg || !(msg->msgh_bits & MACH_MSGH_BITS_COMPLEX) || msg->msgh_size < sizeof(CFDNMachHead)) return NULL;
+	const CFDNMachHead *head = (const CFDNMachHead *)msg;
+	if (head->body.msgh_descriptor_count != 1 || head->port.type != MACH_MSG_PORT_DESCRIPTOR) return NULL;
+	uint32_t len = 0;
+	for (int i = 0; i < 4; i++) len |= (uint32_t)head->length[i] << (8 * i);
+	if (len > msg->msgh_size - sizeof(CFDNMachHead) || len > CFDN_MACH_MAX_PAYLOAD) return NULL;
+	CFDictionaryRef dict = NULL;
+	if (len > 0) {
+		CFDataRef data = CFDataCreateWithBytesNoCopy(kCFAllocatorDefault, (const UInt8 *)(head + 1), (CFIndex)len, kCFAllocatorNull);
+		CFPropertyListRef pl = data ? CFPropertyListCreateWithData(kCFAllocatorDefault, data, kCFPropertyListImmutable, NULL, NULL) : NULL;
+		if (data) CFRelease(data);
+		if (!pl || CFGetTypeID(pl) != CFDictionaryGetTypeID()) { if (pl) CFRelease(pl); return NULL; }
+		dict = (CFDictionaryRef)pl;
+	} else {
+		dict = CFDictionaryCreate(kCFAllocatorDefault, NULL, NULL, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+	}
+	if (outPort) *outPort = head->port.name;
+	return dict;
+}
+static mach_msg_header_t *cfdnMachBuild(mach_msg_id_t msgid, CFDictionaryRef dict, mach_port_t port, mach_msg_type_name_t disp, mach_msg_size_t *outSize) {
+	CFDataRef pl = dict ? CFPropertyListCreateData(kCFAllocatorDefault, dict, kCFPropertyListBinaryFormat_v1_0, 0, NULL) : NULL;
+	CFIndex len = pl ? CFDataGetLength(pl) : 0;
+	if (len < 0 || (uint64_t)len > CFDN_MACH_MAX_PAYLOAD) { if (pl) CFRelease(pl); return NULL; }
+	mach_msg_size_t size = (mach_msg_size_t)((sizeof(CFDNMachHead) + (size_t)len + 3) & ~(size_t)3);
+	CFDNMachHead *head = calloc(1, size);
+	if (!head) { if (pl) CFRelease(pl); return NULL; }
+	head->header.msgh_bits = MACH_MSGH_BITS_COMPLEX; head->header.msgh_size = size; head->header.msgh_id = msgid;
+	head->body.msgh_descriptor_count = 1; head->port.name = port;
+	head->port.disposition = port != MACH_PORT_NULL ? disp : MACH_MSG_TYPE_COPY_SEND;
+	head->port.type = MACH_MSG_PORT_DESCRIPTOR;
+	for (int i = 0; i < 4; i++) head->length[i] = (uint8_t)((uint32_t)len >> (8 * i));
+	if (pl) { memcpy(head + 1, CFDataGetBytePtr(pl), (size_t)len); CFRelease(pl); }
+	*outSize = size;
+	return &head->header;
+}
+static void invokeObservers(CFArrayRef ids, CFStringRef name, CFStringRef object, CFDictionaryRef userInfo) {
+	for (CFIndex i = 0, count = CFArrayGetCount(ids); i < count; i++) {
+		CFTypeRef elem = CFArrayGetValueAtIndex(ids, i);
+		int64_t id = 0;
+		if (!elem || CFGetTypeID(elem) != CFNumberGetTypeID() || !CFNumberGetValue((CFNumberRef)elem, kCFNumberSInt64Type, &id)) continue;
+		DistributedObserver copy; Boolean found = false;
+		pthread_mutex_lock(&gLock);
+		for (CFIndex j = 0, n = CFArrayGetCount(gObservers); j < n; j++) {
+			DistributedObserver *o = (DistributedObserver *)CFArrayGetValueAtIndex(gObservers, j);
+			if (o->id == id) { copy = *o; found = true; break; }
+		}
+		pthread_mutex_unlock(&gLock);
+		if (found) copy.callBack(centerRef(), (void *)copy.observer, name, object, userInfo);
+	}
+}
+static void drainLocalPending(void *info) {
+	for (;;) {
+		pthread_mutex_lock(&gLock);
+		PendingLocal *item = gPendingHead;
+		if (item) { gPendingHead = item->next; if (!gPendingHead) gPendingTail = NULL; }
+		pthread_mutex_unlock(&gLock);
+		if (!item) break;
+		invokeObservers(item->ids, item->name, item->object, item->userInfo);
+		CFRelease(item->ids); CFRelease(item->name);
+		if (item->object) CFRelease(item->object);
+		if (item->userInfo) CFRelease(item->userInfo);
+		free(item);
+	}
+}
+static void deliverLocally(CFArrayRef ids, CFStringRef name, CFStringRef object, CFDictionaryRef userInfo) {
+	PendingLocal *item = calloc(1, sizeof(*item));
+	if (!item) return;
+	item->ids = CFRetain(ids); item->name = CFRetain(name);
+	item->object = object ? CFRetain(object) : NULL; item->userInfo = userInfo ? CFRetain(userInfo) : NULL;
+	pthread_mutex_lock(&gLock);
+	if (gPendingTail) gPendingTail->next = item; else gPendingHead = item;
+	gPendingTail = item;
+	pthread_mutex_unlock(&gLock);
+	if (gLocalSource) { CFRunLoopSourceSignal(gLocalSource); CFRunLoopWakeUp(CFRunLoopGetMain()); }
+}
+static void handleDeliverDict(CFDictionaryRef dict) {
+	CFArrayRef ids = (CFArrayRef)CFDictionaryGetValue(dict, CFSTR(CFDN_KEY_IDS));
+	CFStringRef name = (CFStringRef)CFDictionaryGetValue(dict, CFSTR(CFDN_KEY_NAME));
+	if (!ids || CFGetTypeID(ids) != CFArrayGetTypeID() || !name || CFGetTypeID(name) != CFStringGetTypeID()) return;
+	CFStringRef object = (CFStringRef)CFDictionaryGetValue(dict, CFSTR(CFDN_KEY_OBJECT));
+	if (object && CFGetTypeID(object) != CFStringGetTypeID()) object = NULL;
+	CFDictionaryRef userInfo = NULL;
+	CFDataRef data = (CFDataRef)CFDictionaryGetValue(dict, CFSTR(CFDN_KEY_USERINFO));
+	if (data && CFGetTypeID(data) == CFDataGetTypeID() && CFDataGetLength(data) > 0) {
+		CFPropertyListRef pl = CFPropertyListCreateWithData(kCFAllocatorDefault, data, kCFPropertyListImmutable, NULL, NULL);
+		if (pl && CFGetTypeID(pl) == CFDictionaryGetTypeID()) userInfo = (CFDictionaryRef)pl;
+		else if (pl) CFRelease(pl);
+	}
+	invokeObservers(ids, name, object, userInfo);
+	if (userInfo) CFRelease(userInfo);
+}
+static void machDeliveryCallback(CFMachPortRef port, void *msg, CFIndex size, void *info) {
+	if (!msg || size < (CFIndex)sizeof(CFDNMachHead)) return;
+	mach_port_t extra = MACH_PORT_NULL;
+	CFDictionaryRef dict = cfdnMachParse((const mach_msg_header_t *)msg, &extra);
+	if (extra != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), extra);
+	if (!dict) return;
+	CFNumberRef opNum = (CFNumberRef)CFDictionaryGetValue(dict, CFSTR(CFDN_KEY_OP));
+	int64_t op = -1;
+	if (opNum && CFGetTypeID(opNum) == CFNumberGetTypeID()) CFNumberGetValue(opNum, kCFNumberSInt64Type, &op);
+	if (op == CFDN_OP_DELIVER) handleDeliverDict(dict);
+	CFRelease(dict);
+}
+static void setupOnce(void) {
+	gObservers = CFArrayCreateMutable(kCFAllocatorDefault, 0, NULL);
+	CFRunLoopSourceContext ctx = { 0, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, drainLocalPending };
+	gLocalSource = CFRunLoopSourceCreate(kCFAllocatorDefault, 0, &ctx);
+	if (gLocalSource) CFRunLoopAddSource(CFRunLoopGetMain(), gLocalSource, kCFRunLoopCommonModes);
+	if (mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &gClientPort) == KERN_SUCCESS) {
+		Boolean shouldFree = false;
+		CFMachPortRef mp = CFMachPortCreateWithPort(kCFAllocatorDefault, gClientPort, machDeliveryCallback, NULL, &shouldFree);
+		if (mp) {
+			CFRunLoopSourceRef src = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, mp, 0);
+			if (src) { CFRunLoopAddSource(CFRunLoopGetMain(), src, kCFRunLoopCommonModes); CFRelease(src); }
+			CFRelease(mp);
+		}
+	}
+}
+static kern_return_t sendDictRaw(mach_port_t serverPort, CFDictionaryRef dict) {
+	mach_msg_size_t size = 0;
+	mach_msg_header_t *msg = cfdnMachBuild(CFDN_MACH_MSGID, dict, MACH_PORT_NULL, 0, &size);
+	if (!msg) return KERN_RESOURCE_SHORTAGE;
+	msg->msgh_bits |= MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND, 0);
+	msg->msgh_remote_port = serverPort;
+	kern_return_t kr = mach_msg(msg, MACH_SEND_MSG | MACH_SEND_TIMEOUT, size, 0, MACH_PORT_NULL, 1000, MACH_PORT_NULL);
+	free(msg);
+	return kr;
+}
+static mach_port_t connectLocked(Boolean *didConnect) {
+	if (didConnect) *didConnect = false;
+	if (gState == 1) return gServerPort;
+	if (gClientPort == MACH_PORT_NULL || (gState == 2 && time(NULL) < gRetryAfter)) return MACH_PORT_NULL;
+	mach_port_t servicePort = MACH_PORT_NULL, replyPort = MACH_PORT_NULL, newPort = MACH_PORT_NULL;
+	if (bootstrap_look_up(bootstrap_port, CFDN_MACH_SERVICE_NAME, &servicePort) != KERN_SUCCESS || servicePort == MACH_PORT_NULL) {
+		pthread_mutex_lock(&gLock); gState = 2; gRetryAfter = time(NULL) + 30; pthread_mutex_unlock(&gLock);
+		return MACH_PORT_NULL;
+	}
+	CFMutableDictionaryRef hello = newDict();
+	if (hello) setInt64(hello, CFDN_KEY_OP, CFDN_OP_HELLO);
+	mach_msg_size_t size = 0;
+	mach_msg_header_t *msg = hello ? cfdnMachBuild(CFDN_MACH_MSGID, hello, gClientPort, MACH_MSG_TYPE_MAKE_SEND, &size) : NULL;
+	if (hello) CFRelease(hello);
+	if (msg && mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &replyPort) == KERN_SUCCESS) {
+		msg->msgh_bits |= MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND, MACH_MSG_TYPE_MAKE_SEND_ONCE);
+		msg->msgh_remote_port = servicePort; msg->msgh_local_port = replyPort;
+		if (mach_msg(msg, MACH_SEND_MSG | MACH_SEND_TIMEOUT, size, 0, MACH_PORT_NULL, 5000, MACH_PORT_NULL) == MACH_MSG_SUCCESS) {
+			uint8_t buf[256]; mach_msg_header_t *rep = (mach_msg_header_t *)buf;
+			if (mach_msg(rep, MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0, sizeof(buf), replyPort, 5000, MACH_PORT_NULL) == MACH_MSG_SUCCESS) {
+				mach_port_t sp = MACH_PORT_NULL;
+				CFDictionaryRef rd = rep->msgh_id == CFDN_MACH_MSGID_REPLY ? cfdnMachParse(rep, &sp) : NULL;
+				if (rd && sp != MACH_PORT_NULL) newPort = sp; else mach_msg_destroy(rep);
+				if (rd) CFRelease(rd);
+			}
+		}
+	}
+	free(msg);
+	if (replyPort != MACH_PORT_NULL) mach_port_mod_refs(mach_task_self(), replyPort, MACH_PORT_RIGHT_RECEIVE, -1);
+	mach_port_deallocate(mach_task_self(), servicePort);
+	pthread_mutex_lock(&gLock);
+	if (newPort != MACH_PORT_NULL) { gServerPort = newPort; gState = 1; gRetryAfter = 0; if (didConnect) *didConnect = true; }
+	else { gState = 2; gRetryAfter = time(NULL) + 30; }
+	pthread_mutex_unlock(&gLock);
+	return newPort;
+}
+static CFMutableDictionaryRef makeAddDict(DistributedObserver *o) {
+	CFMutableDictionaryRef msg = newDict();
+	if (!msg) return NULL;
+	setInt64(msg, CFDN_KEY_OP, CFDN_OP_ADD); setInt64(msg, CFDN_KEY_ID, o->id); setInt64(msg, CFDN_KEY_BEHAVIOR, o->behavior);
+	setString(msg, CFDN_KEY_NAME, o->name); setString(msg, CFDN_KEY_OBJECT, o->object);
+	return msg;
+}
+// Caller holds gConnectLock: serializes send, port dealloc, reconnect, ADD and REMOVE cleanly.
+static Boolean sendLocked(CFDictionaryRef dict, Boolean alreadyInObservers) {
+	Boolean didConnect = false;
+	mach_port_t port = connectLocked(&didConnect);
+	if (port == MACH_PORT_NULL) return false;
+	if (!didConnect && dict) {
+		kern_return_t kr = sendDictRaw(port, dict);
+		if (kr != MACH_SEND_INVALID_DEST) return kr == MACH_MSG_SUCCESS;
+		pthread_mutex_lock(&gLock); gServerPort = MACH_PORT_NULL; gState = 0; pthread_mutex_unlock(&gLock);
+		mach_port_deallocate(mach_task_self(), port);
+		port = connectLocked(&didConnect);
+		if (port == MACH_PORT_NULL) return false;
+	}
+	if (didConnect) {
+		pthread_mutex_lock(&gLock);
+		CFIndex count = CFArrayGetCount(gObservers);
+		CFMutableArrayRef msgs = CFArrayCreateMutable(kCFAllocatorDefault, count, &kCFTypeArrayCallBacks);
+		if (msgs) for (CFIndex i = 0; i < count; i++) {
+			CFMutableDictionaryRef m = makeAddDict((DistributedObserver *)CFArrayGetValueAtIndex(gObservers, i));
+			if (m) { CFArrayAppendValue(msgs, m); CFRelease(m); }
+		}
+		Boolean suspended = gSuspended;
+		pthread_mutex_unlock(&gLock);
+		if (msgs) {
+			for (CFIndex i = 0, n = CFArrayGetCount(msgs); i < n; i++) sendDictRaw(port, (CFDictionaryRef)CFArrayGetValueAtIndex(msgs, i));
+			CFRelease(msgs);
+		}
+		if (suspended) {
+			CFMutableDictionaryRef sm = newDict();
+			if (sm) { setInt64(sm, CFDN_KEY_OP, CFDN_OP_SUSPEND); setKey(sm, CFDN_KEY_SUSPENDED, kCFBooleanTrue); sendDictRaw(port, sm); CFRelease(sm); }
+		}
+		if (alreadyInObservers || !dict) return true;
+	}
+	return dict ? sendDictRaw(port, dict) == MACH_MSG_SUCCESS : true;
+}
 void _CFDistributedAddObserver(const void *observer, CFNotificationCallback callBack, CFStringRef name, CFStringRef object, CFNotificationSuspensionBehavior behavior) {
+	if (!callBack || !validString(name) || !validString(object)) return;
+	pthread_once(&gOnce, setupOnce);
+	DistributedObserver *o = calloc(1, sizeof(*o));
+	if (!o) return;
+	o->observer = observer; o->callBack = callBack; o->behavior = behavior;
+	o->name = name ? CFStringCreateCopy(kCFAllocatorDefault, name) : NULL;
+	o->object = object ? CFStringCreateCopy(kCFAllocatorDefault, object) : NULL;
+	pthread_mutex_lock(&gConnectLock);
+	pthread_mutex_lock(&gLock);
+	o->id = gNextID++; CFArrayAppendValue(gObservers, o);
+	CFMutableDictionaryRef msg = makeAddDict(o);
+	pthread_mutex_unlock(&gLock);
+	sendLocked(msg, true);
+	pthread_mutex_unlock(&gConnectLock);
+	if (msg) CFRelease(msg);
 }
-
+static Boolean observerMatches(const DistributedObserver *o, const void *observer, CFStringRef name, CFStringRef object) {
+	return o->observer == observer && (!name || (o->name && stringsEqual(o->name, name))) && (!object || (o->object && stringsEqual(o->object, object)));
+}
 void _CFDistributedRemoveObserver(const void *observer, CFStringRef name, CFStringRef object) {
+	pthread_once(&gOnce, setupOnce);
+	pthread_mutex_lock(&gConnectLock);
+	CFMutableArrayRef removedIds = CFArrayCreateMutable(kCFAllocatorDefault, 0, &kCFTypeArrayCallBacks);
+	pthread_mutex_lock(&gLock);
+	for (CFIndex i = CFArrayGetCount(gObservers) - 1; i >= 0; i--) {
+		DistributedObserver *o = (DistributedObserver *)CFArrayGetValueAtIndex(gObservers, i);
+		if (!observerMatches(o, observer, name, object)) continue;
+		if (removedIds) { CFNumberRef n = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt64Type, &o->id); if (n) { CFArrayAppendValue(removedIds, n); CFRelease(n); } }
+		CFArrayRemoveValueAtIndex(gObservers, i); freeObserver(o);
+	}
+	pthread_mutex_unlock(&gLock);
+	if (removedIds) {
+		for (CFIndex i = 0, n = CFArrayGetCount(removedIds); i < n; i++) {
+			int64_t id = 0; CFNumberGetValue(CFArrayGetValueAtIndex(removedIds, i), kCFNumberSInt64Type, &id);
+			CFMutableDictionaryRef msg = newDict();
+			if (msg) { setInt64(msg, CFDN_KEY_OP, CFDN_OP_REMOVE); setInt64(msg, CFDN_KEY_ID, id); sendLocked(msg, false); CFRelease(msg); }
+		}
+		CFRelease(removedIds);
+	}
+	pthread_mutex_unlock(&gConnectLock);
 }
-
 void _CFDistributedSetSuspended(Boolean suspended) {
+	pthread_once(&gOnce, setupOnce);
+	pthread_mutex_lock(&gConnectLock);
+	pthread_mutex_lock(&gLock); gSuspended = suspended; pthread_mutex_unlock(&gLock);
+	CFMutableDictionaryRef msg = newDict();
+	if (msg) { setInt64(msg, CFDN_KEY_OP, CFDN_OP_SUSPEND); setKey(msg, CFDN_KEY_SUSPENDED, suspended ? kCFBooleanTrue : kCFBooleanFalse); sendLocked(msg, false); CFRelease(msg); }
+	pthread_mutex_unlock(&gConnectLock);
 }
-
 Boolean _CFDistributedIsSuspended(void) {
-    return false;
+	pthread_mutex_lock(&gLock); Boolean s = gSuspended; pthread_mutex_unlock(&gLock); return s;
 }
-
+static void postLocally(CFStringRef name, CFStringRef object, CFDictionaryRef userInfo, Boolean immediate) {
+	CFMutableArrayRef ids = CFArrayCreateMutable(kCFAllocatorDefault, 0, &kCFTypeArrayCallBacks);
+	if (!ids) return;
+	pthread_mutex_lock(&gLock);
+	for (CFIndex i = 0, n = CFArrayGetCount(gObservers); i < n; i++) {
+		DistributedObserver *o = (DistributedObserver *)CFArrayGetValueAtIndex(gObservers, i);
+		if ((o->name && !stringsEqual(o->name, name)) || (o->object && (!object || !stringsEqual(o->object, object))) || !CFDN_ShouldDeliver(gSuspended, immediate, o->behavior)) continue;
+		CFNumberRef num = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt64Type, &o->id);
+		if (num) { CFArrayAppendValue(ids, num); CFRelease(num); }
+	}
+	pthread_mutex_unlock(&gLock);
+	if (CFArrayGetCount(ids) > 0) deliverLocally(ids, name, object, userInfo);
+	CFRelease(ids);
+}
 void _CFDistributedPost(CFStringRef name, CFStringRef object, CFDictionaryRef userInfo, Boolean immediate) {
+	if (!name || (object && CFGetTypeID(object) != CFStringGetTypeID()) || !validString(name) || !validString(object)) return;
+	pthread_once(&gOnce, setupOnce);
+	CFDataRef data = NULL;
+	if (userInfo) {
+		if (!CFPropertyListIsValid(userInfo, kCFPropertyListBinaryFormat_v1_0)) return;
+		data = CFPropertyListCreateData(kCFAllocatorDefault, userInfo, kCFPropertyListBinaryFormat_v1_0, 0, NULL);
+		if (!data || CFDataGetLength(data) > CFDN_MAX_USERINFO) { if (data) CFRelease(data); return; }
+	}
+	CFMutableDictionaryRef msg = newDict();
+	if (msg) {
+		setInt64(msg, CFDN_KEY_OP, CFDN_OP_POST); setKey(msg, CFDN_KEY_IMMEDIATE, immediate ? kCFBooleanTrue : kCFBooleanFalse);
+		setString(msg, CFDN_KEY_NAME, name); setString(msg, CFDN_KEY_OBJECT, object); setKey(msg, CFDN_KEY_USERINFO, data);
+	}
+	pthread_mutex_lock(&gConnectLock);
+	Boolean sent = msg && sendLocked(msg, false);
+	pthread_mutex_unlock(&gConnectLock);
+	if (msg) CFRelease(msg);
+	if (!sent) postLocally(name, object, userInfo, immediate);
+	if (data) CFRelease(data);
 }
 #endif /* !__ppc__ */

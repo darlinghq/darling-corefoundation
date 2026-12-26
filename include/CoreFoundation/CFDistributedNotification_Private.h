@@ -39,6 +39,15 @@ along with Darling.  If not, see <http://www.gnu.org/licenses/>.
 
 #define CFDN_SERVICE_NAME "com.apple.distributed_notifications@Uv3"
 
+/* Plain Mach transport for clients without XPC (the ppc slice). Same framing as LSDMachProtocol.h:
+ * complex Mach message (1 port descriptor) + 4-byte little-endian length + binary plist dictionary.
+ * HELLO carries the client's receive port and is answered on a send-once reply port with the
+ * per-client server port; ADD/REMOVE/SUSPEND/POST/DELIVER carry MACH_PORT_NULL. */
+#define CFDN_MACH_SERVICE_NAME "com.apple.distributed_notifications.mach"
+#define CFDN_MACH_MSGID 0x4346444e
+#define CFDN_MACH_MSGID_REPLY (CFDN_MACH_MSGID + 1)
+#define CFDN_MACH_MAX_PAYLOAD (CFDN_MAX_USERINFO + 1024 * 1024)
+
 #define CFDN_KEY_OP "op"
 #define CFDN_KEY_ID "id"
 #define CFDN_KEY_IDS "ids"
