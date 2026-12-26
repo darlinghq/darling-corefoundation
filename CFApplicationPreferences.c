@@ -179,6 +179,8 @@ void CFPreferencesSetAppValue(CFStringRef key, CFTypeRef value, CFStringRef appN
 }
 
 
+static CFLock_t __CFApplicationPreferencesLock = CFLockInit; // Locks access to __CFStandardUserPreferences
+
 static Boolean __CFPreferencesIsContainer(CFStringRef container) {
     return container && CFStringGetLength(container) > 0;
 }
@@ -200,8 +202,12 @@ CFPropertyListRef _CFPreferencesCopyAppValueWithContainer(CFStringRef key, CFStr
         CFPropertyListRef value = _CFPreferencesCopyValueWithContainer(key, places[i].appName, places[i].user, places[i].host, container);
         if (value) return value;
     }
+    // Defaults are registered under this lock
+    __CFLock(&__CFApplicationPreferencesLock);
     CFPreferencesDomainRef registration = __CFRegistrationDomainIfExists();
-    return registration ? _CFPreferencesDomainCreateValueForKey(registration, key) : NULL;
+    CFPropertyListRef value = registration ? _CFPreferencesDomainCreateValueForKey(registration, key) : NULL;
+    __CFUnlock(&__CFApplicationPreferencesLock);
+    return value;
 }
 
 Boolean _CFPreferencesGetAppBooleanValueWithContainer(CFStringRef key, CFStringRef appName, CFStringRef container, Boolean *keyExistsAndHasValidFormat) {
@@ -213,7 +219,6 @@ void _CFPreferencesSetAppValueWithContainer(CFStringRef key, CFPropertyListRef v
     else CFPreferencesSetAppValue(key, value, appName);
 }
 
-static CFLock_t __CFApplicationPreferencesLock = CFLockInit; // Locks access to __CFStandardUserPreferences
 static CFMutableDictionaryRef __CFStandardUserPreferences = NULL; // Mutable dictionary; keys are app names, values are _CFApplicationPreferences 
 
 Boolean CFPreferencesAppSynchronize(CFStringRef appName) {
