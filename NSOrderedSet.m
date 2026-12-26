@@ -4597,6 +4597,7 @@ static CFBasicHashCallbacks __NSOrderedSetMCallbacks = {
         return NSNotFound;
     }
 
+    // the member equal to OBJECT, which need not be OBJECT itself (an equal string of another instance)
     return [_array indexOfObjectIdenticalTo:(id)bucket.weak_value];
 }
 
