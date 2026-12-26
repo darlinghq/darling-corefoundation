@@ -132,9 +132,17 @@ static id userInfoValue(NSError *error, NSString *key)
     return self;
 }
 
+- (void)dealloc
+{
+    [_domain release];
+    [_userInfo release];
+    [super dealloc];
+}
+
+// What an error hands out outlives it, as on macOS.
 - (NSString *)domain
 {
-    return _domain;
+    return [[_domain retain] autorelease];
 }
 
 - (NSInteger)code
@@ -144,7 +152,7 @@ static id userInfoValue(NSError *error, NSString *key)
 
 - (NSDictionary *)userInfo
 {
-    return _userInfo;
+    return [[_userInfo retain] autorelease];
 }
 
 - (NSString *)description
@@ -227,7 +235,7 @@ static id userInfoValue(NSError *error, NSString *key)
 
 - (id)copyWithZone:(NSZone *)zone
 {
-    return [[NSError allocWithZone:zone] initWithDomain:[self domain] code:[self code] userInfo:[self userInfo]];
+    return [[[self class] allocWithZone:zone] initWithDomain:[self domain] code:[self code] userInfo:[self userInfo]];
 }
 
 - (NSUInteger)hash

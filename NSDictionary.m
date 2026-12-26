@@ -551,10 +551,34 @@ SINGLETON_RR()
 
 @end
 
+// CFDictionaryContainsValue and CFDictionaryGetCountOfValue send these to a dictionary that is not CoreFoundation's
+// own, such as @{}. Test: tests/cfdictionary-values.m
+@implementation NSDictionary (CFDictionaryValues)
+
+- (NSUInteger)countForObject:(id)object
+{
+    return [[self allKeysForObject:object] count];
+}
+
+- (BOOL)containsObject:(id)object
+{
+    return [self countForObject:object] != 0;
+}
+
+@end
+
 @implementation NSDictionary (NSDictionaryCreation)
 
 + (id)dictionary
 {
+#if __OBJC2__
+    // The Swift runtime keeps this one without retaining it, for errors without a user info.
+    if (self == [NSDictionary class])
+    {
+        extern struct { Class isa; } __NSDictionary0__struct;
+        return (id)&__NSDictionary0__struct;
+    }
+#endif
     return [[[self alloc] initWithObjects:NULL forKeys:NULL count:0] autorelease];
 }
 
