@@ -5449,7 +5449,12 @@ Boolean CFURLGetFSRef(CFURLRef urlref, FSRefPtr fsref)
     if (!urlref || !fsref || !_CFURLIsFileURL(urlref))
         return false;
 
-    sref = CFURLCopyFileSystemPath(urlref, kCFURLPOSIXPathStyle);
+    // CFURLCopyFileSystemPath() leaves out the base of a relative URL, such as the ones CFBundle gives out
+    CFURLRef absolute = CFURLCopyAbsoluteURL(urlref);
+    if (!absolute)
+        return false;
+    sref = CFURLCopyFileSystemPath(absolute, kCFURLPOSIXPathStyle);
+    CFRelease(absolute);
     if (!sref)
         return false;
 
