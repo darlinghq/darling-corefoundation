@@ -337,6 +337,12 @@ CFDictionaryRef _CFCopySystemVersionPlatformDictionary(void) {
     return (CFDictionaryRef)plist;
 }
 
+// The version with the installed supplemental update. Darling has none, and without one macOS gives the system dictionary as
+// well (measured on macOS 26.7.3). Test: tests/supplemental-version-dictionary.c
+CFDictionaryRef _CFCopySupplementalVersionDictionary(void) {
+    return _CFCopySystemVersionDictionary();
+}
+
 CFDictionaryRef _CFCopyServerVersionDictionary(void) {
     CFStringRef path = copySystemVersionPath(CFSTR("/System/Library/CoreServices/ServerVersion.plist"));
     CFPropertyListRef plist = _CFCopyVersionDictionary(path);
