@@ -663,8 +663,9 @@ CF_EXPORT CFArrayRef CFDateFormatterCreateDateFormatsFromTemplates(CFAllocatorRe
 
 CF_EXPORT CFStringRef _CFLocaleCopyNumberingSystemForLocaleIdentifier(CFStringRef localeIdentifier);
 
+// Declared here because the public CFAttributedString.h, where Apple has it, comes from swift-corelibs-foundation.
 // Returns whether a level is odd. A negative base direction takes that of the text; baseDirections may be NULL.
-CF_EXPORT Boolean CFAttributedStringGetBidiLevelsAndResolvedDirections(CFAttributedStringRef string, CFRange range, int8_t baseDirection, uint8_t *bidiLevels, uint8_t *baseDirections);
+CF_EXPORT bool CFAttributedStringGetBidiLevelsAndResolvedDirections(CFAttributedStringRef string, CFRange range, int8_t baseDirection, uint8_t *bidiLevels, uint8_t *baseDirections);
 
 #if (TARGET_OS_EMBEDDED || TARGET_OS_IPHONE)
 // Available for internal use on embedded

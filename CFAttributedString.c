@@ -822,10 +822,10 @@ static int8_t writingDirection(CFAttributedStringRef string, CFIndex location, C
     return direction >= 0 && direction <= 3 ? direction : -1;
 }
 
-// Private on macOS. Measured there: writing directions act like the embedding and override controls of Unicode
+// Measured on macOS 26.7.3: writing directions act like the embedding and override controls of Unicode
 // around their text, the result says whether a level is odd, and directions get the level of each paragraph.
 // Test: tests/attributed-string-bidi-levels.m
-Boolean CFAttributedStringGetBidiLevelsAndResolvedDirections(CFAttributedStringRef string, CFRange range, int8_t baseDirection, uint8_t *bidiLevels, uint8_t *baseDirections)
+bool CFAttributedStringGetBidiLevelsAndResolvedDirections(CFAttributedStringRef string, CFRange range, int8_t baseDirection, uint8_t *bidiLevels, uint8_t *baseDirections)
 {
     static const UniChar controls[] = {0x202A, 0x202B, 0x202D, 0x202E}; // LRE, RLE, LRO, RLO
     static const UniChar popControl = 0x202C;

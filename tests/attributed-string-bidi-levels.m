@@ -5,7 +5,7 @@
 #include <stdio.h>
 #include <string.h>
 
-extern Boolean CFAttributedStringGetBidiLevelsAndResolvedDirections(CFAttributedStringRef, CFRange, int8_t, uint8_t *, uint8_t *);
+extern bool CFAttributedStringGetBidiLevelsAndResolvedDirections(CFAttributedStringRef, CFRange, int8_t, uint8_t *, uint8_t *);
 
 // A writing direction (-1 for none) covers `length` characters from `start`.
 static const struct {
