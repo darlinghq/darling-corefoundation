@@ -833,9 +833,62 @@ char __NSI386X87ResultType(const char *type)
     return self;
 }
 
+// QUIRK: equal type strings give the same object, which is never deallocated, so a caller may keep it
+// without retaining it. Not documented. The strings are compared as they are: "v@:" and "v16@0:8" give
+// two objects. Evidence: black-box observation on macOS 26.7.3 (tier 2).
+// Test: tests/methodsignature-unique.m
 + (NSMethodSignature *)signatureWithObjCTypes:(const char *)types
 {
-    return [[[self alloc] initWithObjCTypes:types] autorelease];
+    // Entries are only ever added, which lets lookups go without a lock; the table grows with the number
+    // of distinct type strings. CFHashBytes needs a prime number of buckets: its low bits depend mostly
+    // on the last characters, which many type strings share.
+    struct entry
+    {
+        struct entry *next;
+        NSMethodSignature *signature;
+        char types[];
+    };
+    static struct entry *buckets[1021];
+
+    size_t length = strlen(types);
+    struct entry **bucket = &buckets[CFHashBytes((UInt8 *)types, length) % 1021];
+    struct entry *head = __atomic_load_n(bucket, __ATOMIC_ACQUIRE);
+    struct entry *added = NULL;
+
+    while (YES)
+    {
+        for (struct entry *e = head; e != NULL; e = e->next)
+        {
+            if (strcmp(e->types, types) == 0)
+            {
+                // Another thread may have added the same string in the meantime.
+                if (added != NULL)
+                {
+                    [added->signature release];
+                    free(added);
+                }
+                return e->signature;
+            }
+        }
+
+        if (added == NULL)
+        {
+            NSMethodSignature *signature = [[self alloc] initWithObjCTypes:types];
+            if (UNLIKELY(signature == nil))
+            {
+                return nil;
+            }
+            added = malloc(sizeof(*added) + length + 1);
+            added->signature = signature;
+            memcpy(added->types, types, length + 1);
+        }
+
+        added->next = head;
+        if (__atomic_compare_exchange_n(bucket, &head, added, NO, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+        {
+            return added->signature;
+        }
+    }
 }
 
 - (void)dealloc
