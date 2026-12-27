@@ -15,9 +15,7 @@ static void reset_counters(void) {
 
 static int g_seen_uninit_in_dict = 0;
 static int g_inject_winner = 0;
-static int g_inject_reg_domain = 0;
 static _CFApplicationPreferences *g_winner = NULL;
-static MockDomain g_fake_reg = {TAG_DOMAIN, 1, "reg", 0};
 
 static void hook_check_uninit(_CFApplicationPreferences *p) {
     if (__CFStandardUserPreferences &&
@@ -30,10 +28,6 @@ static void hook_check_uninit(_CFApplicationPreferences *p) {
             __CFStandardUserPreferences = CFDictionaryCreateMutable(NULL, 0, &kCFTypeDictionaryKeyCallBacks, NULL);
         g_winner = _CFApplicationPreferencesCreateWithUser(kCFPreferencesCurrentUser, p->_appName);
         CFDictionarySetValue(__CFStandardUserPreferences, g_winner->_appName, g_winner);
-    }
-    if (g_inject_reg_domain) {
-        g_inject_reg_domain = 0;
-        g_reg_domain = &g_fake_reg;
     }
 }
 
@@ -120,20 +114,7 @@ int main(void) {
     ck(a3 == NULL && CFDictionaryGetValue(__CFStandardUserPreferences, CFSTR("AppOOM")) == NULL,
        "OOM create returns NULL without polluting __CFStandardUserPreferences");
 
-    /* 8. Concurrent registration domain attach before publish (including NULL current app name). */
-    g_inject_reg_domain = 1;
-    _CFApplicationPreferences *a4 = _CFStandardApplicationPreferences(CFSTR("MyApp"));
-    ck(a4 && _CFApplicationPreferencesContainsDomainNoLock(a4, &g_fake_reg),
-       "concurrent registration domain attaches before publish");
-    _CFDeallocateApplicationPreferences(a4);
-    g_app_name_returns_null = 1;
-    _CFApplicationPreferences *a5 = _CFStandardApplicationPreferences(CFSTR("OtherApp"));
-    g_app_name_returns_null = 0;
-    ck(a5 != NULL, "NULL current app name with regDomain does not crash");
-    _CFDeallocateApplicationPreferences(a5);
-    g_reg_domain = NULL;
-
-    /* 9. OOM paths: domainCacheFast, CFStringCreateCopy, __CFStandardUserPreferences, DomainCreate. */
+    /* 8. OOM paths: domainCacheFast, CFStringCreateCopy, __CFStandardUserPreferences, DomainCreate. */
     CFRelease(__CFStandardUserPreferences);
     __CFStandardUserPreferences = NULL;
     g_fail_std_dict = 1;

@@ -128,6 +128,9 @@ typedef struct __CFPreferencesDomain * CFPreferencesDomainRef;
 
 CF_EXPORT CFPreferencesDomainRef _CFPreferencesDomainCreate(CFTypeRef context, const _CFPreferencesDomainCallBacks *callBacks);
 CF_EXPORT CFPreferencesDomainRef _CFPreferencesStandardDomain(CFStringRef domainName, CFStringRef userName, CFStringRef hostName);
+CF_EXPORT void _CFPreferencesReplaceArguments(CFDictionaryRef arguments); // Darling only
+CF_EXPORT void _CFPreferencesReplaceRegisteredDefaults(CFDictionaryRef defaults); // Darling only
+CF_EXPORT void _CFXPreferencesRegisterDefaultValues(CFDictionaryRef defaults);
 
 CF_EXPORT CFTypeRef _CFPreferencesDomainCreateValueForKey(CFPreferencesDomainRef domain, CFStringRef key);
 CF_EXPORT void _CFPreferencesDomainSet(CFPreferencesDomainRef domain, CFStringRef key, CFTypeRef value);
