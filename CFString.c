@@ -2303,6 +2303,14 @@ CF_INLINE bool _CFCanUseLocale(CFLocaleRef locale) {
 #define HANGUL_SYLLABLE_END (0xD7AF)
 
 
+// QUIRK: a search does not treat U+200D ZERO WIDTH JOINER as extending the character before it, although Unicode gives it
+// that property. A diacritic-insensitive search does. "a" is found in "a\u200D", the joiner is not reordered with combining marks, and after it a match ends
+// freely unless a virama precedes it. Black-box observation of CFStringFind on macOS 10.14.4 (tier 2); 26.7.3 agrees for
+// most scripts. Test: tests/cfstring-find-joiner.c.
+static bool __CFStringExtendsCharacter(UTF32Char character, const uint8_t *nonBaseBitmap, CFOptionFlags flags) {
+    return ((character != ZERO_WIDTH_JOINER) || (flags & kCFCompareDiacriticInsensitive)) && CFUniCharIsMemberOfBitmap(character, nonBaseBitmap);
+}
+
 /* Whether canonical equivalence can make this character match a different one: it has a decomposition (Hangul syllables
    have theirs by rule), it takes part in a sequence that has one, or it is half of a surrogate pair. */
 static bool __CFStringCharacterMayHaveEquivalent(UTF32Char character, const uint8_t *decompBMP, const uint8_t *graphemeBMP) {
@@ -2310,6 +2318,15 @@ static bool __CFStringCharacterMayHaveEquivalent(UTF32Char character, const uint
     if ((character >= 0xAC00) && (character <= 0xDFFF)) return true;
     if (character > 0xFFFF) return true;
     return CFUniCharIsMemberOfBitmap(character, decompBMP) || CFUniCharIsMemberOfBitmap(character, graphemeBMP);
+}
+
+// Whether the joiner at this index still ties the character after it to what comes before: it does not by itself (see
+// above), only between two joiners and behind a virama or the combining grapheme joiner.
+static bool __CFStringJoinerHolds(UTF32Char next, CFStringInlineBuffer *buffer, CFIndex index, const uint8_t *combClassBMP) {
+    if (next == ZERO_WIDTH_JOINER) return true;
+    if (index < 1) return false;
+    UniChar before = CFStringGetCharacterFromInlineBuffer(buffer, index - 1);
+    return (before == COMBINING_GRAPHEME_JOINER) || (CFUniCharGetCombiningPropertyForCharacter(before, combClassBMP) == 9);
 }
 
 // Returns the length of characters filled into outCharacters. If no change, returns 0. maxBufLen shoule be at least 8
@@ -2456,7 +2473,7 @@ static CFIndex __CFStringFoldCharacterClusterAtIndex(UTF32Char character, CFStri
                         decompBitmap = decompBMP;
                     }
                     
-                    if (CFUniCharIsMemberOfBitmap(nonBaseCharacter, nonBaseBitmap)) {
+                    if (__CFStringExtendsCharacter(nonBaseCharacter, nonBaseBitmap, flags)) {
                         filledLength = 1; // For the base character
                         
                         if ((0 == (flags & kCFCompareDiacriticInsensitive)) || (nonBaseCharacter > 0x050F)) {
@@ -2486,7 +2503,7 @@ static CFIndex __CFStringFoldCharacterClusterAtIndex(UTF32Char character, CFStri
                 }
                 if (isTurkikCapitalI) {
                     isTurkikCapitalI = false;
-                } else if (CFUniCharIsMemberOfBitmap(character, nonBaseBitmap)) {
+                } else if (__CFStringExtendsCharacter(character, nonBaseBitmap, flags)) {
                     if (doFill) {
                         if (CFUniCharIsMemberOfBitmap(character, decompBitmap)) {
                             CFIndex currentLength = CFUniCharDecomposeCharacter(character, &(outCharacters[filledLength]), maxBufferLength - filledLength);
@@ -3243,7 +3260,7 @@ Boolean CFStringFindWithOptionsAndLocale(CFStringRef string, CFStringRef stringT
                             nonBaseBitmap = graphemeBMP;
                         }
 
-                        if (CFUniCharIsMemberOfBitmap(str1Char, nonBaseBitmap)) {
+                        if (__CFStringExtendsCharacter(str1Char, nonBaseBitmap, compareOptions)) {
                             if (diacriticsInsensitive) {
                                 if (str1Char < 0x10000) {
                                     CFIndex index = str1Index;
@@ -3263,7 +3280,7 @@ Boolean CFStringFindWithOptionsAndLocale(CFStringRef string, CFStringRef stringT
                             otherChar = CFStringGetCharacterFromInlineBuffer(&inlineBuf1, str1Index - 1);
                             
                             // this is assuming viramas are only in BMP ???
-                            if ((str1Char == COMBINING_GRAPHEME_JOINER) || (otherChar == COMBINING_GRAPHEME_JOINER) || (otherChar == ZERO_WIDTH_JOINER) || ((otherChar >= HANGUL_CHOSEONG_START) && (otherChar <= HANGUL_JONGSEONG_END)) || (CFUniCharGetCombiningPropertyForCharacter(otherChar, combClassBMP) == 9)) {
+                            if ((str1Char == COMBINING_GRAPHEME_JOINER) || (otherChar == COMBINING_GRAPHEME_JOINER) || ((otherChar == ZERO_WIDTH_JOINER) && __CFStringJoinerHolds(str1Char, &inlineBuf1, str1Index - 1, combClassBMP)) || ((otherChar >= HANGUL_CHOSEONG_START) && (otherChar <= HANGUL_JONGSEONG_END)) || (CFUniCharGetCombiningPropertyForCharacter(otherChar, combClassBMP) == 9)) {
                                 CFRange clusterRange = CFStringGetRangeOfCharacterClusterAtIndex(string, str1Index - 1, kCFStringGraphemeCluster);
                                 
                                 if (str1Index < (clusterRange.location + clusterRange.length)) match = false;
