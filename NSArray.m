@@ -1969,7 +1969,7 @@ NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, NSBinarySearchingOp
     if (object == nil)
     {
         [self release];
-        [NSException raise:NSInvalidArgumentException format:@"*** %s: object cannot be nil", __PRETTY_FUNCTION__];
+        [NSException raise:NSInvalidArgumentException format:@"%s: there is no object to put into the array", __PRETTY_FUNCTION__];
         return nil;
     }
     return [self initWithObjects:&object count:1];
