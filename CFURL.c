@@ -1280,7 +1280,7 @@ CFStringRef CFURLCreateStringByReplacingPercentEscapesUsingEncoding(CFAllocatorR
                 percentLoc ++;
                 if (!_translateBytes(ch1, ch2, bytes + numBytesUsed)) { failed = true;  break; }
                 numBytesUsed ++;
-            } while (CFStringGetCharacterAtIndex(originalString, percentLoc) == '%');
+            } while (percentLoc < length && CFStringGetCharacterAtIndex(originalString, percentLoc) == '%');
             searchRange.location = percentLoc;
             searchRange.length = length - searchRange.location;
 
