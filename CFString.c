@@ -63,6 +63,12 @@
 
 #define USE_STRING_ROM 0
 
+#define ENABLE_TAGGED_POINTER_STRINGS OBJC_HAVE_TAGGED_POINTERS
+#if ENABLE_TAGGED_POINTER_STRINGS
+// NULL if the bytes do not fit into a tagged pointer. See NSTaggedPointerString.m.
+CF_PRIVATE CFStringRef __CFStringCreateTagged(const uint8_t *bytes, CFIndex length);
+#endif
+
 
 #ifndef INSTRUMENT_SHARED_STRINGS
 #define INSTRUMENT_SHARED_STRINGS 0
@@ -1412,6 +1418,14 @@ CF_PRIVATE CFStringRef __CFStringCreateImmutableFunnel3(
     const uint8_t *realBytes = bytes + lengthByte;
 #endif
 
+#if ENABLE_TAGGED_POINTER_STRINGS
+    if (stringSupportsEightBitCFRepresentation) {
+        str = (CFMutableStringRef)__CFStringCreateTagged(realBytes, realNumBytes);
+        if (str && noCopy && (contentsDeallocator != kCFAllocatorNull)) {
+            CFAllocatorDeallocate(contentsDeallocator, (void *)bytes);
+        }
+    }
+#endif
 
     if (!str) {
         // Now determine the necessary size

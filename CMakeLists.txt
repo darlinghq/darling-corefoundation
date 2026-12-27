@@ -177,6 +177,7 @@ set(cf_sources
 	NSStream.m
 	CFStringLocalizedFormat.m
 	NSString.m
+	NSTaggedPointerString.m
 	NSTimer.m
 	NSTimeZone.m
 	NSURL.m
