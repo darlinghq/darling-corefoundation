@@ -3097,6 +3097,9 @@ Boolean CFStringFindWithOptionsAndLocale(CFStringRef string, CFStringRef stringT
                         str2Char = strBuf2[strBuf2Index++];
                     }
 
+                    // Past the range the buffer reads as 0, which must not satisfy a 0 in stringToFind.
+                    if ((0 == strBuf1Len) && (str1Index >= maxStr1Index) && (0 == str2Char)) break;
+
                     if (str1Char != str2Char) {
                         if ((str1Char < 0x80) && (str2Char < 0x80) && (NULL == ignoredChars) && ((NULL == langCode) || !caseInsensitive)) break;
 
