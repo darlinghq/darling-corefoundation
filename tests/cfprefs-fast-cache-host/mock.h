@@ -71,7 +71,6 @@ static int g_fail_std_dict = 0;
 static int g_fail_fast_dict = 0;
 static int g_fail_str_copy = 0;
 static int g_fail_domain_create = 0;
-static int g_app_name_returns_null = 0;
 static uid_t g_mock_euid = 501;
 
 static void __CFGetUGIDs(uid_t *euid, gid_t *egid) {
@@ -146,7 +145,7 @@ static CFStringRef CFCopyUserName(void) {
 }
 static CFStringRef _CFPreferencesGetByHostIdentifierString(void) { return CFSTR("host1"); }
 static CFStringRef _CFPreferencesCurrentApplicationName(void) {
-    return g_app_name_returns_null ? NULL : CFSTR("MyApp");
+    return CFSTR("MyApp");
 }
 
 static CFTypeRef CFRetain(CFTypeRef p) {
@@ -275,9 +274,6 @@ static void _CFApplicationPreferencesSetStandardSearchList(_CFApplicationPrefere
 static void updateDictRep(_CFApplicationPreferences *self) {
     if (self->_dictRep) { CFRelease(self->_dictRep); self->_dictRep = NULL; }
 }
-static CFPreferencesDomainRef g_reg_domain = NULL;
-static CFPreferencesDomainRef __CFRegistrationDomainIfExists(void) { return g_reg_domain; }
-static Boolean __CFAppNameIsCurrentApplication(CFStringRef appName, CFStringRef currentName);
 static CFLock_t __CFApplicationPreferencesLock = CFLockInit;
 static CFMutableDictionaryRef __CFStandardUserPreferences = NULL;
 static Boolean _CFSynchronizeDomainCache(void);

@@ -41,7 +41,6 @@ awk '
 
 awk '
   /^static void _CFDestroyApplicationPreferencesNoRemove\(/ { fn=1 }
-  /^static Boolean __CFAppNameIsCurrentApplication\(.*\{$/ { fn=1 }
   /^CF_PRIVATE _CFApplicationPreferences \*_CFStandardApplicationPreferences\(/ { fn=1 }
   /^void _CFDeallocateApplicationPreferences\(/ { fn=1 }
   fn { print; if (/^}$/) fn=0 }

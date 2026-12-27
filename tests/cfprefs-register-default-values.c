@@ -1,14 +1,14 @@
 // Copyright (C) 2026 Lubos Dolezel
 //
 // Guest test (quirk): _CFXPreferencesRegisterDefaultValues. See cfprefs-register-default-values.md.
-// A dictionary of defaults registered for the current application is read back through
+// A dictionary of registered defaults is read back through
 // CFPreferencesCopyAppValue for any key that has no value set anywhere else, and every value that
 // is set (in the application's own domain, in the global domain, in a domain added to the search list
 // afterwards) wins over it. Registering again adds keys and replaces
 // the value of a key registered before. The first registration is made before the process reads any
 // preference, so the application's preferences object is created afterwards and must pick the
 // registered defaults up; the application is also read under its process name, and another application
-// must not see them.
+// sees them too, as on macOS 26.7.3.
 #include <CoreFoundation/CoreFoundation.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -76,7 +76,7 @@ int main(void)
     CFStringRef bundleId = mainBundle ? CFBundleGetIdentifier(mainBundle) : NULL;
     report("the application is also read under the name its preferences go by",
         hasFor(bundleId && CFStringGetLength(bundleId) ? bundleId : processName, a, CFSTR("first")));
-    report("another application does not see the defaults", hasFor(CFSTR("org.darlinghq.test.other-app"), a, NULL));
+    report("another application sees the defaults too", hasFor(CFSTR("org.darlinghq.test.other-app"), a, CFSTR("first")));
     report("a key that was not registered has no value", has(c, NULL) && has(d, NULL));
 
     CFPreferencesSetAppValue(a, CFSTR("set"), kCFPreferencesCurrentApplication);
