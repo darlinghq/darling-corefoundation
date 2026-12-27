@@ -6,13 +6,14 @@
 #include <string.h>
 
 static int failures;
+static CFStringCompareFlags options = kCFCompareNonliteral;
 
 static void expect(const char *what, const UniChar *s, CFIndex n, const UniChar *t, CFIndex m, long location, long length)
 {
 	CFStringRef string = CFStringCreateWithCharacters(NULL, s, n);
 	CFStringRef target = CFStringCreateWithCharacters(NULL, t, m);
 	CFRange found = CFRangeMake(kCFNotFound, 0);
-	if (!CFStringFindWithOptions(string, target, CFRangeMake(0, n), kCFCompareNonliteral, &found))
+	if (!CFStringFindWithOptions(string, target, CFRangeMake(0, n), options, &found))
 		found = CFRangeMake(kCFNotFound, 0);
 	if (found.location != location || found.length != length) {
 		printf("FAIL %s: {%ld, %ld}\n", what, (long)found.location, (long)found.length);
@@ -39,6 +40,14 @@ int main(int argc, char **argv)
 
 	expect("a joiner before a joiner", U(ZWJ, ZWJ), U(ZWJ), 1, 1);
 	expect("after the grapheme joiner the sequence holds", U(0x928, 0x34F, ZWJ, 0x928), U(ZWJ), kCFNotFound, 0);
+
+	options = kCFCompareDiacriticInsensitive;
+	expect("diacritics ignored: letter before joiner", U('a', ZWJ), U('a'), 0, 1);
+	expect("diacritics ignored: joiner is not ignored", U(0x628), U(0x628, ZWJ), kCFNotFound, 0);
+	expect("diacritics ignored: skin tone", U('a', 0xD83C, 0xDFFD), U('a'), 0, 1);
+	expect("diacritics ignored: skin tone in the target", U(' '), U(' ', 0xD83C, 0xDFFD), 0, 1);
+	options = kCFCompareNonliteral;
+	expect("skin tone extends", U(' ', 0xD83C, 0xDFFD), U(' '), kCFNotFound, 0);
 
 	if (!(argc > 1 && !strcmp(argv[1], "-n"))) {
 		/* older */
