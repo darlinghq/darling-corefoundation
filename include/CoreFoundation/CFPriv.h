@@ -251,6 +251,7 @@ CF_EXPORT const CFStringRef kCFHTTPURLStatusLine;
 /* System Version file access */
 CF_EXPORT CFStringRef CFCopySystemVersionString(void);			// Human-readable string containing both marketing and build version
 CF_EXPORT CFDictionaryRef _CFCopySystemVersionDictionary(void);
+CF_EXPORT CFDictionaryRef _CFCopySupplementalVersionDictionary(void);
 CF_EXPORT CFDictionaryRef _CFCopyServerVersionDictionary(void);
 CF_EXPORT CFDictionaryRef _CFCopySystemVersionPlatformDictionary(void);
 CF_EXPORT CFStringRef _CFCopySystemVersionDictionaryValue(CFStringRef key);
