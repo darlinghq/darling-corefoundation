@@ -42,6 +42,7 @@
 #if DEPLOYMENT_TARGET_MACOSX || DEPLOYMENT_TARGET_EMBEDDED || DEPLOYMENT_TARGET_EMBEDDED_MINI || DEPLOYMENT_TARGET_WINDOWS || DEPLOYMENT_TARGET_LINUX
 #include "CFLocaleInternal.h"
 #include "CFStringLocalizedFormat.h"
+#include <unicode/uchar.h>
 #include <unicode/uloc.h>
 #include <unicode/upluralrules.h>
 #endif
@@ -3414,6 +3415,283 @@ enum {
     kCFStringHangulStateLVT,
     kCFStringHangulStateBreak
 };
+
+#pragma mark Pictographic Sequences
+// From here to CFStringGetRangeOfCharacterClusterAtIndex the code is that of swift-corelibs-foundation (THIRD-PARTY-NOTICES.md).
+/* The following few functions serve to identify ranges of pictographic sequences (AKA emoji sequences with forwards and backwards extension) in a string around a given index. */
+    
+// Reads a character from the given inline buffer at the given index.
+// If the character is a non-BMP character, this reads the matching surrogate pair character as well, and returns the effective read range through an out parameter.
+static inline UTF32Char __CFStringGetLongCharacterFromInlineBuffer(CFStringInlineBuffer *buffer, CFIndex length, CFIndex idx, CFRange *readRange) {
+    if (idx < 0 || idx >= length) {
+        // Matches CFStringGetCharacterFromInlineBuffer.
+        if (readRange) *readRange = CFRangeMake(kCFNotFound, 0);
+        return 0;
+    }
+    
+    CFRange range = CFRangeMake(idx, 1);
+    UTF32Char character = CFStringGetCharacterFromInlineBuffer(buffer, idx);
+    if (CFUniCharIsSurrogateHighCharacter(character) && idx < length - 1) {
+        // We need to read ahead if possible to get the low surrogate and combine.
+        UTF16Char surrogateLow = CFStringGetCharacterFromInlineBuffer(buffer, idx + 1);
+        if (CFUniCharIsSurrogateLowCharacter(surrogateLow)) {
+            range.length++;
+            character = CFUniCharGetLongCharacterForSurrogatePair(character, surrogateLow);
+        }
+    } else if (CFUniCharIsSurrogateLowCharacter(character) && idx > 0) {
+        // We need to read behind if possible to get the low surrogate and combine.
+        UTF16Char surrogateHigh = CFStringGetCharacterFromInlineBuffer(buffer, idx - 1);
+        if (CFUniCharIsSurrogateHighCharacter(surrogateHigh)) {
+            range.location--;
+            range.length++;
+            character = CFUniCharGetLongCharacterForSurrogatePair(surrogateHigh, character);
+        }
+    }
+    
+    if (readRange) *readRange = range;
+    return character;
+}
+
+static inline bool __CFStringIsValidExtendCharacterForPictographicSequence(UTF32Char character) {
+    // From https://www.unicode.org/reports/tr29/#Extend:
+    // 
+    //   Grapheme_Extend = Yes, or
+    //   Emoji_Modifier=Yes in emoji-data.txt
+    //
+    return u_hasBinaryProperty(character, UCHAR_GRAPHEME_EXTEND) || u_hasBinaryProperty(character, UCHAR_EMOJI_MODIFIER);
+}
+
+static inline bool __CFStringIsValidExtendedPictographicCharacterForPictographicSequence(UTF32Char character) {
+    return u_hasBinaryProperty(character, UCHAR_EXTENDED_PICTOGRAPHIC);
+}
+
+static inline bool __CFStringIsValidPrecoreCharacterForPictographicSequence(UTF32Char character) {
+    // From https://www.unicode.org/reports/tr29/#Regex_Definitions:
+    //
+    //   precore := Prepend
+    //
+    // We can look up the grapheme cluster break class and use it directly.
+    bool isValid = (UGraphemeClusterBreak)u_getIntPropertyValue(character, UCHAR_GRAPHEME_CLUSTER_BREAK) == U_GCB_PREPEND;
+    return isValid;
+}
+
+static inline bool __CFStringIsValidPostcoreCharacterForPictographicSequence(UTF32Char character) {
+    // From https://www.unicode.org/reports/tr29/#Regex_Definitions:
+    //
+    //   postcore := [Extend ZWJ SpacingMark]
+    //
+    // We already have an expression to match Extend characters (and ZWJ is trivial); we can look up the grapheme cluster break class and use it directly to determine spacing mark characters.
+    bool isValid = character == ZERO_WIDTH_JOINER || __CFStringIsValidExtendCharacterForPictographicSequence(character) || (UGraphemeClusterBreak)u_getIntPropertyValue(character, UCHAR_GRAPHEME_CLUSTER_BREAK) == U_GCB_SPACING_MARK;
+    return isValid;
+}
+    
+// Represents the match information for a single component in a pictographic sequence below.
+// See __CFStringGetExtendedPictographicSequenceComponent and __CFStringGetExtendedPictographicSequence for usage information.
+typedef struct {
+    CFRange range;
+    CFIndex firstExtendIndex;
+    CFIndex zwjIndex;
+    CFIndex pictographIndex;
+} __CFStringPictographicSequenceComponent;
+
+// Given an index, attempts to return the range of the containing element of Grapheme Cluster Boundary Rule GB11:
+//
+//   \p{Extended_Pictographic} (Extend* ZWJ \p{Extended_Pictographic})*
+//
+// Specifically, this will attempt to match either the lone starting \p{Extended_Pictographic} if the index corresponds to it, or a singular instance of (Extend* ZWJ \p{Extended_Pictographic}) which contains the `index`.
+// For instance, the string @"stuff...👩‍❤️‍💋‍👨stuff..." is segmented this way as:
+//
+//                   👩             ❤    Var_Sel           💋             👨
+//   ┌──────────┐│┌───────┐┌─────┐┌──────┐┌──────┐┌─────┐┌───────┐┌─────┐┌───────┐│┌──────────┐
+//   │ stuff... │ │ 1F469 ││ ZWJ ││ 2764 ││ FE0F ││ ZWJ ││ 1F48B ││ ZWJ ││ 1F468 │ │ stuff... │
+//   └──────────┘│└───────┘└─────┘└──────┘└──────┘└─────┘└───────┘└─────┘└───────┘│└──────────┘
+//                 ──r0───  ─────r1──────  ─────────r2───────────  ──────r3──────
+//
+// Each of ranges r0-r3 is one "component" of this sequence that we're looking to match. Given any index which falls in one of these ranges, we should return the same match information.
+// Here, r0 is matched as a \p{Extended_Pictographic}, while each of r1-r3 are matched as (Extend* ZWJ \p{Extended_Pictographic}).
+//
+// If a match is found for the given index, the match information is returned through the `outComponent` parameter.
+static inline bool __CFStringGetExtendedPictographicSequenceComponent(CFStringInlineBuffer *buffer, CFIndex length, CFIndex index, __CFStringPictographicSequenceComponent *outComponent) {
+    if (index < 0 || index >= length) {
+        // This is relied upon in __CFStringGetExtendedPictographicSequence to prevent reading invalid components without additional checking.
+        return false;
+    }
+    
+    __CFStringPictographicSequenceComponent match = {{kCFNotFound, 0}, -1, -1, -1};
+    
+    // The given index can point to any part of any component in a sequence as above.
+    // Start by rewinding backwards as far as we can to see if we we're in the type of component which has a ZWJ or not.
+    CFRange currentRange = CFRangeMake(index, 0);
+    while (currentRange.location >= 0) {
+        // This adjusts currentRange to match the actual range of a long character, if necessary.
+        UTF32Char character = __CFStringGetLongCharacterFromInlineBuffer(buffer, length, currentRange.location, &currentRange);
+        
+        if (__CFStringIsValidExtendCharacterForPictographicSequence(character)) {
+            // This is an extend character; we're at the beginning of the cluster.
+            match.firstExtendIndex = currentRange.location;
+        } else if (character == ZERO_WIDTH_JOINER) {
+            if (match.firstExtendIndex != -1 || match.zwjIndex != -1) {
+                // A ZWJ isn't valid here — we've already previously seen a ZWJ or Extend characters (i.e. this ZWJ is not part of this component).
+                // For example, we've extended backwards and hit another ZWJ:
+                //
+                //   ┌───────────────────────┐ ┌─────┐ ┌────────┐ ┌─────┐ ┌───────────────────────┐
+                //   │ Extended_Pictographic │ │ ZWJ │ │ Extend │ │ ZWJ │ │ Extended_Pictographic │
+                //   └───────────────────────┘ └─────┘ └────────┘ └─────┘ └───────────────────────┘
+                //                                ▲                                   │
+                //                                └───────────────────────────────────┘
+                //
+                // Note that this sequence is not valid (and we will reject it one level up), but we'll stop here.
+                break;
+            }
+            
+            match.zwjIndex = currentRange.location;
+        } else if (__CFStringIsValidExtendedPictographicCharacterForPictographicSequence(character)) {
+            if (match.pictographIndex != -1 || match.zwjIndex != -1 || match.firstExtendIndex != -1) {
+                // We've already either seen a pictograph before, or we've seen other characters which come before a pictograph.
+                // For example, we've extended far enough backwards to find the previous pictograph:
+                //
+                //   ┌───────────────────────┐ ┌────────┐ ┌─────┐ ┌───────────────────────┐
+                //   │ Extended_Pictographic │ │ Extend │ │ ZWJ │ │ Extended_Pictographic │
+                //   └───────────────────────┘ └────────┘ └─────┘ └───────────────────────┘
+                //               ▲                                            │
+                //               └────────────────────────────────────────────┘
+                break;
+            }
+            
+            match.pictographIndex = currentRange.location;
+        } else {
+            // This isn't a character which is valid to include in this pictograph sequence.
+            break;
+        }
+        
+        match.range.location = currentRange.location;
+        match.range.length  += currentRange.length;
+        currentRange.location--;
+    }
+    
+    // We've advanced as far back as we can go. At this point, we should either have matched
+    //
+    //   ┌───────────────────────┐
+    //   │ Extended_Pictographic │
+    //   └───────────────────────┘
+    //
+    // or at least some subset of
+    //
+    //   ┌─────────┐ ┌──────┐ ┌────────────────────────┐
+    //   │ Extend* │ │ ZWJ* │ │ Extended_Pictographic* │
+    //   └─────────┘ └──────┘ └────────────────────────┘
+    //
+    // If we didn't match _anything_ then we're not looking at a valid component.
+    if (match.pictographIndex == -1) {
+        // No pictograph yet...
+        if (match.zwjIndex == -1 && match.firstExtendIndex == -1) {
+            // ... nor anything else. Advancing forward won't be any use here; this isn't a pictographic sequence component.
+            return false;
+        }
+
+        // We've matched the start of a component here; continue below.
+    } else {
+        // We've got a pictograph, so there's nothing left to find by searching forward.
+        // Possible options for what we've matched:
+        //
+        //   1. <Extended_Pictographic>
+        //   2. <ZWJ> <Extended_Pictographic>
+        //   3. <Extend> <Extended_Pictographic>
+        //   4. <Extend> <ZWJ> <Extended_Pictographic>
+        //
+        // Of these, options 1, 2, and 4 are valid, since we either need a ZWJ or don't. 
+        if (match.firstExtendIndex != -1 && match.zwjIndex == -1) {
+            // This is option 3 above. It's likely that we're matching the FE0F (or similar) from a preceding cluster.
+            // For example, we may have extended backwards from the start of 👨‍👦 to the end of 👱‍♀️ in the string @"👱‍♀️👨‍👦" with no ZWJ in between:
+            //
+            //
+            //      👱       ZWJ       ♀     Var_Sel      👨        ZWJ      👦
+            //   ┌───────┐ ┌──────┐ ┌──────┐ ┌──────┐ │ ┌───────┐ ┌──────┐ ┌───────┐
+            //   │ 1F471 │ │ 200D │ │ 2640 │ │ FE0F │   │ 1F468 │ │ 200D │ │ 1F466 │
+            //   └───────┘ └──────┘ └──────┘ └──────┘ │ └───────┘ └──────┘ └───────┘
+            //                                   ▲          │
+            //                                   └──────────┘
+            //
+            // FE0F is a variant selector (a valid extend character) and we matched it with no intervening ZWJ.
+            // In this case, simply ignore the extend characters we've found and return the base pictograph itself as the start of a new sequence looking forward.
+            match.range.location = match.pictographIndex;
+            match.range.length  -= (match.pictographIndex - match.firstExtendIndex);
+        }
+        
+        if (outComponent) *outComponent = match;
+        return true;
+    }
+    
+    // We don't have a full component yet — we might have some Extend characters and/or a ZWJ, but no pictograph yet.
+    // Extend forward as far as we can.
+    currentRange.location = match.range.location + match.range.length;
+    currentRange.length = 0;
+    while (match.pictographIndex == -1 && currentRange.location < length) {
+        // This adjusts currentRange to match the actual range of a long character, if necessary.
+        UTF32Char character = __CFStringGetLongCharacterFromInlineBuffer(buffer, length, currentRange.location, &currentRange);
+        
+        if (__CFStringIsValidExtendCharacterForPictographicSequence(character)) {
+            if (match.zwjIndex != -1) {
+                // We've already seen a ZWJ, so further <Extend>* characters are not valid here.
+                // For example:
+                //
+                //   ┌───────────────────────┐ ┌─────┐ ┌────────┐ ┌─────┐ ┌───────────────────────┐
+                //   │ Extended_Pictographic │ │ ZWJ │ │ Extend │ │ ZWJ │ │ Extended_Pictographic │
+                //   └───────────────────────┘ └─────┘ └────────┘ └─────┘ └───────────────────────┘
+                //                                │        ▲                           
+                //                                └────────┘
+                //
+                // Note that this sequence is not valid (and we will reject all trailing characters as part of the sequence), but we'll stop here.
+                break;
+            }
+            
+            // When extending backwards, we updated component.firstExtendIndex; here we don't update it because we're extending forward.
+        } else if (character == ZERO_WIDTH_JOINER) {
+            if (match.zwjIndex != -1) {
+                // We've already seen a ZWJ, so another ZWJ is not valid here.
+                // For example:
+                //
+                //   ┌───────────────────────┐ ┌─────┐ ┌─────┐ ┌───────────────────────┐
+                //   │ Extended_Pictographic │ │ ZWJ │ │ ZWJ │ │ Extended_Pictographic │
+                //   └───────────────────────┘ └─────┘ └─────┘ └───────────────────────┘
+                //                                │       ▲                           
+                //                                └───────┘
+                //
+                // Note that this sequence is not valid (and we will reject all trailing characters as part of the sequence), but we'll stop here.
+                break;
+            }
+            
+            match.zwjIndex = currentRange.location;
+        } else if (__CFStringIsValidExtendedPictographicCharacterForPictographicSequence(character)) {
+            // We're matching the pictograph we've been looking for, e.g.
+            //
+            //   ┌───────────────────────┐ ┌─────┐ ┌───────────────────────┐
+            //   │ Extended_Pictographic │ │ ZWJ │ │ Extended_Pictographic │
+            //   └───────────────────────┘ └─────┘ └───────────────────────┘
+            //                                │                ▲                           
+            //                                └────────────────┘
+            //
+            // The loop condition means we'll break out after matching this.
+            match.pictographIndex = currentRange.location;
+        } else {
+            // This isn't a character which is valid to include in this pictograph sequence.
+            break;
+        }
+        
+        match.range.length    += currentRange.length;
+        currentRange.location += currentRange.length;
+        currentRange.length    = 0;
+    }
+    
+    if (match.pictographIndex == -1) {
+        // Still no pictograph. We're done.
+        return false;
+    } else {
+        // At this point we should have everything.
+        if (outComponent) *outComponent = match;
+        return true;
+    }
+}
 
 static const CFCharacterSetInlineBuffer *__CFStringGetFitzpatrickModifierBaseCharacterSet(void) {
     static CFCharacterSetInlineBuffer buffer;
