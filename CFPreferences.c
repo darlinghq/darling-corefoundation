@@ -576,6 +576,8 @@ static CFStringRef  _CFPreferencesCachePrefixForUserHost(CFStringRef  userName, 
 
 // It would be nice if we could remember the key for "well-known" combinations, so we're not constantly allocing more strings....  - REW 2/3/99
 static CFStringRef  _CFPreferencesStandardDomainCacheKey(CFStringRef  domainName, CFStringRef  userName, CFStringRef  hostName) {
+    // Both names lead to one file: with a domain each, one would not show what was set through the other.
+    if (domainName == kCFPreferencesCurrentApplication) domainName = _CFPreferencesCurrentApplicationName();
     CFStringRef  prefix = _CFPreferencesCachePrefixForUserHost(userName, hostName);
     CFStringRef  result = NULL;
     
@@ -835,9 +837,6 @@ CFArrayRef  _CFPreferencesCreateDomainList(CFStringRef  userName, CFStringRef  h
         if (CFEqual(domainName, CFSTR("*"))) {
             CFRelease(domainName);
             domainName = (CFStringRef)CFRetain(kCFPreferencesAnyApplication);
-        } else if (CFEqual(domainName, kCFPreferencesCurrentApplication)) {
-            CFRelease(domainName);
-            domainName = (CFStringRef)CFRetain(_CFProcessNameString());
         }
         CFDictionaryRef d = _CFPreferencesDomainDeepCopyDictionary(domain);
         keyCount = d ? CFDictionaryGetCount(d) : 0;
