@@ -2578,15 +2578,8 @@ CFComparisonResult CFStringCompareWithOptionsAndLocale(CFStringRef string, CFStr
         if ((NULL != str1Bytes) && (NULL != str2Bytes)) {
             compareOptions &= ~kCFCompareNonliteral; // remove non-literal
 
-            if ((kCFStringEncodingASCII == eightBitEncoding) && (false == forceOrdering)) {
-                if (caseInsensitive) {
-                    int cmpResult = strncasecmp_l((const char *)str1Bytes + rangeToCompare.location, (const char *)str2Bytes, __CFMin(rangeToCompare.length, str2Len), NULL);
-                    
-                    if (0 == cmpResult) cmpResult = rangeToCompare.length - str2Len;
-                    
-                    return ((0 == cmpResult) ? kCFCompareEqualTo : ((cmpResult < 0) ? kCFCompareLessThan : kCFCompareGreaterThan));
-                }
-            } else if (caseInsensitive || diacriticsInsensitive) {
+            // Not strncasecmp: it stops at a 0 byte, which a CFString may contain.
+            if (caseInsensitive || diacriticsInsensitive) {
                 CFIndex limitLength = __CFMin(rangeToCompare.length, str2Len);
 
                 str1Bytes += rangeToCompare.location;
