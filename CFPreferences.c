@@ -61,7 +61,8 @@ CF_PRIVATE CFStringRef _CFPreferencesCurrentApplicationName(void) {
     return appName;
 }
 
-static CFURLRef _CFPreferencesURLForStandardDomainWithSafetyLevel(CFStringRef domainName, CFStringRef userName, CFStringRef hostName, unsigned long safeLevel);
+static CFURLRef _CFPreferencesURLForStandardDomainWithSafetyLevel(CFStringRef domainName, CFStringRef userName, CFStringRef hostName, CFStringRef container, unsigned long safeLevel);
+static CFPreferencesDomainRef _CFPreferencesContainerDomain(CFStringRef domainName, CFStringRef userName, CFStringRef hostName, CFStringRef container);
 
 struct __CFPreferencesDomain {
     CFRuntimeBase _base;
@@ -191,7 +192,8 @@ static unsigned long __CFSafeLaunchLevel = 0;
 
 #endif
 
-static CFURLRef _preferencesDirectoryForUserHostSafetyLevel(CFStringRef userName, CFStringRef hostName, unsigned long safeLevel) {
+// container is the path of a directory that takes the place of the home directory, or NULL.
+static CFURLRef _preferencesDirectoryForUserHostSafetyLevel(CFStringRef userName, CFStringRef hostName, CFStringRef container, unsigned long safeLevel) {
     CFAllocatorRef alloc = __CFPreferencesAllocator();
 #if DEPLOYMENT_TARGET_WINDOWS
 
@@ -224,7 +226,8 @@ static CFURLRef _preferencesDirectoryForUserHostSafetyLevel(CFStringRef userName
         levels = 1;
         url = home;
     } else {
-        home = CFCopyHomeDirectoryURLForUser((userName == kCFPreferencesCurrentUser) ? NULL : userName);
+        home = container ? CFURLCreateWithFileSystemPath(alloc, container, kCFURLPOSIXPathStyle, true) :
+            CFCopyHomeDirectoryURLForUser((userName == kCFPreferencesCurrentUser) ? NULL : userName);
         if (home) {
             url = (safeLevel > 0) ? CFURLCreateWithFileSystemPathRelativeToBase(alloc, CFSTR("Library/Safe Preferences/"), kCFURLPOSIXPathStyle, true, home) :
             CFURLCreateWithFileSystemPathRelativeToBase(alloc, CFSTR("Library/Preferences/"), kCFURLPOSIXPathStyle, true, home);
@@ -245,7 +248,7 @@ static CFURLRef _preferencesDirectoryForUserHostSafetyLevel(CFStringRef userName
 }
 
 static CFURLRef  _preferencesDirectoryForUserHost(CFStringRef  userName, CFStringRef  hostName) {
-    return _preferencesDirectoryForUserHostSafetyLevel(userName, hostName, __CFSafeLaunchLevel);
+    return _preferencesDirectoryForUserHostSafetyLevel(userName, hostName, NULL, __CFSafeLaunchLevel);
 }
 
 // Preference files are binary property lists, as on macOS. XML cannot
@@ -456,6 +459,27 @@ Boolean CFPreferencesSynchronize(CFStringRef  appName, CFStringRef  user, CFStri
     return domain ? _CFPreferencesDomainSynchronize(domain) : false;
 }
 
+// Preferences kept in <container>/Library/Preferences, where container is a path; NULL stands for the usual place. Private.
+// Observed on macOS 26.7.3. Test: tests/preferences-container.m
+CFPropertyListRef _CFPreferencesCopyValueWithContainer(CFStringRef key, CFStringRef appName, CFStringRef user, CFStringRef host, CFStringRef container) {
+    CFPreferencesDomainRef domain = _CFPreferencesContainerDomain(appName, user, host, container);
+    return domain ? _CFPreferencesDomainCreateValueForKey(domain, key) : NULL;
+}
+
+void _CFPreferencesSetValueWithContainer(CFStringRef key, CFPropertyListRef value, CFStringRef appName, CFStringRef user, CFStringRef host, CFStringRef container) {
+    CFPreferencesDomainRef domain = _CFPreferencesContainerDomain(appName, user, host, container);
+    if (domain) {
+        _CFPreferencesDomainSet(domain, key, value);
+        _CFApplicationPreferencesDomainHasChanged(domain);
+    }
+}
+
+Boolean _CFPreferencesSynchronizeWithContainer(CFStringRef appName, CFStringRef user, CFStringRef host, CFStringRef container) {
+    CFPreferencesDomainRef domain = _CFPreferencesContainerDomain(appName, user, host, container);
+    if (domain) _CFApplicationPreferencesDomainHasChanged(domain);
+    return domain ? _CFPreferencesDomainSynchronize(domain) : false;
+}
+
 CFArrayRef  CFPreferencesCopyApplicationList(CFStringRef  user, CFStringRef  host) {
     CFArrayRef  array;
     CFAssert1(user != NULL && host != NULL, __kCFLogAssertion, "%s(): Cannot access preferences for a NULL user or host", __PRETTY_FUNCTION__);
@@ -562,11 +586,11 @@ static CFStringRef  _CFPreferencesStandardDomainCacheKey(CFStringRef  domainName
     return result;
 }
 
-static CFURLRef _CFPreferencesURLForStandardDomainWithSafetyLevel(CFStringRef domainName, CFStringRef userName, CFStringRef hostName, unsigned long safeLevel) {
+static CFURLRef _CFPreferencesURLForStandardDomainWithSafetyLevel(CFStringRef domainName, CFStringRef userName, CFStringRef hostName, CFStringRef container, unsigned long safeLevel) {
     CFURLRef theURL = NULL;
     CFAllocatorRef prefAlloc = __CFPreferencesAllocator();
 #if DEPLOYMENT_TARGET_MACOSX || DEPLOYMENT_TARGET_WINDOWS
-    CFURLRef prefDir = _preferencesDirectoryForUserHostSafetyLevel(userName, hostName, safeLevel);
+    CFURLRef prefDir = _preferencesDirectoryForUserHostSafetyLevel(userName, hostName, container, safeLevel);
     CFStringRef  appName;
     CFStringRef  fileName;
     Boolean mustFreeAppName = false;
@@ -609,19 +633,27 @@ static CFURLRef _CFPreferencesURLForStandardDomainWithSafetyLevel(CFStringRef do
     return theURL;
 }
 
-static CFURLRef _CFPreferencesURLForStandardDomain(CFStringRef domainName, CFStringRef userName, CFStringRef hostName) {
-    return _CFPreferencesURLForStandardDomainWithSafetyLevel(domainName, userName, hostName, __CFSafeLaunchLevel);
+static CFURLRef _CFPreferencesURLForStandardDomain(CFStringRef domainName, CFStringRef userName, CFStringRef hostName, CFStringRef container) {
+    return _CFPreferencesURLForStandardDomainWithSafetyLevel(domainName, userName, hostName, container, __CFSafeLaunchLevel);
 }
 
 CFPreferencesDomainRef _CFPreferencesStandardDomain(CFStringRef  domainName, CFStringRef  userName, CFStringRef  hostName) {
+    return _CFPreferencesContainerDomain(domainName, userName, hostName, NULL);
+}
+
+static CFPreferencesDomainRef _CFPreferencesContainerDomain(CFStringRef domainName, CFStringRef userName, CFStringRef hostName, CFStringRef container) {
     if (!domainName) return NULL;
     CFPreferencesDomainRef domain;
     CFStringRef  domainKey;
     Boolean shouldReleaseDomain = true;
     // The any-user domains live in /Library/Preferences whichever host is
     // named, so both selectors must reach the same cached domain.
-    if (userName == kCFPreferencesAnyUser) hostName = kCFPreferencesAnyHost;
-    int bucket = _CFPreferencesFastBucket(userName, hostName);
+    if (userName == kCFPreferencesAnyUser) {
+        hostName = kCFPreferencesAnyHost;
+        container = NULL; // /Library/Preferences is shared
+    }
+    if (container && CFStringGetLength(container) == 0) container = NULL;
+    int bucket = container ? -1 : _CFPreferencesFastBucket(userName, hostName);
     _CFPrefsUID curUID = (bucket >= 0 && bucket < 2) ? _CFPreferencesCurrentUID() : 0;
     if (bucket >= 0) {
         __CFLock(&domainCacheLock);
@@ -635,6 +667,13 @@ CFPreferencesDomainRef _CFPreferencesStandardDomain(CFStringRef  domainName, CFS
         __CFUnlock(&domainCacheLock);
     }
     domainKey = _CFPreferencesStandardDomainCacheKey(domainName, userName, hostName);
+    if (domainKey && container) {
+        // Starts with the path, so it does not have the prefix of any user (_CFPreferencesCreateDomainList)
+        Boolean slash = CFStringHasSuffix(container, CFSTR("/"));
+        CFStringRef key = CFStringCreateWithFormat(__CFPreferencesAllocator(), NULL, CFSTR("%@%@\n%@"), container, slash ? CFSTR("") : CFSTR("/"), domainKey);
+        CFRelease(domainKey);
+        domainKey = key;
+    }
     if (!domainKey) return NULL;
     __CFLock(&domainCacheLock);
     if (!domainCache) {
@@ -652,7 +691,7 @@ CFPreferencesDomainRef _CFPreferencesStandardDomain(CFStringRef  domainName, CFS
     __CFUnlock(&domainCacheLock);
     if (!domain) {
         // Domain's not in the cache; load from permanent storage
-		CFURLRef  theURL = _CFPreferencesURLForStandardDomain(domainName, userName, hostName);
+		CFURLRef  theURL = _CFPreferencesURLForStandardDomain(domainName, userName, hostName, container);
         if (theURL) {
 			domain = _CFPreferencesDomainCreate(theURL, &__kCFXMLPropertyListDomainCallBacks);
 
