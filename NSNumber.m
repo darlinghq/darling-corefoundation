@@ -327,9 +327,23 @@ static CFComparisonResult __NSCFNumberCompareWithNumberOrBoolean(CFNumberRef num
     return [self retain];
 }
 
+// macOS writes a double with 16 digits and a float with 7, unlike CFNumber and property lists, which write every digit.
+// Test: tests/nsnumber-description.m
+static NSString *numberDescription(CFNumberRef number, CFDictionaryRef locale)
+{
+    if (!CFNumberIsFloatType(number))
+    {
+        return [(NSString *)__CFNumberCreateFormattingDescription(kCFAllocatorDefault, number, locale) autorelease];
+    }
+    double value = 0;
+    CFNumberGetValue(number, kCFNumberDoubleType, &value);
+    int digits = CFNumberGetByteSize(number) == sizeof(float) ? 7 : 16;
+    return [(NSString *)CFStringCreateWithFormat(kCFAllocatorDefault, locale, CFSTR("%.*g"), digits, value) autorelease];
+}
+
 - (id)stringValue
 {
-    return [(NSString *)__CFNumberCreateFormattingDescription(kCFAllocatorDefault, (CFTypeRef)self, NULL) autorelease];
+    return numberDescription((CFNumberRef)self, NULL);
 }
 
 - (id)description
@@ -339,7 +353,7 @@ static CFComparisonResult __NSCFNumberCompareWithNumberOrBoolean(CFNumberRef num
 
 - (id)descriptionWithLocale:(id)locale
 {
-    return [(NSString *)__CFNumberCreateFormattingDescription(kCFAllocatorDefault, (CFTypeRef)self, (CFDictionaryRef)locale) autorelease];
+    return numberDescription((CFNumberRef)self, (CFDictionaryRef)locale);
 }
 
 - (NSUInteger)retainCount
