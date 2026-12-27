@@ -2578,15 +2578,8 @@ CFComparisonResult CFStringCompareWithOptionsAndLocale(CFStringRef string, CFStr
         if ((NULL != str1Bytes) && (NULL != str2Bytes)) {
             compareOptions &= ~kCFCompareNonliteral; // remove non-literal
 
-            if ((kCFStringEncodingASCII == eightBitEncoding) && (false == forceOrdering)) {
-                if (caseInsensitive) {
-                    int cmpResult = strncasecmp_l((const char *)str1Bytes + rangeToCompare.location, (const char *)str2Bytes, __CFMin(rangeToCompare.length, str2Len), NULL);
-                    
-                    if (0 == cmpResult) cmpResult = rangeToCompare.length - str2Len;
-                    
-                    return ((0 == cmpResult) ? kCFCompareEqualTo : ((cmpResult < 0) ? kCFCompareLessThan : kCFCompareGreaterThan));
-                }
-            } else if (caseInsensitive || diacriticsInsensitive) {
+            // Not strncasecmp: it stops at a 0 byte, which a CFString may contain.
+            if (caseInsensitive || diacriticsInsensitive) {
                 CFIndex limitLength = __CFMin(rangeToCompare.length, str2Len);
 
                 str1Bytes += rangeToCompare.location;
@@ -3096,6 +3089,9 @@ Boolean CFStringFindWithOptionsAndLocale(CFStringRef string, CFStringRef stringT
                     } else {
                         str2Char = strBuf2[strBuf2Index++];
                     }
+
+                    // Past the range the buffer reads as 0, which must not satisfy a 0 in stringToFind.
+                    if ((0 == strBuf1Len) && (str1Index >= maxStr1Index) && (0 == str2Char)) break;
 
                     if (str1Char != str2Char) {
                         if ((str1Char < 0x80) && (str2Char < 0x80) && (NULL == ignoredChars) && ((NULL == langCode) || !caseInsensitive)) break;
