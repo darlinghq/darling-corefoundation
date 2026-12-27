@@ -740,7 +740,16 @@ void CFAttributedStringSetAttributes(CFMutableAttributedStringRef aStr, CFRange 
         CF_OBJC_FUNCDISPATCHV(__kCFAttributedStringTypeID, void, (NSMutableAttributedString *)aStr, setAttributes:(NSDictionary *)replacement range:NSMakeRange(range.location, range.length));
     }
     CF_OBJC_FUNCDISPATCHV(__kCFAttributedStringTypeID, void, (NSMutableAttributedString *)aStr, addAttributes:(NSDictionary *)replacement range:NSMakeRange(range.location, range.length));
+    // The dictionary can belong to a run of this string that is about to go away.
+    if (replacement != NULL)
+    {
+        CFRetain(replacement);
+    }
     _CFRunArrayInsert((__CFAttributedString *)aStr, replacement, range, clearOtherAttributes, NULL);
+    if (replacement != NULL)
+    {
+        CFRelease(replacement);
+    }
 }
 
 void CFAttributedStringSetAttribute(CFMutableAttributedStringRef aStr, CFRange range, CFStringRef attrName, CFTypeRef value)
@@ -762,6 +771,15 @@ void CFAttributedStringReplaceAttributedString(CFMutableAttributedStringRef aStr
 {
     CF_OBJC_FUNCDISPATCHV(__kCFAttributedStringTypeID, void, (NSAttributedString *)aStr, replaceCharactersInRange:NSMakeRange(range.location, range.length) withAttributedString:replacement);
     
+    // Replacing the characters would change the replacement too.
+    if ((CFTypeRef)replacement == (CFTypeRef)aStr)
+    {
+        CFAttributedStringRef copy = CFAttributedStringCreateMutableCopy(kCFAllocatorDefault, 0, replacement);
+        CFAttributedStringReplaceAttributedString(aStr, range, copy);
+        CFRelease(copy);
+        return;
+    }
+
     // Replace string
     CFStringRef replaceString = CFAttributedStringGetString(replacement);
     CFAttributedStringReplaceString(aStr, range, replaceString);
