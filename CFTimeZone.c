@@ -872,14 +872,15 @@ static CFTimeZoneRef __CFTimeZoneCreateSystem(void) {
     int ret;
     char linkbuf[CFMaxPathSize];
 
-    tzenv = __CFgetenv("TZFILE");
+    // Read the environment as it is now, not the copy from process start: it can change before CFTimeZoneResetSystem().
+    tzenv = __CFProcessIsRestricted() ? NULL : getenv("TZFILE");
     if (NULL != tzenv) {
 	CFStringRef name = CFStringCreateWithBytes(kCFAllocatorSystemDefault, (uint8_t *)tzenv, strlen(tzenv), kCFStringEncodingUTF8, false);
 	result = CFTimeZoneCreateWithName(kCFAllocatorSystemDefault, name, false);
 	CFRelease(name);
 	if (result) return result;
     }
-    tzenv = __CFgetenv("TZ");
+    tzenv = __CFProcessIsRestricted() ? NULL : getenv("TZ");
     if (NULL != tzenv) {
 	CFStringRef name = CFStringCreateWithBytes(kCFAllocatorSystemDefault, (uint8_t *)tzenv, strlen(tzenv), kCFStringEncodingUTF8, false);
 	result = CFTimeZoneCreateWithName(kCFAllocatorSystemDefault, name, true);
