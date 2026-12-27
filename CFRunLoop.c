@@ -655,7 +655,7 @@ struct __CFRunLoop {
     CFRuntimeBase _base;
     pthread_mutex_t _lock;			/* locked for accessing mode list */
     __CFPort _wakeUpPort;			// used for CFRunLoopWakeUp 
-    Boolean _unused;
+    Boolean _dispatchPortServicedLast;	// the previous pass of __CFRunLoopRun serviced the main queue
     volatile _per_run_data *_perRunData;              // reset for runs of the run loop
     pthread_t _pthread;
     uint32_t _winthread;
@@ -2446,12 +2446,13 @@ static int32_t __CFRunLoopRun(CFRunLoopRef rl, CFRunLoopModeRef rlm, CFTimeInter
         timeout_context->termTSR = UINT64_MAX;
     }
 
-    // Darling: poll the main queue's port before the first wait of every run,
-    // not only before the second pass. A caller that runs the mode with a zero
-    // timeout over and over (every run is one pass) otherwise never reaches
-    // the poll, and the main queue depends on the port set's receive order
-    // alone while timers or sources are always ready.
-    Boolean didDispatchPortLastTime = false;
+    // Darling: the poll of the main queue's port alternates across runs too, not
+    // only across the passes of one run. A caller that runs a mode one pass at a
+    // time must still reach the poll (or the main queue depends on the port set's
+    // receive order alone while timers or sources are always ready), and it must
+    // not reach it every time (or a queue that is refilled from its own blocks
+    // keeps the timers and sources from ever being received).
+    Boolean didDispatchPortLastTime = rl->_dispatchPortServicedLast;
     int32_t retVal = 0;
     do {
 #if DEPLOYMENT_TARGET_MACOSX || DEPLOYMENT_TARGET_EMBEDDED || DEPLOYMENT_TARGET_EMBEDDED_MINI
@@ -2723,6 +2724,8 @@ static int32_t __CFRunLoopRun(CFRunLoopRef rl, CFRunLoopModeRef rlm, CFTimeInter
         voucher_mach_msg_revert(voucherState);
         os_release(voucherCopy);
 #endif
+
+        rl->_dispatchPortServicedLast = didDispatchPortLastTime;
 
     } while (0 == retVal);
 

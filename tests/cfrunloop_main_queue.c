@@ -17,6 +17,12 @@
  *     while the run loop sleeps in that mode wakes it and runs promptly.
  *  4. A nested run inside a main-queue block does not service the main queue
  *     (the block queued meanwhile runs after the outer block returns).
+ *  5. A main queue whose blocks keep submitting the next one does not keep a
+ *     due timer or a signalled source from being served, whether the run loop
+ *     is run with a zero timeout, one source at a time, or in one long run;
+ *     the queue keeps running meanwhile (observed on macOS 26.7.3).
+ *  6. The same source and timer kept always ready do not starve the queue.
+ *  7. A nested run inside a main-queue block serves due timers.
  *
  * Expected output: PASS, exit 0. Run under a host-side timeout.
  */
@@ -33,6 +39,21 @@ static int order[3], order_n;
 #define CHECK(cond, what) do { if (!(cond)) { printf("FAIL %s\n", what); failures++; } } while (0)
 
 static void busy_timer(CFRunLoopTimerRef t, void *info) { (void)t; (void)info; }
+
+static volatile int refill, blocks, fired, performed;
+
+static void refill_main_queue(void)
+{
+	dispatch_async(dispatch_get_main_queue(), ^{ blocks++; if (refill) refill_main_queue(); });
+}
+
+static void one_shot(CFRunLoopTimerRef t, void *info) { (void)t; (void)info; fired = 1; }
+
+static void count_perform(void *info)
+{
+	performed++;
+	CFRunLoopSourceSignal(*(CFRunLoopSourceRef *)info); // always ready again
+}
 
 static double now(void)
 {
@@ -111,6 +132,52 @@ int main(void)
 	});
 	CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.5, false);
 	CHECK(order_n == 3 && order[0] == 1 && order[1] == 2 && order[2] == 3, "4: nested run serviced the main queue");
+
+	// 5 and 6. an always-refilled main queue, a due timer and an always signalled source
+	static const struct { double timeout; Boolean return_after_source; const char *what; } ways[] = {
+		{ 0, false, "zero timeout" },
+		{ 0, true, "zero timeout, returning after a source" },
+		{ 0.05, true, "one source at a time" },
+		{ 2.0, false, "one long run" },
+	};
+	for (unsigned i = 0; i < sizeof(ways) / sizeof(ways[0]); i++) {
+		static CFRunLoopSourceRef ready;
+		CFRunLoopSourceContext ready_ctx = {0};
+		ready_ctx.info = &ready;
+		ready_ctx.perform = count_perform;
+		ready = CFRunLoopSourceCreate(NULL, 0, &ready_ctx);
+		CFRunLoopAddSource(rl, ready, kCFRunLoopDefaultMode);
+		CFRunLoopSourceSignal(ready);
+		refill = 1;
+		blocks = fired = performed = 0;
+		refill_main_queue();
+		CFRunLoopTimerRef once = CFRunLoopTimerCreate(NULL, now() + 0.1, 0, 0, 0, one_shot, NULL);
+		CFRunLoopAddTimer(rl, once, kCFRunLoopDefaultMode);
+		double end = now() + 1.0;
+		while (now() < end)
+			CFRunLoopRunInMode(kCFRunLoopDefaultMode, ways[i].timeout, ways[i].return_after_source);
+		if (!fired || performed < 3 || blocks < 3) {
+			printf("FAIL 5: %s: timer=%d source=%d blocks=%d\n", ways[i].what, fired, performed, blocks);
+			failures++;
+		}
+		CFRunLoopTimerInvalidate(once);
+		CFRelease(once);
+		CFRunLoopSourceInvalidate(ready);
+		CFRelease(ready);
+		refill = 0;
+		CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.1, false);
+	}
+
+	// 7. a nested run inside a main-queue block serves timers
+	fired = 0;
+	dispatch_async(dispatch_get_main_queue(), ^{
+		CFRunLoopTimerRef once = CFRunLoopTimerCreate(NULL, CFAbsoluteTimeGetCurrent() + 0.05, 0, 0, 0, one_shot, NULL);
+		CFRunLoopAddTimer(CFRunLoopGetCurrent(), once, kCFRunLoopDefaultMode);
+		CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.3, false);
+		CFRelease(once);
+	});
+	CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.5, false);
+	CHECK(fired, "7: nested run did not serve a timer");
 
 	CFRelease(keep);
 	if (!failures)
