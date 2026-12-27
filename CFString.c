@@ -2303,6 +2303,15 @@ CF_INLINE bool _CFCanUseLocale(CFLocaleRef locale) {
 #define HANGUL_SYLLABLE_END (0xD7AF)
 
 
+/* Whether canonical equivalence can make this character match a different one: it has a decomposition (Hangul syllables
+   have theirs by rule), it takes part in a sequence that has one, or it is half of a surrogate pair. */
+static bool __CFStringCharacterMayHaveEquivalent(UTF32Char character, const uint8_t *decompBMP, const uint8_t *graphemeBMP) {
+    if (character < 0x00C0) return false;
+    if ((character >= 0xAC00) && (character <= 0xDFFF)) return true;
+    if (character > 0xFFFF) return true;
+    return CFUniCharIsMemberOfBitmap(character, decompBMP) || CFUniCharIsMemberOfBitmap(character, graphemeBMP);
+}
+
 // Returns the length of characters filled into outCharacters. If no change, returns 0. maxBufLen shoule be at least 8
 static CFIndex __CFStringFoldCharacterClusterAtIndex(UTF32Char character, CFStringInlineBuffer *buffer, CFIndex index, CFOptionFlags flags, const uint8_t *langCode, UTF32Char *outCharacters, CFIndex maxBufferLength, CFIndex *consumedLength) {
     CFIndex filledLength = 0, currentIndex = index;
@@ -3067,8 +3076,23 @@ Boolean CFStringFindWithOptionsAndLocale(CFStringRef string, CFStringRef stringT
             bool diacriticsInsensitive = ((compareOptions & kCFCompareDiacriticInsensitive) ? true : false);
             const uint8_t *graphemeBMP = CFUniCharGetBitmapPtrForPlane(kCFUniCharGraphemeExtendCharacterSet, 0);
             const uint8_t *combClassBMP = (const uint8_t *)CFUniCharGetUnicodePropertyDataForPlane(kCFUniCharCombiningProperty, 0);
+            const uint8_t *decompBMP = CFUniCharGetBitmapPtrForPlane(kCFUniCharCanonicalDecomposableCharacterSet, 0);
+            bool canonicalOnly = (NULL == ignoredChars) && !(compareOptions & (kCFCompareCaseInsensitive|kCFCompareDiacriticInsensitive|kCFCompareWidthInsensitive));
+
+            // The same test at the start of an attempt, so that most positions are passed over without setting one up.
+            UniChar first = CFStringGetCharacterFromInlineBuffer(&inlineBuf2, 0);
+            bool skipByFirst = canonicalOnly && !__CFStringCharacterMayHaveEquivalent(first, decompBMP, graphemeBMP);
 
             while (1) {
+                if (skipByFirst) {
+                    UniChar character = CFStringGetCharacterFromInlineBuffer(&inlineBuf1, fromLoc);
+                    if ((character != first) && !__CFStringCharacterMayHaveEquivalent(character, decompBMP, graphemeBMP)) {
+                        if (fromLoc == toLoc) break;
+                        fromLoc += delta;
+                        continue;
+                    }
+                }
+
                 str1Index = fromLoc;
                 str2Index = 0;
 
@@ -3095,6 +3119,9 @@ Boolean CFStringFindWithOptionsAndLocale(CFStringRef string, CFStringRef stringT
 
                     if (str1Char != str2Char) {
                         if ((str1Char < 0x80) && (str2Char < 0x80) && (NULL == ignoredChars) && ((NULL == langCode) || !caseInsensitive)) break;
+
+                        // Two characters that canonical equivalence cannot reconcile end the attempt here, without folding.
+                        if (canonicalOnly && (0 == strBuf1Len) && (0 == strBuf2Len) && !__CFStringCharacterMayHaveEquivalent(str1Char, decompBMP, graphemeBMP) && !__CFStringCharacterMayHaveEquivalent(str2Char, decompBMP, graphemeBMP)) break;
 
                         if (CFUniCharIsSurrogateHighCharacter(str1Char) && CFUniCharIsSurrogateLowCharacter((otherChar = CFStringGetCharacterFromInlineBuffer(&inlineBuf1, str1Index + 1)))) {
                             str1Char = CFUniCharGetLongCharacterForSurrogatePair(str1Char, otherChar);
