@@ -37,6 +37,7 @@
 #include <CoreFoundation/CFArray.h>
 #include <CoreFoundation/CFString.h>
 #include <CoreFoundation/CFURL.h>
+#include <CoreFoundation/CFAttributedString.h>
 #include <CoreFoundation/CFLocale.h>
 #include <CoreFoundation/CFDate.h>
 #include <CoreFoundation/CFSet.h>
@@ -659,6 +660,12 @@ CF_EXPORT void _CFRunLoopSetWindowsMessageQueueHandler(CFRunLoopRef rl, CFString
 
 
 CF_EXPORT CFArrayRef CFDateFormatterCreateDateFormatsFromTemplates(CFAllocatorRef allocator, CFArrayRef tmplates, CFOptionFlags options, CFLocaleRef locale);
+
+CF_EXPORT CFStringRef _CFLocaleCopyNumberingSystemForLocaleIdentifier(CFStringRef localeIdentifier);
+
+// Declared here because the public CFAttributedString.h, where Apple has it, comes from swift-corelibs-foundation.
+// Returns whether a level is odd. A negative base direction takes that of the text; baseDirections may be NULL.
+CF_EXPORT bool CFAttributedStringGetBidiLevelsAndResolvedDirections(CFAttributedStringRef string, CFRange range, int8_t baseDirection, uint8_t *bidiLevels, uint8_t *baseDirections);
 
 #if (TARGET_OS_EMBEDDED || TARGET_OS_IPHONE)
 // Available for internal use on embedded

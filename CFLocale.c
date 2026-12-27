@@ -46,6 +46,7 @@
 #include <unicode/putil.h>          // ICU low-level utilities
 #include <unicode/umsg.h>           // ICU message formatting
 #include <unicode/ucol.h>
+#include <unicode/unumsys.h>
 #endif
 #include <CoreFoundation/CFNumberFormatter.h>
 #include <stdlib.h>
@@ -1443,3 +1444,22 @@ static bool __CFLocaleNoName(const char *locale, const char *value, CFStringRef 
 
 #undef kMaxICUNameSize
 
+// Private on macOS, measured there: a numbering system that the identifier names is returned as it is.
+// Test: tests/locale-numbering-system.c
+CFStringRef _CFLocaleCopyNumberingSystemForLocaleIdentifier(CFStringRef localeIdentifier) {
+    char locale[ULOC_FULLNAME_CAPACITY + ULOC_KEYWORDS_CAPACITY] = "";
+    if (localeIdentifier && !CFStringGetCString(localeIdentifier, locale, sizeof(locale), kCFStringEncodingASCII)) return NULL;
+
+    char named[ULOC_KEYWORDS_CAPACITY];
+    UErrorCode status = U_ZERO_ERROR;
+    int32_t length = uloc_getKeywordValue(locale, "numbers", named, sizeof(named), &status);
+    if (U_SUCCESS(status) && length > 0 && length < (int32_t)sizeof(named)) {
+        return CFStringCreateWithCString(kCFAllocatorSystemDefault, named, kCFStringEncodingASCII);
+    }
+
+    status = U_ZERO_ERROR;
+    UNumberingSystem *system = unumsys_open(localeIdentifier ? locale : NULL, &status);
+    CFStringRef result = U_SUCCESS(status) ? CFStringCreateWithCString(kCFAllocatorSystemDefault, unumsys_getName(system), kCFStringEncodingASCII) : NULL;
+    unumsys_close(system);
+    return result;
+}
