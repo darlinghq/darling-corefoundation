@@ -11,6 +11,8 @@
 
 extern CFPropertyListRef _CFPreferencesCopyAppValueWithContainer(CFStringRef key, CFStringRef appName, CFStringRef container);
 extern void _CFXPreferencesRegisterDefaultValues(CFDictionaryRef defaults);
+extern Boolean CFPreferencesAppValueIsForced(CFStringRef key, CFStringRef appName);
+extern void CFPreferencesFlushCaches(void);
 
 static int failures;
 #define CHECK(condition) do { if (!(condition)) { printf("FAIL line %d: %s\n", __LINE__, #condition); failures++; } } while (0)
@@ -21,7 +23,7 @@ static Boolean is(CFPropertyListRef value, CFStringRef expected) {
     return result;
 }
 
-static CFDictionaryRef entry(CFStringRef key, CFTypeRef value) {
+static CFDictionaryRef entry(CFTypeRef key, CFTypeRef value) {
     return CFDictionaryCreate(NULL, (const void **)&key, (const void **)&value, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
 }
 
