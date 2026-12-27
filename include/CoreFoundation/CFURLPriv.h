@@ -136,6 +136,7 @@ CF_EXPORT const CFStringRef _kCFURLIsUserTrackedKey;
 CF_EXPORT const CFStringRef _kCFURLLocalizedNameComponentsKey;
 CF_EXPORT const CFStringRef _kCFURLLocalizedNameWithExtensionsHiddenDictionaryKey;
 CF_EXPORT const CFStringRef _kCFURLPromisePhysicalURLKey;
+CF_EXPORT CFURLRef _CFURLPromiseCopyPhysicalURL(CFURLRef url);
 CF_EXPORT const CFStringRef _kCFURLStrongBindingKey;
 CF_EXPORT const CFStringRef _kCFURLVolumeDeviceIDKey;
 CF_EXPORT const CFStringRef _kCFURLVolumeIsAirportKey;

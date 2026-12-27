@@ -1854,6 +1854,15 @@ void CFURLSetTemporaryResourcePropertyForKey(CFURLRef url, CFStringRef key, CFTy
     CFURLSetTemporaryResourceValue(url, key, propertyValue);
 }
 
+// The value set for _kCFURLPromisePhysicalURLKey, whatever its type; NULL without one and for a URL that is not a file URL
+// (observed on macOS 26.7.3). The caller releases it. Test: tests/url-promise-physical-url.c
+CFURLRef _CFURLPromiseCopyPhysicalURL(CFURLRef url)
+{
+    CFTypeRef value = NULL;
+    CFURLCopyResourcePropertyForKey(url, _kCFURLPromisePhysicalURLKey, &value, NULL);
+    return (CFURLRef)value;
+}
+
 // There is no sandbox to grant access in; same answer as -[NSURL startAccessingSecurityScopedResource].
 Boolean CFURLStartAccessingSecurityScopedResource(CFURLRef url)
 {
