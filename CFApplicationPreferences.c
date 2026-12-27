@@ -269,9 +269,8 @@ void CFPreferencesFlushCaches(void) {
 }
 
 // quick message to indicate that the given domain has changed, and we should go through and invalidate any dictReps that involve this domain.
-void _CFApplicationPreferencesDomainHasChanged(CFPreferencesDomainRef changedDomain) {
+static void domainHasChangedNoLock(CFPreferencesDomainRef changedDomain) {
     CFAllocatorRef alloc = __CFPreferencesAllocator();
-    __CFLock(&__CFApplicationPreferencesLock);
     if(__CFStandardUserPreferences) {  // only grovel over the prefs if there's something there to grovel
         _CFApplicationPreferences **prefsArray, *prefsBuf[32];
         CFIndex idx, count = CFDictionaryGetCount(__CFStandardUserPreferences);
@@ -290,6 +289,11 @@ void _CFApplicationPreferencesDomainHasChanged(CFPreferencesDomainRef changedDom
         }
         if(prefsArray != prefsBuf) _CFAllocatorDeallocateGC(alloc, prefsArray);
     }
+}
+
+void _CFApplicationPreferencesDomainHasChanged(CFPreferencesDomainRef changedDomain) {
+    __CFLock(&__CFApplicationPreferencesLock);
+    domainHasChangedNoLock(changedDomain);
     __CFUnlock(&__CFApplicationPreferencesLock);
 }
 
@@ -382,10 +386,9 @@ void _CFApplicationPreferencesSet(_CFApplicationPreferences *self, CFStringRef d
     applicationDomain = _CFPreferencesStandardDomain(self->_appName, kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
     if(applicationDomain) {
         _CFPreferencesDomainSet(applicationDomain, defaultName, value);
-        if (CFArrayContainsValue(self->_search, CFRangeMake(0, CFArrayGetCount(self->_search)), applicationDomain)) {
-            // Expensive; can't we just check the relevant value throughout the appropriate sets of domains? -- REW, 7/19/99
-            updateDictRep(self);
-        }
+        // Expensive; can't we just check the relevant value throughout the appropriate sets of domains? -- REW, 7/19/99
+        domainHasChangedNoLock(applicationDomain);
+        updateDictRep(self);
     }
     __CFUnlock(&__CFApplicationPreferencesLock);
 }
@@ -397,10 +400,9 @@ void _CFApplicationPreferencesRemove(_CFApplicationPreferences *self, CFStringRe
     appDomain = _CFPreferencesStandardDomain(self->_appName, kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
     if(appDomain) {
         _CFPreferencesDomainSet(appDomain, defaultName, NULL);
-        if (CFArrayContainsValue(self->_search, CFRangeMake(0, CFArrayGetCount(self->_search)), appDomain)) {
-            // If key exists, it will be in the _dictRep (but possibly overridden)
-            updateDictRep(self);
-        }
+        // If key exists, it will be in the _dictRep (but possibly overridden)
+        domainHasChangedNoLock(appDomain);
+        updateDictRep(self);
     }
     __CFUnlock(&__CFApplicationPreferencesLock);
 }
@@ -672,7 +674,10 @@ void _CFApplicationPreferencesRemoveSuitePreferences(_CFApplicationPreferences *
 
     __CFLock(&__CFApplicationPreferencesLock);
     domain = _CFPreferencesStandardDomain(suiteName, kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+    // The application's own domains stay.
+    Boolean own = domain && domain == _CFPreferencesStandardDomain(appPrefs->_appName, kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
     __CFUnlock(&__CFApplicationPreferencesLock);
+    if (own) return;
     if (domain) _CFApplicationPreferencesRemoveDomain(appPrefs, domain);
 
     __CFLock(&__CFApplicationPreferencesLock);
