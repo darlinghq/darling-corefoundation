@@ -123,8 +123,7 @@ id ___forwarding___(struct objc_sendv_margs *args, void *returnStorage, void *in
     }
     else
     {
-        // The wording is the one macOS 10.14 prints for a class without -methodSignatureForSelector:.
-        fprintf(stderr, "*** NSForwarding: warning: object %p of class '%s' does not implement methodSignatureForSelector: -- did you forget to declare the superclass of '%s'?\n", target, className, className);
+        fprintf(stderr, "NSForwarding: cannot forward a message to %p: class %s has no methodSignatureForSelector: (does it declare its superclass?)\n", target, className);
     }
 
     if (signature == nil)
@@ -135,7 +134,7 @@ id ___forwarding___(struct objc_sendv_margs *args, void *returnStorage, void *in
         // yes, I mean YOU!
         if (!class_respondsToSelector(class, @selector(doesNotRecognizeSelector:)))
         {
-            fprintf(stderr, "*** NSForwarding: warning: object %p of class '%s' does not implement doesNotRecognizeSelector: -- abort\n", target, className);
+            fprintf(stderr, "NSForwarding: %p cannot report this: class %s has no doesNotRecognizeSelector: either\n", target, className);
             fprintf(stderr, "Unrecognized selector -[%s %s]\n", className, sel_getName(_cmd));
             abort();
         }
