@@ -534,6 +534,27 @@ static Boolean CFURLReadFinderInfo(CFURLRef url, UInt8 *info)
     return true;
 }
 
+static Boolean CFFinderInfoHasBundleBit(const UInt8 *info)
+{
+    return (((info[kFinderFlagsOffset] << 8) | info[kFinderFlagsOffset + 1]) & kFinderHasBundle) != 0;
+}
+
+// Whether the item has the Finder's bundle bit.
+static Boolean CFURLHasBundleBit(CFURLRef url)
+{
+    UInt8 info[kFinderInfoSize];
+
+    return CFURLReadFinderInfo(url, info) && CFFinderInfoHasBundleBit(info);
+}
+
+// The same for an open file or directory.
+CF_PRIVATE Boolean _CFDescriptorHasBundleBit(int fd)
+{
+    UInt8 info[kFinderInfoSize] = { 0 };
+
+    return fgetxattr(fd, XATTR_FINDERINFO_NAME, info, kFinderInfoSize, 0, 0) >= kFinderFlagsOffset + 2 && CFFinderInfoHasBundleBit(info);
+}
+
 // Whether the item is an alias file: a regular file with the Finder's alias flag.
 static Boolean CFURLIsAliasFile(const UInt8 *path, const struct stat *info)
 {
@@ -570,6 +591,8 @@ void _CFURLSetPackageTypeProvider(_CFURLPackageProvider provider)
     __atomic_store_n(&CFURLPackageTypeProvider, provider, __ATOMIC_RELEASE);
 }
 
+CF_PRIVATE Boolean _CFURLDirectoryTypeIsPackage(CFURLRef url, Boolean lookInside);
+
 // Whether an existing directory is a package. The Finder's bundle bit makes any directory one.
 // Everything else depends on the directory's type (an extension declared as conforming to
 // com.apple.package, or a document type declared as a package), which only LaunchServices knows.
@@ -579,13 +602,12 @@ void _CFURLSetPackageTypeProvider(_CFURLPackageProvider provider)
 // Without lookInside the answer comes from the bundle bit and the name, if LaunchServices offers that.
 CF_PRIVATE Boolean _CFURLDirectoryIsPackage(CFURLRef url, Boolean lookInside)
 {
-    UInt8 info[kFinderInfoSize];
+    return CFURLHasBundleBit(url) || _CFURLDirectoryTypeIsPackage(url, lookInside);
+}
 
-    if (CFURLReadFinderInfo(url, info) && (((info[kFinderFlagsOffset] << 8) | info[kFinderFlagsOffset + 1]) & kFinderHasBundle) != 0)
-    {
-        return true;
-    }
-
+// The same without the bundle bit.
+CF_PRIVATE Boolean _CFURLDirectoryTypeIsPackage(CFURLRef url, Boolean lookInside)
+{
     _CFURLPackageProvider provider = __atomic_load_n(&CFURLPackageProvider, __ATOMIC_ACQUIRE);
     if (provider == NULL)
     {
