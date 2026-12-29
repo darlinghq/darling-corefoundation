@@ -664,12 +664,6 @@ char __NSI386X87ResultType(const char *type)
     {
         NSMethodType *ms = &_types[_count];
 
-        if (nextType[0] == '>' && nextType[1] == '\0') {
-            // handle the case where we initialize the signature using the extended type description of a block parameter
-            // (this is so that we don't have to copy the string and null terminate it in `_signatureForBlockAtArgumentIndex:`)
-            break;
-        }
-
         currentType = nextType;
         // Keep the unannotated range for the canonical signature below.
         nextType = __NSGetSizeAndAlignment(currentType, &ms->size, &ms->alignment, NO);
@@ -692,12 +686,17 @@ char __NSI386X87ResultType(const char *type)
             // this describes the block signature.
             // this case is little more complicated; nesting is possible
             size_t nestLevel = 1;
+            BOOL inQuotes = NO;
             ++nextType;
             for (; nestLevel > 0 && nextType[0] != '\0'; ++nextType) {
-                if (nextType[0] == '<') {
-                    ++nestLevel;
-                } else if (nextType[0] == '>') {
-                    --nestLevel;
+                if (nextType[0] == '"') {
+                    inQuotes = !inQuotes;
+                } else if (!inQuotes) {
+                    if (nextType[0] == '<') {
+                        ++nestLevel;
+                    } else if (nextType[0] == '>') {
+                        --nestLevel;
+                    }
                 }
             }
             if (nestLevel > 0) {
@@ -955,24 +954,96 @@ char __NSI386X87ResultType(const char *type)
     return _typeString;
 }
 
-- (NSMethodSignature*)_signatureForBlockAtArgumentIndex: (NSUInteger)index
+static const char *strippedTypeForIndex(NSMethodType *types, NSUInteger count, NSInteger index)
 {
-    const char* argType = _types[index].type;
-    argType = strchr(argType, '<');
-    if (!argType) {
-        return nil;
+    if (index < -1) {
+        return NULL;
     }
-    return [NSMethodSignature signatureWithObjCTypes: argType + 1];
+    NSUInteger slot = index == -1 ? 0 : (NSUInteger)index + 1;
+    if (slot >= count) {
+        return NULL;
+    }
+    return stripQualifiersAndComments(types[slot].type);
 }
 
-- (Class)_classForObjectAtArgumentIndex: (NSUInteger)index
+- (NSMethodSignature*)_signatureForBlockAtArgumentIndex: (NSInteger)index
 {
-    const char* argType = _types[index].type;
-    argType = strchr(argType, '"');
-    if (!argType) {
+    const char *p = strippedTypeForIndex(_types, _count, index);
+    if (!p || p[0] != _C_ID || p[1] != _C_UNDEF || p[2] != '<') {
         return nil;
     }
-    return objc_getClass(argType + 1);
+    const char *start = p + 3;
+    const char *cur = start;
+    size_t depth = 1;
+    BOOL inQuotes = NO;
+    while (*cur != '\0' && depth > 0) {
+        if (*cur == '"') {
+            inQuotes = !inQuotes;
+        } else if (!inQuotes) {
+            if (*cur == '<') {
+                ++depth;
+            } else if (*cur == '>') {
+                --depth;
+                if (depth == 0) {
+                    break;
+                }
+            }
+        }
+        ++cur;
+    }
+    if (depth != 0 || cur == start) {
+        return nil;
+    }
+    size_t len = (size_t)(cur - start);
+    char stackBuf[256];
+    char *buf = len < sizeof(stackBuf) ? stackBuf : malloc(len + 1);
+    if (!buf) {
+        return nil;
+    }
+    memcpy(buf, start, len);
+    buf[len] = '\0';
+    NSMethodSignature *sig = nil;
+    @try {
+        sig = [NSMethodSignature signatureWithObjCTypes: buf];
+    } @finally {
+        if (buf != stackBuf) {
+            free(buf);
+        }
+    }
+    return sig;
+}
+
+- (Class)_classForObjectAtArgumentIndex: (NSInteger)index
+{
+    const char *p = strippedTypeForIndex(_types, _count, index);
+    if (!p || p[0] != _C_ID || p[1] != '"') {
+        return nil;
+    }
+    const char *start = p + 2;
+    const char *closeQuote = strchr(start, '"');
+    if (!closeQuote) {
+        return nil;
+    }
+    const char *end = start;
+    while (end < closeQuote && *end != '<') {
+        ++end;
+    }
+    size_t len = (size_t)(end - start);
+    if (len == 0) {
+        return nil;
+    }
+    char stackBuf[256];
+    char *buf = len < sizeof(stackBuf) ? stackBuf : malloc(len + 1);
+    if (!buf) {
+        return nil;
+    }
+    memcpy(buf, start, len);
+    buf[len] = '\0';
+    Class cls = objc_getClass(buf);
+    if (buf != stackBuf) {
+        free(buf);
+    }
+    return cls;
 }
 
 @end
