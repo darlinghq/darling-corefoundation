@@ -609,20 +609,14 @@ CF_INLINE Boolean _CFIsConstantStringClassByName(Class cls) {
 	return name != NULL && strcmp(name, "__NSCFConstantString") == 0;
 }
 
-CF_INLINE Boolean _CFIsCFObject(const void *obj) {
-#ifdef OBJC_HAVE_TAGGED_POINTERS
-	if (_objc_taggedPointersEnabled() && _objc_isTaggedPointer(obj)) return 0;
+#if defined(__GNUC__) || defined(__clang__)
+static __attribute__((noinline, cold, unused))
+#else
+CF_INLINE
 #endif
-	uintptr_t isa = ((CFRuntimeBase *)obj)->_cfisa;
-	if (isa == 0) return 1;
-	// at this point, it's definetely a valid objc object,
-	// but we'd still like to return 1 for __NSCF types
+Boolean _CFIsCFObjectSlow(const void *obj, CFTypeID typeID) {
 	Class cls = object_getClass((id)obj);
 	if (cls == __CFConstantStringClassReferencePtr) return 1;
-
-	uint32_t cfinfo = *(uint32_t *)&(((CFRuntimeBase *)obj)->_cfinfo);
-	CFTypeID typeID = (cfinfo >> 8) & 0x03FF;
-
 	if (typeID < __CFRuntimeClassTableSize && cls == (Class)__CFRuntimeObjCClassTable[typeID]) return 1;
 	// A constant string compiled into a cache-served image carries that image's __NSCFConstantString class object, a
 	// different object from ours with the same name. It is still a CF constant string, so identify it by class name,
@@ -632,6 +626,20 @@ CF_INLINE Boolean _CFIsCFObject(const void *obj) {
 	// metaclass, which has another name. For a real string, cls's class is the same-named metaclass.
 	// Tested by tests/cache-constant-string-class.m.
 	return typeID == CFStringGetTypeID() && _CFIsConstantStringClassByName(cls) && _CFIsConstantStringClassByName(object_getClass((id)cls));
+}
+
+CF_INLINE Boolean _CFIsCFObject(const void *obj) {
+#ifdef OBJC_HAVE_TAGGED_POINTERS
+	if (__builtin_expect(_objc_isTaggedPointer(obj), 0) && _objc_taggedPointersEnabled()) return 0;
+#endif
+	uintptr_t isa = ((CFRuntimeBase *)obj)->_cfisa;
+	if (isa == 0 || isa == (uintptr_t)__CFConstantStringClassReferencePtr) return 1;
+
+	uint32_t cfinfo = *(uint32_t *)&(((CFRuntimeBase *)obj)->_cfinfo);
+	CFTypeID typeID = (cfinfo >> 8) & 0x03FF;
+	if (typeID < __CFRuntimeClassTableSize && isa == __CFRuntimeObjCClassTable[typeID]) return 1;
+
+	return _CFIsCFObjectSlow(obj, typeID);
 }
 
 #define CF_IS_OBJC(typeID, obj) (!_CFIsCFObject(obj))
