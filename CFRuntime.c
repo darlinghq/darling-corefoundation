@@ -1301,7 +1301,13 @@ int DllMain( HINSTANCE hInstance, DWORD dwReason, LPVOID pReserved ) {
 #endif
 
 #if !DEPLOYMENT_TARGET_WINDOWS && __LP64__
-static bool (*CAS64)(int64_t, int64_t, volatile int64_t *) = OSAtomicCompareAndSwap64Barrier;
+static inline bool CAS64(int64_t oldValue, int64_t newValue, volatile int64_t *theValue) {
+    return __atomic_compare_exchange_n(theValue, &oldValue, newValue, false, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED);
+}
+#elif !DEPLOYMENT_TARGET_WINDOWS
+static inline bool CAS32(int32_t oldValue, int32_t newValue, volatile int32_t *theValue) {
+    return __atomic_compare_exchange_n(theValue, &oldValue, newValue, false, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED);
+}
 #else
 static bool (*CAS32)(int32_t, int32_t, volatile int32_t *) = OSAtomicCompareAndSwap32Barrier;
 #endif
