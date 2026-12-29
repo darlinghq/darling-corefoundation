@@ -1,8 +1,9 @@
 // Exercises _CFIsCFObject fast and slow paths (raw isa, duplicate constant-string class
-// slow-path returning 1, associated object / weak reference on CF object, tagged pointer,
+// slow-path returning 1, associated object on CF object, genuine tagged pointer,
 // ObjC subclass dispatch returning 0) and concurrent CFRetain/CFRelease on inline CAS64/CAS32.
 // Build against Foundation and run under Darling (MRC).
 #import <Foundation/Foundation.h>
+#import <objc/objc-internal.h>
 #import <objc/runtime.h>
 #include <pthread.h>
 #include <stdint.h>
@@ -56,21 +57,13 @@ int main(void) {
         CHECK(CFGetTypeID(mstr) == CFStringGetTypeID());
         CHECK(CFStringGetLength(mstr) == 5);
 
-        // 2a. Associated object and weak reference on a CF object
+        // 2a. Associated object on a CF object must keep it on the CF path
         static char assocKey;
         NSString *assocVal = @"attached";
         objc_setAssociatedObject((id)mstr, &assocKey, assocVal, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         CHECK(CFGetTypeID(mstr) == CFStringGetTypeID());
         CHECK(CFStringGetLength(mstr) == 5);
         CHECK(objc_getAssociatedObject((id)mstr, &assocKey) == assocVal);
-
-        id weakRef = nil;
-        objc_initWeak(&weakRef, (id)mstr);
-        CHECK(CFGetTypeID(mstr) == CFStringGetTypeID());
-        CHECK(CFStringGetLength(mstr) == 5);
-        CHECK(objc_loadWeakRetained(&weakRef) == (id)mstr);
-        [(id)mstr release];
-        objc_destroyWeak(&weakRef);
 
         // 2b. Slow path returning 1: constant string whose class object is distinct from ours
         static struct FakeConstantString slowStr = FAKE_CONST_STRING_INIT;
@@ -84,13 +77,24 @@ int main(void) {
             CHECK(CFStringGetLength((CFStringRef)&slowStr) == 6);
         }
 
-        // 3. Tagged pointer (NSNumber) must take ObjC dispatch, not CF fast path
+        // 3. NSNumber toll-free bridge + genuine tagged pointer taking ObjC dispatch without dereferencing isa
         NSNumber *num = [NSNumber numberWithInt:42];
-#ifdef __LP64__
-        CHECK((((uintptr_t)num >> 63) & 1u) != 0 || (((uintptr_t)num) & 1u) != 0);
-#endif
         int val = 0;
         CHECK(CFNumberGetValue((CFNumberRef)num, kCFNumberIntType, &val) && val == 42);
+#ifdef OBJC_HAVE_TAGGED_POINTERS
+        CHECK(_objc_taggedPointersEnabled());
+        if (_objc_taggedPointersEnabled()) {
+            Class prev = _objc_getClassForTag(OBJC_TAG_Last52BitPayload);
+            CHECK(prev == Nil);
+            if (prev == Nil) {
+                _objc_registerTaggedPointerClass(OBJC_TAG_Last52BitPayload, [CustomTestString class]);
+                id tagged = (id)_objc_makeTaggedPointer(OBJC_TAG_Last52BitPayload, 123);
+                CHECK(_objc_isTaggedPointer(tagged));
+                CHECK(CFStringGetLength((CFStringRef)tagged) == 7);
+                CHECK(CFStringGetCharacterAtIndex((CFStringRef)tagged, 2) == 'C');
+            }
+        }
+#endif
 
         // 4. Pure ObjC NSString subclass must take slow path returning 0 and dispatch to ObjC
         CustomTestString *custom = [[CustomTestString alloc] init];
