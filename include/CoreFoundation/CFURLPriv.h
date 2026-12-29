@@ -722,6 +722,11 @@ typedef CF_ENUM(CFIndex, CFURLBookmarkMatchResult) {
  */
 typedef Boolean (*_CFURLPackageProvider)(CFURLRef directoryURL);
 CF_EXPORT void _CFURLSetPackageProvider(_CFURLPackageProvider provider);
+/*
+ Darling-private too: a second provider that goes by the name of the directory alone and does not look into it. An
+ enumeration asks it first. Without one, the provider above answers.
+ */
+CF_EXPORT void _CFURLSetPackageTypeProvider(_CFURLPackageProvider provider);
 
 /* The relativeToURL and matchingPropertyKeys parameters are not used and are ignored */
 CF_EXPORT

@@ -266,6 +266,34 @@ static Boolean CFURLStat(CFURLRef url, struct stat *info) {
     return false;
 }
 
+// The metadata of one item for the length of one request, so that a request for several keys reads it once.
+struct CFURLItemInfo {
+    Boolean read;
+    Boolean exists;
+    int errorNumber;
+    struct stat info;
+};
+
+// Like CFURLStat, with the first answer (or its error) kept in item.
+static Boolean CFURLStatItem(CFURLRef url, struct CFURLItemInfo *item, struct stat *info)
+{
+    if (!item->read)
+    {
+        item->exists = CFURLStat(url, &item->info);
+        item->errorNumber = errno;
+        item->read = true;
+    }
+    if (item->exists)
+    {
+        *info = item->info;
+    }
+    else
+    {
+        errno = item->errorNumber;
+    }
+    return item->exists;
+}
+
 // Whether the item is the root directory of a volume (NSURLIsVolumeKey): a directory whose parent is on
 // another device, or is the directory itself (the root of the file system). A bind mount within one device
 // is not told apart from an ordinary directory. Returns false with errno set when that cannot be told:
@@ -530,10 +558,16 @@ static Boolean CFURLCopyExtensionIsHidden(CFURLRef url, Boolean *hidden)
 
 // The provider LaunchServices registers to answer kCFURLIsPackageKey from its type registry.
 static _CFURLPackageProvider CFURLPackageProvider;
+static _CFURLPackageProvider CFURLPackageTypeProvider;
 
 void _CFURLSetPackageProvider(_CFURLPackageProvider provider)
 {
     __atomic_store_n(&CFURLPackageProvider, provider, __ATOMIC_RELEASE);
+}
+
+void _CFURLSetPackageTypeProvider(_CFURLPackageProvider provider)
+{
+    __atomic_store_n(&CFURLPackageTypeProvider, provider, __ATOMIC_RELEASE);
 }
 
 // Whether an existing directory is a package. The Finder's bundle bit makes any directory one.
@@ -542,7 +576,8 @@ void _CFURLSetPackageProvider(_CFURLPackageProvider provider)
 // As on macOS, where a program that links only CoreFoundation gets LaunchServices loaded on its
 // first package question, LaunchServices is loaded here if nothing has registered yet; it
 // registers its provider when it loads. Without it, only the bundle bit counts.
-static Boolean CFURLDirectoryIsPackage(CFURLRef url)
+// Without lookInside the answer comes from the bundle bit and the name, if LaunchServices offers that.
+CF_PRIVATE Boolean _CFURLDirectoryIsPackage(CFURLRef url, Boolean lookInside)
 {
     UInt8 info[kFinderInfoSize];
 
@@ -556,6 +591,14 @@ static Boolean CFURLDirectoryIsPackage(CFURLRef url)
     {
         CFURLEnsureLaunchServices();
         provider = __atomic_load_n(&CFURLPackageProvider, __ATOMIC_ACQUIRE);
+    }
+    if (!lookInside)
+    {
+        _CFURLPackageProvider typeProvider = __atomic_load_n(&CFURLPackageTypeProvider, __ATOMIC_ACQUIRE);
+        if (typeProvider != NULL)
+        {
+            provider = typeProvider;
+        }
     }
     return provider != NULL && provider(url);
 }
@@ -895,7 +938,7 @@ static Boolean isUnresolvedReferenceURL(CFURLRef url)
     return CFURLIsFileReferenceURL(url) && !CFURLGetFileSystemRepresentation(url, true, path, PATH_MAX);
 }
 
-static CFTypeRef CFURLCreatePropertyForKey(CFURLRef url, CFStringRef key, CFErrorRef *error)
+static CFTypeRef CFURLCreatePropertyForKey(CFURLRef url, CFStringRef key, struct CFURLItemInfo *item, CFErrorRef *error)
 {
     CFTypeRef value = NULL;
     struct stat info;
@@ -914,7 +957,7 @@ static CFTypeRef CFURLCreatePropertyForKey(CFURLRef url, CFStringRef key, CFErro
     {
         // Key for the resource's name in the file system, returned as a CFString object. It is the last
         // path component as it is, extension included, and an item that is not there is a read error.
-        if (CFURLStat(url, &info))
+        if (CFURLStatItem(url, item, &info))
         {
             value = CFURLCopyLastPathComponent(url);
         }
@@ -927,7 +970,7 @@ static CFTypeRef CFURLCreatePropertyForKey(CFURLRef url, CFStringRef key, CFErro
     {
         // Key for the resource's localized or extension-hidden name, returned as a CFString object: the file
         // name, without its extension when the item has the extension-hidden flag set.
-        if (CFURLStat(url, &info))
+        if (CFURLStatItem(url, item, &info))
         {
             Boolean hidden = false;
             if (CFURLCopyExtensionIsHidden(url, &hidden) && hidden)
@@ -958,7 +1001,7 @@ static CFTypeRef CFURLCreatePropertyForKey(CFURLRef url, CFStringRef key, CFErro
     else if (CFEqual(key, kCFURLIsRegularFileKey))
     {
         // Key for determining whether the resource is a regular file, as opposed to a directory or a symbolic link. Returned as a CFBoolean object.
-        if (CFURLStat(url, &info))
+        if (CFURLStatItem(url, item, &info))
         {
             value = S_ISREG(info.st_mode) ? kCFBooleanTrue : kCFBooleanFalse;
         }
@@ -970,7 +1013,7 @@ static CFTypeRef CFURLCreatePropertyForKey(CFURLRef url, CFStringRef key, CFErro
     else if (CFEqual(key, kCFURLIsDirectoryKey))
     {
         // Key for determining whether the resource is a directory, returned as a CFBoolean object.
-        if (CFURLStat(url, &info))
+        if (CFURLStatItem(url, item, &info))
         {
             value = S_ISDIR(info.st_mode) ? kCFBooleanTrue : kCFBooleanFalse;
         }
@@ -982,7 +1025,7 @@ static CFTypeRef CFURLCreatePropertyForKey(CFURLRef url, CFStringRef key, CFErro
     else if (CFEqual(key, kCFURLIsSymbolicLinkKey))
     {
         // Key for determining whether the resource is a directory, returned as a CFBoolean object.
-        if (CFURLStat(url, &info))
+        if (CFURLStatItem(url, item, &info))
         {
             value = S_ISLNK(info.st_mode) ? kCFBooleanTrue : kCFBooleanFalse;
         }
@@ -1008,9 +1051,9 @@ static CFTypeRef CFURLCreatePropertyForKey(CFURLRef url, CFStringRef key, CFErro
     {
         // Key for whether the resource is a package: a directory (a symbolic link is not one)
         // that is presented as a single file. Returned as a CFBoolean object.
-        if (CFURLStat(url, &info))
+        if (CFURLStatItem(url, item, &info))
         {
-            value = (S_ISDIR(info.st_mode) && CFURLDirectoryIsPackage(url)) ? kCFBooleanTrue : kCFBooleanFalse;
+            value = (S_ISDIR(info.st_mode) && _CFURLDirectoryIsPackage(url, true)) ? kCFBooleanTrue : kCFBooleanFalse;
         }
         else
         {
@@ -1020,7 +1063,7 @@ static CFTypeRef CFURLCreatePropertyForKey(CFURLRef url, CFStringRef key, CFErro
     else if (CFEqual(key, kCFURLIsSystemImmutableKey))
     {
         // Key for determining whether the resource's system immutable bit is set, returned as a CFBoolean object.
-        if (CFURLStat(url, &info))
+        if (CFURLStatItem(url, item, &info))
         {
             value = (info.st_mode & S_IWOTH) != S_IWOTH ? kCFBooleanTrue : kCFBooleanFalse;
         }
@@ -1032,7 +1075,7 @@ static CFTypeRef CFURLCreatePropertyForKey(CFURLRef url, CFStringRef key, CFErro
     else if (CFEqual(key, kCFURLIsUserImmutableKey))
     {
         // Key for determining whether the resource's user immutable bit is set, returned as a CFBoolean object.
-        if (CFURLStat(url, &info))
+        if (CFURLStatItem(url, item, &info))
         {
             value = (info.st_mode & S_IWUSR) != S_IWUSR ? kCFBooleanTrue : kCFBooleanFalse;
         }
@@ -1063,7 +1106,7 @@ static CFTypeRef CFURLCreatePropertyForKey(CFURLRef url, CFStringRef key, CFErro
     else if (CFEqual(key, kCFURLCreationDateKey))
     {
         // Key for the resource’s creation date, returned as a CFDate object if the volume supports creation dates, or nil if creation dates are unsupported.
-        if (CFURLStat(url, &info))
+        if (CFURLStatItem(url, item, &info))
         {
             value = CFDateCreate(kCFAllocatorDefault, _CFAbsoluteTimeFromFileTimeSpec(info.st_ctimespec));
         }
@@ -1074,7 +1117,7 @@ static CFTypeRef CFURLCreatePropertyForKey(CFURLRef url, CFStringRef key, CFErro
     }
     else if (CFEqual(key, kCFURLContentAccessDateKey))
     {
-        if (CFURLStat(url, &info))
+        if (CFURLStatItem(url, item, &info))
         {
             value = CFDateCreate(kCFAllocatorDefault, _CFAbsoluteTimeFromFileTimeSpec(info.st_atimespec));
         }
@@ -1085,7 +1128,7 @@ static CFTypeRef CFURLCreatePropertyForKey(CFURLRef url, CFStringRef key, CFErro
     }
     else if (CFEqual(key, kCFURLContentModificationDateKey))
     {
-        if (CFURLStat(url, &info))
+        if (CFURLStatItem(url, item, &info))
         {
             value = CFDateCreate(kCFAllocatorDefault, _CFAbsoluteTimeFromFileTimeSpec(info.st_mtimespec));
         }
@@ -1096,7 +1139,7 @@ static CFTypeRef CFURLCreatePropertyForKey(CFURLRef url, CFStringRef key, CFErro
     }
     else if (CFEqual(key, kCFURLAttributeModificationDateKey))
     {
-        if (CFURLStat(url, &info))
+        if (CFURLStatItem(url, item, &info))
         {
             value = CFDateCreate(kCFAllocatorDefault, _CFAbsoluteTimeFromFileTimeSpec(info.st_mtimespec));
         }
@@ -1108,7 +1151,7 @@ static CFTypeRef CFURLCreatePropertyForKey(CFURLRef url, CFStringRef key, CFErro
     else if (CFEqual(key, kCFURLLinkCountKey))
     {
         // Key for the number of hard links to the resource, returned as a CFNumber object.
-        if (CFURLStat(url, &info))
+        if (CFURLStatItem(url, item, &info))
         {
             value = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &info.st_nlink);
         }
@@ -1192,7 +1235,7 @@ static CFTypeRef CFURLCreatePropertyForKey(CFURLRef url, CFStringRef key, CFErro
         // The value of this identifier is not persistent across system restarts.
         // Available in iOS 5.0 and later.
         // The value is the device and inode numbers as CFData: equal data for paths to the same inode of one file system.
-        if (CFURLStat(url, &info))
+        if (CFURLStatItem(url, item, &info))
         {
             UInt64 identity[2] = { (UInt64)info.st_dev, (UInt64)info.st_ino };
             value = CFDataCreate(kCFAllocatorDefault, (const UInt8 *)identity, sizeof(identity));
@@ -1207,7 +1250,7 @@ static CFTypeRef CFURLCreatePropertyForKey(CFURLRef url, CFStringRef key, CFErro
     {
         // The file's size in bytes (or the space it takes on disk), as a CFNumber;
         // not available for a directory.
-        if (CFURLStat(url, &info))
+        if (CFURLStatItem(url, item, &info))
         {
             if (!S_ISDIR(info.st_mode))
             {
@@ -1224,7 +1267,7 @@ static CFTypeRef CFURLCreatePropertyForKey(CFURLRef url, CFStringRef key, CFErro
     else if (CFEqual(key, kCFURLPreferredIOBlockSizeKey))
     {
         // Key for the optimal block size to use when reading or writing this file's data, returned as a CFNumber object, or NULL if the preferred size is not available.
-        if (CFURLStat(url, &info))
+        if (CFURLStatItem(url, item, &info))
         {
             value = CFNumberCreate(kCFAllocatorDefault, kCFNumberLongType, &info.st_blksize);
         }
@@ -1236,7 +1279,7 @@ static CFTypeRef CFURLCreatePropertyForKey(CFURLRef url, CFStringRef key, CFErro
     else if (CFEqual(key, kCFURLIsReadableKey))
     {
         // Key for determining whether the current process (as determined by the EUID) can read the resource, returned as a CFBoolean object.
-        if (CFURLStat(url, &info))
+        if (CFURLStatItem(url, item, &info))
         {
             value = (info.st_mode & S_IRUSR) == S_IRUSR ? kCFBooleanTrue : kCFBooleanFalse;
         }
@@ -1248,7 +1291,7 @@ static CFTypeRef CFURLCreatePropertyForKey(CFURLRef url, CFStringRef key, CFErro
     else if (CFEqual(key, kCFURLIsWritableKey))
     {
         // Key for determining whether the current process (as determined by the EUID) can write to the resource, returned as a CFBoolean object.
-        if (CFURLStat(url, &info))
+        if (CFURLStatItem(url, item, &info))
         {
             value = (info.st_mode & S_IWUSR) == S_IWUSR ? kCFBooleanTrue : kCFBooleanFalse;
         }
@@ -1260,7 +1303,7 @@ static CFTypeRef CFURLCreatePropertyForKey(CFURLRef url, CFStringRef key, CFErro
     else if (CFEqual(key, kCFURLIsExecutableKey))
     {
         // Key for determining whether the current process (as determined by the EUID) can execute the resource (if it is a file) or search the resource (if it is a directory), returned as a CFBoolean object.
-        if (CFURLStat(url, &info))
+        if (CFURLStatItem(url, item, &info))
         {
             value = (info.st_mode & S_IXUSR) == S_IXUSR ? kCFBooleanTrue : kCFBooleanFalse;
         }
@@ -1272,7 +1315,7 @@ static CFTypeRef CFURLCreatePropertyForKey(CFURLRef url, CFStringRef key, CFErro
     else if (CFEqual(key, kCFURLFileSecurityKey))
     {
         // Owner, group and permission bits; ACLs and UUIDs are not represented.
-        if (CFURLStat(url, &info))
+        if (CFURLStatItem(url, item, &info))
         {
             CFFileSecurityRef security = CFFileSecurityCreate(kCFAllocatorDefault);
             CFFileSecuritySetOwner(security, info.st_uid);
@@ -1582,7 +1625,8 @@ Boolean CFURLCopyResourcePropertyForKey(CFURLRef url, CFStringRef key, void *pro
     if (value == NULL)
     {
         CFErrorRef propertyError = NULL;
-        value = CFURLCreatePropertyForKey(url, key, &propertyError);
+        struct CFURLItemInfo item = { .read = false };
+        value = CFURLCreatePropertyForKey(url, key, &item, &propertyError);
         if (value == NULL && propertyError == NULL)
         {
             value = CFURLCopyTemporaryValue(resourceInfo, key);
@@ -1646,6 +1690,7 @@ CFDictionaryRef CFURLCopyResourcePropertiesForKeys(CFURLRef url, CFArrayRef keys
     CFIndex count = CFArrayGetCount(keys);
     CFIndex propCount = 0;
     Boolean failed = false;
+    struct CFURLItemInfo item = { .read = false };
     if (count > STACK_BUFFER_SIZE)
     {
         property_keys = malloc(sizeof(CFTypeRef) * count);
@@ -1675,7 +1720,7 @@ CFDictionaryRef CFURLCopyResourcePropertiesForKeys(CFURLRef url, CFArrayRef keys
         if (value == NULL)
         {
             CFErrorRef propertyError = NULL;
-            value = CFURLCreatePropertyForKey(url, key, &propertyError);
+            value = CFURLCreatePropertyForKey(url, key, &item, &propertyError);
             if (value == NULL && propertyError == NULL)
             {
                 value = CFURLCopyTemporaryValue(resourceInfo, key);
@@ -1738,6 +1783,28 @@ CFDictionaryRef CFURLCopyResourcePropertiesForKeys(CFURLRef url, CFArrayRef keys
     }
 
     return props;
+}
+
+// What a directory entry already tells about an item, put into the resource cache of its URL if one of the keys asks
+// for a part of it: the item need not be looked up again. The three values stay together, so that they always agree.
+CF_PRIVATE void _CFURLCacheEntryType(CFURLRef url, mode_t type, CFArrayRef keys)
+{
+    CFRange all = CFRangeMake(0, CFArrayGetCount(keys));
+
+    if (!CFArrayContainsValue(keys, all, kCFURLIsDirectoryKey) && !CFArrayContainsValue(keys, all, kCFURLIsRegularFileKey)
+        && !CFArrayContainsValue(keys, all, kCFURLIsSymbolicLinkKey))
+    {
+        return;
+    }
+
+    CFMutableDictionaryRef resourceInfo = CFURLResourceInfo(url);
+    if (resourceInfo == NULL)
+    {
+        return;
+    }
+    CFURLResourceInfoUpdate(resourceInfo, kCFURLIsDirectoryKey, S_ISDIR(type) ? kCFBooleanTrue : kCFBooleanFalse);
+    CFURLResourceInfoUpdate(resourceInfo, kCFURLIsRegularFileKey, S_ISREG(type) ? kCFBooleanTrue : kCFBooleanFalse);
+    CFURLResourceInfoUpdateRelease(resourceInfo, kCFURLIsSymbolicLinkKey, S_ISLNK(type) ? kCFBooleanTrue : kCFBooleanFalse);
 }
 
 // Reads only the URL's resource cache. A key counts as cached when the cache holds an entry for it,

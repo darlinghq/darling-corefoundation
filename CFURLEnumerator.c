@@ -18,19 +18,36 @@
 #include <stdlib.h>
 #include <string.h>
 
-static CFIndex CFURLEnumeratorPushURL(CFURLEnumeratorRef enumerator, CFURLRef url, CFErrorRef *error);
-static CFIndex CFURLEnumeratorPopURL(CFURLEnumeratorRef enumerator);
+static CFIndex CFURLEnumeratorPushURL(struct __CFURLEnumerator *enumerator, CFURLRef url, CFErrorRef *error);
+static CFIndex CFURLEnumeratorPopURL(struct __CFURLEnumerator *enumerator);
 
-static CFStringRef fileInfoNameKey = CFSTR("name");
-static CFStringRef fileInfoIsDirKey = CFSTR("isDir");
+// Answered by NSURL.m, which keeps the resource values of a URL.
+CF_PRIVATE void _CFURLCacheEntryType(CFURLRef url, mode_t type, CFArrayRef keys);
+CF_PRIVATE Boolean _CFURLDirectoryIsPackage(CFURLRef url, Boolean lookInside);
+
+// An entry of a directory: its name, and the file type bits of its mode (0 when they could not be read).
+struct CFURLEntry {
+    CFStringRef name;
+    mode_t type;
+};
+
+// A directory on the way down to the current item, with its entries in the order they are returned.
+struct CFURLLevel {
+    CFURLRef url;
+    struct CFURLEntry *entries;
+    CFIndex count;
+    CFIndex next;
+    Boolean hasContents; // an entry is called Contents, in any case: the file system decides whether that is the same
+};
 
 struct __CFURLEnumerator {
     CFRuntimeBase _base;
     CFURLRef directoryURL;
     CFURLEnumeratorOptions options;
     CFArrayRef propertyKeys;
-    CFMutableArrayRef urlStack;
-    CFMutableArrayRef dirFileInfos;
+    struct CFURLLevel *levels;
+    CFIndex levelCount;
+    CFIndex levelCapacity;
     Boolean pushedLastItem;
     // The URL last returned. It follows the Get rule: the enumerator keeps it
     // until the next call or until the enumerator goes away.
@@ -40,10 +57,15 @@ struct __CFURLEnumerator {
     CFIndex volumeIndex;
 };
 
-CFComparisonResult _compareFileInfo(const void *fileInfo1, const void *fileInfo2, void *context) {
-    CFStringRef name1 = (CFStringRef)CFDictionaryGetValue(((CFMutableDictionaryRef) fileInfo1), fileInfoNameKey);
-    CFStringRef name2 = (CFStringRef)CFDictionaryGetValue(((CFMutableDictionaryRef) fileInfo2), fileInfoNameKey);
-    return CFStringCompare(name1, name2, kCFCompareCaseInsensitive);
+static int compareEntries(const void *entry1, const void *entry2) {
+    return (int)CFStringCompare(((const struct CFURLEntry *)entry1)->name, ((const struct CFURLEntry *)entry2)->name, kCFCompareCaseInsensitive);
+}
+
+static void releaseEntries(struct CFURLEntry *entries, CFIndex first, CFIndex count) {
+    for (CFIndex i = first; i < count; i++) {
+        CFRelease(entries[i].name);
+    }
+    free(entries);
 }
 
 static void __CFURLEnumeratorDeallocate(CFTypeRef cf) {
@@ -60,13 +82,9 @@ static void __CFURLEnumeratorDeallocate(CFTypeRef cf) {
         CFRelease(enumerator->propertyKeys);
     }
 
-    if (enumerator->urlStack) {
-        CFRelease(enumerator->urlStack);
+    while (CFURLEnumeratorPopURL(enumerator) > 0) {
     }
-
-    if (enumerator->dirFileInfos) {
-        CFRelease(enumerator->dirFileInfos);
-    }
+    free(enumerator->levels);
 
     if (enumerator->lastURL) {
         CFRelease(enumerator->lastURL);
@@ -146,7 +164,7 @@ static void readError(CFErrorRef *error, CFURLRef url, CFStringRef path) {
     }
 }
 
-static CFIndex CFURLEnumeratorPushURL(CFURLEnumeratorRef enumerator, CFURLRef url, CFErrorRef *error) {
+static CFIndex CFURLEnumeratorPushURL(struct __CFURLEnumerator *enumerator, CFURLRef url, CFErrorRef *error) {
     char path[PATH_MAX] = { 0 };
     // The URL may be relative to a base URL and its path percent-escaped:
     // open the directory it resolves to in the file system.
@@ -170,7 +188,9 @@ static CFIndex CFURLEnumeratorPushURL(CFURLEnumeratorRef enumerator, CFURLRef ur
         return kCFNotFound;
     }
 
-    CFMutableArrayRef fileInfos = CFArrayCreateMutable(kCFAllocatorDefault, 0, &kCFTypeArrayCallBacks);
+    struct CFURLEntry *entries = NULL;
+    CFIndex count = 0, capacity = 0;
+    Boolean failed = false, hasContents = false;
 
     struct dirent *current = NULL;
     while ((current = readdir(dir)) != NULL) {
@@ -180,78 +200,85 @@ static CFIndex CFURLEnumeratorPushURL(CFURLEnumeratorRef enumerator, CFURLRef ur
         if ((enumerator->options & kCFURLEnumeratorSkipInvisibles) != 0 && current->d_name[0] == '.') {
             continue;
         }
-        CFMutableDictionaryRef fileInfo = CFDictionaryCreateMutable(kCFAllocatorDefault, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
-        CFStringRef fileName = CFStringCreateWithBytes(kCFAllocatorDefault, current->d_name, strlen(current->d_name), kCFStringEncodingUTF8, false);
-        CFDictionarySetValue(fileInfo, fileInfoNameKey, fileName);
-        Boolean isDirectory = current->d_type == DT_DIR;
+        mode_t type = DTTOIF(current->d_type);
         if (current->d_type == DT_UNKNOWN) {
             // Some filesystems omit the type in directory entries. Preserve
             // the normal rule of returning, but never descending into, links.
             struct stat info;
-            isDirectory = fstatat(dirfd(dir), current->d_name, &info, AT_SYMLINK_NOFOLLOW) == 0 &&
-                S_ISDIR(info.st_mode);
+            type = fstatat(dirfd(dir), current->d_name, &info, AT_SYMLINK_NOFOLLOW) == 0 ? info.st_mode & S_IFMT : 0;
         }
-        CFDictionarySetValue(fileInfo, fileInfoIsDirKey, isDirectory ? kCFBooleanTrue : kCFBooleanFalse);
-        CFArrayAppendValue(fileInfos, fileInfo);
-        CFRelease(fileName);
-        CFRelease(fileInfo);
+        if (count == capacity) {
+            CFIndex larger = capacity != 0 ? capacity * 2 : 16;
+            struct CFURLEntry *grown = realloc(entries, (size_t)larger * sizeof(*entries));
+            if (grown == NULL) {
+                failed = true;
+                break;
+            }
+            entries = grown;
+            capacity = larger;
+        }
+        CFStringRef name = CFStringCreateWithBytes(kCFAllocatorDefault, (const UInt8 *)current->d_name, strlen(current->d_name), kCFStringEncodingUTF8, false);
+        if (name == NULL) {
+            continue; // not UTF-8: no URL can be made of it
+        }
+        hasContents = hasContents || strcasecmp(current->d_name, "Contents") == 0;
+        entries[count].name = name;
+        entries[count].type = type;
+        count++;
+    }
+    closedir(dir);
+
+    if (!failed && enumerator->levelCount == enumerator->levelCapacity) {
+        CFIndex larger = enumerator->levelCapacity != 0 ? enumerator->levelCapacity * 2 : 16;
+        struct CFURLLevel *grown = realloc(enumerator->levels, (size_t)larger * sizeof(*grown));
+        if (grown == NULL) {
+            failed = true;
+        } else {
+            enumerator->levels = grown;
+            enumerator->levelCapacity = larger;
+        }
+    }
+    if (failed) {
+        releaseEntries(entries, 0, count);
+        errno = ENOMEM;
+        readError(error, url, urlPath);
+        CFRelease(urlPath);
+        return kCFNotFound;
+    }
+    CFRelease(urlPath);
+
+    if (count > 1) {
+        // Stable, like the order of equal names in the directory. If it runs out of memory, that order stays.
+        mergesort(entries, (size_t)count, sizeof(*entries), compareEntries);
     }
 
-    CFArraySortValues(fileInfos, CFRangeMake(0, CFArrayGetCount(fileInfos)), _compareFileInfo, nil);
-    CFArrayAppendValue(enumerator->urlStack, url);
-    CFArrayAppendValue(enumerator->dirFileInfos, fileInfos);
-    CFRelease(urlPath);
-    CFRelease(fileInfos);
-    closedir(dir);
-    return CFArrayGetCount(enumerator->urlStack);
+    struct CFURLLevel *level = &enumerator->levels[enumerator->levelCount++];
+    level->url = (CFURLRef)CFRetain(url);
+    level->entries = entries;
+    level->count = count;
+    level->next = 0;
+    level->hasContents = hasContents;
+    return enumerator->levelCount;
 }
 
-static CFDictionaryRef CFURLEnumeratorDequeueFileInfo(CFURLEnumeratorRef enumerator) {
-    CFIndex count = CFArrayGetCount(enumerator->dirFileInfos);
-    if (count > 0) {
-        CFMutableArrayRef fileInfos = (CFMutableArrayRef)CFArrayGetValueAtIndex(enumerator->dirFileInfos, count - 1);
-        count = CFArrayGetCount(fileInfos);
-        if (count > 0) {
-            CFDictionaryRef fileInfo = (CFDictionaryRef)CFArrayGetValueAtIndex(fileInfos, 0);
-            CFRetain(fileInfo);
-            CFArrayRemoveValueAtIndex(fileInfos, 0);
-            return fileInfo;
-        } else {
-            return NULL;
-        }
-    } else {
-        return NULL;
-    } 
-}
-
-static CFIndex CFURLEnumeratorPopURL(CFURLEnumeratorRef enumerator) {
-    CFIndex count = CFArrayGetCount(enumerator->urlStack);
-    if (count > 0) {
-        CFArrayRemoveValueAtIndex(enumerator->urlStack, count - 1);
-        CFArrayRemoveValueAtIndex(enumerator->dirFileInfos, count - 1);
-        return count - 1;
-    } else {
+// Leaves the deepest directory. Returns the number of those that are left.
+static CFIndex CFURLEnumeratorPopURL(struct __CFURLEnumerator *enumerator) {
+    if (enumerator->levelCount == 0) {
         return 0;
     }
+    struct CFURLLevel *level = &enumerator->levels[--enumerator->levelCount];
+    releaseEntries(level->entries, level->next, level->count);
+    CFRelease(level->url);
+    return enumerator->levelCount;
 }
 
-static CFIndex CFURLEnumeratorPeek(CFURLEnumeratorRef enumerator, CFURLRef *url) {
-    CFIndex count = CFArrayGetCount(enumerator->urlStack);
-    
-    if (url != NULL) {
-        *url = NULL;
+// Whether a directory is a package, by its type alone unless lookInside is set. Taken from the resource values of the URL
+// when the caller asked for them.
+static Boolean CFURLEnumeratorIsPackage(struct __CFURLEnumerator *enumerator, CFURLRef url, Boolean lookInside) {
+    CFArrayRef keys = enumerator->propertyKeys;
+    if (keys == NULL || !CFArrayContainsValue(keys, CFRangeMake(0, CFArrayGetCount(keys)), kCFURLIsPackageKey)) {
+        return _CFURLDirectoryIsPackage(url, lookInside);
     }
-
-    if (count > 0) {
-        if (url != NULL) {
-            *url = (CFURLRef)CFArrayGetValueAtIndex(enumerator->urlStack, count - 1);
-        }
-    }
-
-    return count;
-}
-
-static Boolean CFURLEnumeratorIsPackage(CFURLRef url) {
     CFTypeRef value = NULL;
     Boolean isPackage = CFURLCopyResourcePropertyForKey(url, kCFURLIsPackageKey, &value, NULL) && value == kCFBooleanTrue;
     if (value != NULL) {
@@ -267,9 +294,7 @@ CFURLEnumeratorRef CFURLEnumeratorCreateForDirectoryURL(CFAllocatorRef alloc, CF
     if (propertyKeys != NULL) {
         enumerator->propertyKeys = CFArrayCreateCopy(alloc, propertyKeys);
     }
-    enumerator->urlStack = CFArrayCreateMutable(kCFAllocatorDefault, 0, &kCFTypeArrayCallBacks);
-    enumerator->dirFileInfos = CFArrayCreateMutable(kCFAllocatorDefault, 0, &kCFTypeArrayCallBacks);
-    
+
     if (CFURLEnumeratorPushURL(enumerator, directoryURL, NULL) <= 0) {
         CFRelease(enumerator);
         return NULL;
@@ -358,41 +383,26 @@ CFURLEnumeratorResult CFURLEnumeratorGetNextURL(CFURLEnumeratorRef enumer, CFURL
         return CFURLEnumeratorGetNextVolumeURL(enumerator, url, error);
     }
 
-    CFIndex count = 0;
-    CFDictionaryRef fileInfo = NULL;
-    CFURLRef parent = NULL;
-    do {
-        CFURLEnumeratorPeek(enumerator, &parent);
-        if (parent != NULL) {
-            fileInfo = CFURLEnumeratorDequeueFileInfo(enumerator);
-        }
-
-        if (fileInfo == NULL) {
-            count = CFURLEnumeratorPopURL(enumerator);
-        }
-        else {
-            count = 0;
-        }
-    } while (count > 0);
-    
-    if (fileInfo == NULL || parent == NULL) { // the parent being null might be an error if it happens... it doesnt seem possible however
+    while (enumerator->levelCount > 0 &&
+           enumerator->levels[enumerator->levelCount - 1].next == enumerator->levels[enumerator->levelCount - 1].count) {
+        CFURLEnumeratorPopURL(enumerator);
+    }
+    if (enumerator->levelCount == 0) {
         return kCFURLEnumeratorEnd;
     }
 
-    Boolean isDir = CFBooleanGetValue(CFDictionaryGetValue(fileInfo, fileInfoIsDirKey));
-    CFStringRef name = (CFStringRef)CFDictionaryGetValue(fileInfo, fileInfoNameKey);
-    CFURLRef item = CFURLCreateCopyAppendingPathComponent(kCFAllocatorDefault, parent, name, isDir);
-
-    if (fileInfo) {
-        CFRelease(fileInfo);
-    }
+    struct CFURLLevel *level = &enumerator->levels[enumerator->levelCount - 1];
+    struct CFURLEntry entry = level->entries[level->next++];
+    Boolean isDir = S_ISDIR(entry.type);
+    CFURLRef item = CFURLCreateCopyAppendingPathComponent(kCFAllocatorDefault, level->url, entry.name, isDir);
+    CFRelease(entry.name);
 
     if (item == NULL) {
         return kCFURLEnumeratorError;
     }
 
     // the contents of a directory given by a file reference URL are file reference URLs too
-    if (CFURLIsFileReferenceURL((CFURLRef)CFArrayGetValueAtIndex(enumerator->urlStack, 0))) {
+    if (CFURLIsFileReferenceURL(enumerator->levels[0].url)) {
         CFURLRef reference = CFURLCreateFileReferenceURL(kCFAllocatorDefault, item, NULL);
         if (reference != NULL) {
             CFRelease(item);
@@ -409,17 +419,28 @@ CFURLEnumeratorResult CFURLEnumeratorGetNextURL(CFURLEnumeratorRef enumer, CFURL
 
     enumerator->pushedLastItem = false;
 
-    // A package is returned itself, but its contents are skipped when asked.
+    // A package is returned itself, but its contents are skipped when asked. A directory that is not one by its type is
+    // read anyway, and that tells whether it is worth looking for what makes it a package inside.
+    Boolean skipPackages = (enumerator->options & kCFURLEnumeratorSkipPackageContents) != 0;
     if (isDir && (enumerator->options & kCFURLEnumeratorDescendRecursively) != 0 &&
-        !((enumerator->options & kCFURLEnumeratorSkipPackageContents) != 0 && CFURLEnumeratorIsPackage(item))) {
+        !(skipPackages && CFURLEnumeratorIsPackage(enumerator, item, false))) {
         if (CFURLEnumeratorPushURL(enumerator, item, error) <= 0) {
             result = kCFURLEnumeratorError; // error populated by push
+        } else if (skipPackages && enumerator->levels[enumerator->levelCount - 1].hasContents &&
+                   CFURLEnumeratorIsPackage(enumerator, item, true)) {
+            CFURLEnumeratorPopURL(enumerator);
         } else {
             enumerator->pushedLastItem = true;
         }
     }
 
     if (result == kCFURLEnumeratorSuccess && enumerator->propertyKeys != NULL) {
+        // QUIRK: an item that was deleted or replaced after its directory was read is returned without an error, and its
+        // kind is the one it had then, until the cached resource values are removed. Not documented. Evidence: black-box
+        // observation on Mac OS X 10.14.4 (tier 2). Test: tests/CFURLEnumeratorEntryTypes.m (a removed item).
+        if (entry.type != 0) {
+            _CFURLCacheEntryType(item, entry.type, enumerator->propertyKeys);
+        }
         CFDictionaryRef properties = CFURLCopyResourcePropertiesForKeys(item, enumerator->propertyKeys, error);
         if (properties != NULL) {
             CFRelease(properties);
@@ -440,12 +461,12 @@ void CFURLEnumeratorSkipDescendents(CFURLEnumeratorRef enumer) {
 }
 
 CFIndex CFURLEnumeratorGetDescendentLevel(CFURLEnumeratorRef enumerator) {
-    if (enumerator->urlStack == NULL || enumerator->lastURL == NULL) {
+    if (enumerator->levelCount == 0 || enumerator->lastURL == NULL) {
         return 0;
     }
     // A directory can already be on the stack before any of its children
     // are returned. The current item is still in the parent directory.
-    return CFArrayGetCount(enumerator->urlStack) - enumerator->pushedLastItem;
+    return enumerator->levelCount - enumerator->pushedLastItem;
 }
 
 // Nothing here notices a change of the source while enumerating; macOS answers false until one is seen.
