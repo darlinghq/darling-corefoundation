@@ -18,12 +18,14 @@
 #include <stdlib.h>
 #include <string.h>
 
-static CFIndex CFURLEnumeratorPushURL(struct __CFURLEnumerator *enumerator, CFURLRef url, CFErrorRef *error);
+static CFIndex CFURLEnumeratorPushURL(struct __CFURLEnumerator *enumerator, CFURLRef url, Boolean *hasBundleBit, CFErrorRef *error);
 static CFIndex CFURLEnumeratorPopURL(struct __CFURLEnumerator *enumerator);
 
 // Answered by NSURL.m, which keeps the resource values of a URL.
 CF_PRIVATE void _CFURLCacheEntryType(CFURLRef url, mode_t type, CFArrayRef keys);
 CF_PRIVATE Boolean _CFURLDirectoryIsPackage(CFURLRef url, Boolean lookInside);
+CF_PRIVATE Boolean _CFURLDirectoryTypeIsPackage(CFURLRef url, Boolean lookInside);
+CF_PRIVATE Boolean _CFDescriptorHasBundleBit(int fd);
 
 // An entry of a directory: its name, and the file type bits of its mode (0 when they could not be read).
 struct CFURLEntry {
@@ -49,6 +51,8 @@ struct __CFURLEnumerator {
     CFIndex levelCount;
     CFIndex levelCapacity;
     Boolean pushedLastItem;
+    // Whether a name extension makes a directory a package. Asked once for each: the directories of a tree share a few.
+    CFMutableDictionaryRef packageExtensions;
     // The URL last returned. It follows the Get rule: the enumerator keeps it
     // until the next call or until the enumerator goes away.
     CFURLRef lastURL;
@@ -80,6 +84,10 @@ static void __CFURLEnumeratorDeallocate(CFTypeRef cf) {
 
     if (enumerator->propertyKeys != NULL) {
         CFRelease(enumerator->propertyKeys);
+    }
+
+    if (enumerator->packageExtensions != NULL) {
+        CFRelease(enumerator->packageExtensions);
     }
 
     while (CFURLEnumeratorPopURL(enumerator) > 0) {
@@ -164,7 +172,10 @@ static void readError(CFErrorRef *error, CFURLRef url, CFStringRef path) {
     }
 }
 
-static CFIndex CFURLEnumeratorPushURL(struct __CFURLEnumerator *enumerator, CFURLRef url, CFErrorRef *error) {
+// Reads a directory and makes it the deepest one. With hasBundleBit, one that has the Finder's bundle bit is not read:
+// *hasBundleBit is set, without an error. The bit is read through the open directory, which saves looking up its path
+// once more for each directory of a tree.
+static CFIndex CFURLEnumeratorPushURL(struct __CFURLEnumerator *enumerator, CFURLRef url, Boolean *hasBundleBit, CFErrorRef *error) {
     char path[PATH_MAX] = { 0 };
     // The URL may be relative to a base URL and its path percent-escaped:
     // open the directory it resolves to in the file system.
@@ -184,6 +195,12 @@ static CFIndex CFURLEnumeratorPushURL(struct __CFURLEnumerator *enumerator, CFUR
     DIR *dir = opendir(path);
     if (dir == NULL) {
         readError(error, url, urlPath);
+        CFRelease(urlPath);
+        return kCFNotFound;
+    }
+    if (hasBundleBit != NULL && _CFDescriptorHasBundleBit(dirfd(dir))) {
+        *hasBundleBit = true;
+        closedir(dir);
         CFRelease(urlPath);
         return kCFNotFound;
     }
@@ -272,19 +289,46 @@ static CFIndex CFURLEnumeratorPopURL(struct __CFURLEnumerator *enumerator) {
     return enumerator->levelCount;
 }
 
-// Whether a directory is a package, by its type alone unless lookInside is set. Taken from the resource values of the URL
-// when the caller asked for them.
-static Boolean CFURLEnumeratorIsPackage(struct __CFURLEnumerator *enumerator, CFURLRef url, Boolean lookInside) {
+// Whether the caller asked for the answer to "is it a package" as a resource value of each item.
+static Boolean CFURLEnumeratorAsksForPackages(struct __CFURLEnumerator *enumerator) {
     CFArrayRef keys = enumerator->propertyKeys;
-    if (keys == NULL || !CFArrayContainsValue(keys, CFRangeMake(0, CFArrayGetCount(keys)), kCFURLIsPackageKey)) {
-        return _CFURLDirectoryIsPackage(url, lookInside);
-    }
+    return keys != NULL && CFArrayContainsValue(keys, CFRangeMake(0, CFArrayGetCount(keys)), kCFURLIsPackageKey);
+}
+
+// Whether a directory is a package, from the resource values of its URL.
+static Boolean CFURLEnumeratorPackageValue(CFURLRef url) {
     CFTypeRef value = NULL;
     Boolean isPackage = CFURLCopyResourcePropertyForKey(url, kCFURLIsPackageKey, &value, NULL) && value == kCFBooleanTrue;
     if (value != NULL) {
         CFRelease(value);
     }
     return isPackage;
+}
+
+// Whether a directory is a package by its name alone.
+static Boolean CFURLEnumeratorNameIsPackage(struct __CFURLEnumerator *enumerator, CFURLRef url, CFStringRef name) {
+    CFIndex length = CFStringGetLength(name);
+    CFRange dot;
+    if (!CFStringFindWithOptions(name, CFSTR("."), CFRangeMake(0, length), kCFCompareBackwards, &dot)) {
+        return false; // no extension
+    }
+    if (dot.location == 0 || dot.location == length - 1) {
+        return _CFURLDirectoryTypeIsPackage(url, false);
+    }
+
+    CFStringRef extension = CFStringCreateWithSubstring(kCFAllocatorDefault, name, CFRangeMake(dot.location + 1, length - dot.location - 1));
+    CFBooleanRef known = NULL;
+    if (enumerator->packageExtensions == NULL) {
+        enumerator->packageExtensions = CFDictionaryCreateMutable(kCFAllocatorDefault, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    } else {
+        known = CFDictionaryGetValue(enumerator->packageExtensions, extension);
+    }
+    if (known == NULL) {
+        known = _CFURLDirectoryTypeIsPackage(url, false) ? kCFBooleanTrue : kCFBooleanFalse;
+        CFDictionarySetValue(enumerator->packageExtensions, extension, known);
+    }
+    CFRelease(extension);
+    return known == kCFBooleanTrue;
 }
 
 CFURLEnumeratorRef CFURLEnumeratorCreateForDirectoryURL(CFAllocatorRef alloc, CFURLRef directoryURL, CFURLEnumeratorOptions option, CFArrayRef propertyKeys) {
@@ -295,7 +339,7 @@ CFURLEnumeratorRef CFURLEnumeratorCreateForDirectoryURL(CFAllocatorRef alloc, CF
         enumerator->propertyKeys = CFArrayCreateCopy(alloc, propertyKeys);
     }
 
-    if (CFURLEnumeratorPushURL(enumerator, directoryURL, NULL) <= 0) {
+    if (CFURLEnumeratorPushURL(enumerator, directoryURL, NULL, NULL) <= 0) {
         CFRelease(enumerator);
         return NULL;
     }
@@ -395,9 +439,9 @@ CFURLEnumeratorResult CFURLEnumeratorGetNextURL(CFURLEnumeratorRef enumer, CFURL
     struct CFURLEntry entry = level->entries[level->next++];
     Boolean isDir = S_ISDIR(entry.type);
     CFURLRef item = CFURLCreateCopyAppendingPathComponent(kCFAllocatorDefault, level->url, entry.name, isDir);
-    CFRelease(entry.name);
 
     if (item == NULL) {
+        CFRelease(entry.name);
         return kCFURLEnumeratorError;
     }
 
@@ -422,17 +466,25 @@ CFURLEnumeratorResult CFURLEnumeratorGetNextURL(CFURLEnumeratorRef enumer, CFURL
     // A package is returned itself, but its contents are skipped when asked. A directory that is not one by its type is
     // read anyway, and that tells whether it is worth looking for what makes it a package inside.
     Boolean skipPackages = (enumerator->options & kCFURLEnumeratorSkipPackageContents) != 0;
-    if (isDir && (enumerator->options & kCFURLEnumeratorDescendRecursively) != 0 &&
-        !(skipPackages && CFURLEnumeratorIsPackage(enumerator, item, false))) {
-        if (CFURLEnumeratorPushURL(enumerator, item, error) <= 0) {
-            result = kCFURLEnumeratorError; // error populated by push
-        } else if (skipPackages && enumerator->levels[enumerator->levelCount - 1].hasContents &&
-                   CFURLEnumeratorIsPackage(enumerator, item, true)) {
-            CFURLEnumeratorPopURL(enumerator);
-        } else {
-            enumerator->pushedLastItem = true;
+    if (isDir && (enumerator->options & kCFURLEnumeratorDescendRecursively) != 0) {
+        Boolean asValue = skipPackages && CFURLEnumeratorAsksForPackages(enumerator);
+        Boolean isPackage = skipPackages && (asValue ? CFURLEnumeratorPackageValue(item) : CFURLEnumeratorNameIsPackage(enumerator, item, entry.name));
+
+        if (!isPackage) {
+            CFIndex pushed = CFURLEnumeratorPushURL(enumerator, item, skipPackages && !asValue ? &isPackage : NULL, error);
+            if (isPackage) {
+                // the Finder's bundle bit says so
+            } else if (pushed <= 0) {
+                result = kCFURLEnumeratorError; // error populated by push
+            } else if (skipPackages && enumerator->levels[enumerator->levelCount - 1].hasContents &&
+                       (asValue ? CFURLEnumeratorPackageValue(item) : _CFURLDirectoryTypeIsPackage(item, true))) {
+                CFURLEnumeratorPopURL(enumerator);
+            } else {
+                enumerator->pushedLastItem = true;
+            }
         }
     }
+    CFRelease(entry.name);
 
     if (result == kCFURLEnumeratorSuccess && enumerator->propertyKeys != NULL) {
         // QUIRK: an item that was deleted or replaced after its directory was read is returned without an error, and its
