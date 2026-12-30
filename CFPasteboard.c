@@ -58,6 +58,7 @@ typedef struct {
 	CFPasteboardProviderCallbacks callbacks;
 	void *info;
 	Boolean allProvidedSent;
+	uint32_t references;          // the table's and one per provider call that runs; under gLock
 } ProviderEntry;
 
 static pthread_mutex_t gLock = PTHREAD_MUTEX_INITIALIZER;
@@ -646,11 +647,20 @@ static CFPasteboardStatus invokeBlockPromise(CFStringRef name, CFStringRef flavo
 }
 #endif
 
-static void providerEntryDrop(ProviderEntry *entry, Boolean notifyOwnerChanged) {
-	if (notifyOwnerChanged && entry->callbacks.ownerChanged != NULL) entry->callbacks.ownerChanged(entry->pasteboard, entry->info);
+// Gives up a reference; the last one releases the provider
+static void providerEntryRelease(ProviderEntry *entry) {
+	pthread_mutex_lock(&gLock);
+	Boolean last = --entry->references == 0;
+	pthread_mutex_unlock(&gLock);
+	if (!last) return;
 	if (entry->callbacks.release != NULL) entry->callbacks.release(entry->info);
 	CFRelease(entry->pasteboard);
 	free(entry);
+}
+
+static void providerEntryDrop(ProviderEntry *entry, Boolean notifyOwnerChanged) {
+	if (notifyOwnerChanged && entry->callbacks.ownerChanged != NULL) entry->callbacks.ownerChanged(entry->pasteboard, entry->info);
+	providerEntryRelease(entry);
 }
 
 // Removes and returns the board's provider entry (NULL if none), optionally only if it is of an older generation
@@ -668,19 +678,14 @@ static ProviderEntry *providerEntryTake(CFStringRef name, uint64_t nextGeneratio
 	return entry;
 }
 
-// Copies the provider of the board, or returns false
-static Boolean providerEntryCopy(CFStringRef name, ProviderEntry *copy) {
-	Boolean found = false;
+// The provider of the board, or NULL. It has to be given back with providerEntryRelease: the board may get new contents
+// (from another thread, or from the provider itself) while the provider is called.
+static ProviderEntry *providerEntryRetain(CFStringRef name) {
 	pthread_mutex_lock(&gLock);
-	if (gProviders != NULL) {
-		ProviderEntry *entry = (ProviderEntry *)CFDictionaryGetValue(gProviders, name);
-		if (entry != NULL) {
-			*copy = *entry;
-			found = true;
-		}
-	}
+	ProviderEntry *entry = gProviders != NULL ? (ProviderEntry *)CFDictionaryGetValue(gProviders, name) : NULL;
+	if (entry != NULL) ++entry->references;
 	pthread_mutex_unlock(&gLock);
-	return found;
+	return entry;
 }
 
 // A new generation began for the board (here or elsewhere): the promises of the old one are void
@@ -724,9 +729,10 @@ static CFPasteboardStatus pushReceived(int64_t op, CFStringRef name, CFStringRef
 	(void)token;
 #endif
 	CFPasteboardStatus status = kCFPasteboardNoProvider;
-	ProviderEntry entry;
-	if (flavor != NULL && providerEntryCopy(name, &entry) && entry.callbacks.provide != NULL) {
-		status = entry.callbacks.provide(entry.pasteboard, item, flavor, entry.info);
+	ProviderEntry *entry = flavor != NULL ? providerEntryRetain(name) : NULL;
+	if (entry != NULL) {
+		status = entry->callbacks.provide(entry->pasteboard, item, flavor, entry->info);
+		providerEntryRelease(entry);
 	}
 	return status;
 }
@@ -1043,17 +1049,18 @@ Boolean CFPasteboardIsDataPromised(CFPasteboardRef pasteboard, CFPasteboardItemI
 // Fires allProvided once, after the last promise of the generation was kept
 static void promiseKept(CFPasteboardRef pasteboard, Boolean promisesLeft) {
 	if (promisesLeft) return;
-	ProviderEntry entry;
-	Boolean fire = false;
 	pthread_mutex_lock(&gLock);
-	ProviderEntry *stored = gProviders ? (ProviderEntry *)CFDictionaryGetValue(gProviders, pasteboard->name) : NULL;
-	if (stored != NULL && !stored->allProvidedSent) {
-		stored->allProvidedSent = true;
-		entry = *stored;
-		fire = true;
+	ProviderEntry *entry = gProviders ? (ProviderEntry *)CFDictionaryGetValue(gProviders, pasteboard->name) : NULL;
+	if (entry != NULL && !entry->allProvidedSent) {
+		entry->allProvidedSent = true;
+		++entry->references;
+	} else {
+		entry = NULL;
 	}
 	pthread_mutex_unlock(&gLock);
-	if (fire && entry.callbacks.allProvided != NULL) entry.callbacks.allProvided(entry.pasteboard, entry.info);
+	if (entry == NULL) return;
+	if (entry->callbacks.allProvided != NULL) entry->callbacks.allProvided(entry->pasteboard, entry->info);
+	providerEntryRelease(entry);
 }
 
 static CFPasteboardStatus copyData(CFPasteboardRef pasteboard, CFPasteboardItemID item, CFStringRef flavor, Boolean resolve,
@@ -1098,9 +1105,10 @@ static CFPasteboardStatus copyResolvedData(CFPasteboardRef pasteboard, CFPastebo
 	} else
 #endif
 	{
-		ProviderEntry entry;
-		if (!providerEntryCopy(pasteboard->name, &entry) || entry.callbacks.provide == NULL) return kCFPasteboardNoProvider;
-		entry.callbacks.provide(entry.pasteboard, promise.item, flavor, entry.info);
+		ProviderEntry *entry = providerEntryRetain(pasteboard->name);
+		if (entry == NULL) return kCFPasteboardNoProvider;
+		entry->callbacks.provide(entry->pasteboard, promise.item, flavor, entry->info);
+		providerEntryRelease(entry);
 	}
 
 	CFPBPromiseInfo current;
@@ -1238,23 +1246,24 @@ static CFPasteboardStatus promiseData(CFPasteboardRef pasteboard, CFPasteboardIt
 	fresh->callbacks = *provider;
 	fresh->info = info;
 	fresh->allProvidedSent = false;
+	fresh->references = 1;
 
 	ProviderEntry *old = NULL;
 	pthread_mutex_lock(&gLock);
 	if (gProviders == NULL) gProviders = CFDictionaryCreateMutable(kCFAllocatorSystemDefault, 0, &kCFTypeDictionaryKeyCallBacks, NULL);
 	old = (ProviderEntry *)CFDictionaryGetValue(gProviders, pasteboard->name);
-	CFDictionarySetValue(gProviders, pasteboard->name, fresh);
+	Boolean same = old != NULL && old->changeCount == count && old->info == info && old->callbacks.provide == provider->provide;
+	if (same) old->allProvidedSent = false;
+	else CFDictionarySetValue(gProviders, pasteboard->name, fresh);
 	pthread_mutex_unlock(&gLock);
-	if (old != NULL) {
-		if (old->changeCount == count && old->info == info && old->callbacks.provide == provider->provide) {
-			// the same provider promising another flavor: nothing to drop
-			CFRelease(old->pasteboard);
-			free(old);
-		} else {
-			// another provider takes over the generation (the replaced one is only released), or the entry is of an
-			// older generation that has ended
-			providerEntryDrop(old, old->changeCount != count);
-		}
+	if (same) {
+		// the same provider promising another flavor: its entry stays
+		CFRelease(fresh->pasteboard);
+		free(fresh);
+	} else if (old != NULL) {
+		// another provider takes over the generation (the replaced one is only released), or the entry is of an
+		// older generation that has ended
+		providerEntryDrop(old, old->changeCount != count);
 	}
 	if (notify) notifyBridge(pasteboard);
 	return kCFPasteboardSuccess;
@@ -1266,8 +1275,8 @@ CFPasteboardStatus CFPasteboardPromiseData(CFPasteboardRef pasteboard, CFPastebo
 }
 
 CFPasteboardStatus CFPasteboardResolveAllPromisedData(CFPasteboardRef pasteboard) {
-	ProviderEntry entry;
-	if (!providerEntryCopy(pasteboard->name, &entry)) return kCFPasteboardSuccess;
+	ProviderEntry *entry = providerEntryRetain(pasteboard->name);
+	if (entry == NULL) return kCFPasteboardSuccess;
 	CFIndex items = 0;
 	CFPasteboardStatus status = CFPasteboardGetItemCount(pasteboard, &items);
 	for (CFIndex i = 0; status == kCFPasteboardSuccess && i < items; ++i) {
@@ -1276,12 +1285,13 @@ CFPasteboardStatus CFPasteboardResolveAllPromisedData(CFPasteboardRef pasteboard
 		if (CFPasteboardGetItemAtIndex(pasteboard, i, &item) != kCFPasteboardSuccess || CFPasteboardCopyFlavorsForItem(pasteboard, item, &flavors) != kCFPasteboardSuccess) continue;
 		for (CFIndex k = 0; k < CFArrayGetCount(flavors); ++k) {
 			CFStringRef flavor = CFArrayGetValueAtIndex(flavors, k);
-			if (CFPasteboardIsDataPromised(pasteboard, item, flavor) && entry.callbacks.provide != NULL) {
-				entry.callbacks.provide(entry.pasteboard, item, flavor, entry.info);
+			if (CFPasteboardIsDataPromised(pasteboard, item, flavor)) {
+				entry->callbacks.provide(entry->pasteboard, item, flavor, entry->info);
 			}
 		}
 		CFRelease(flavors);
 	}
+	providerEntryRelease(entry);
 	return status;
 }
 
