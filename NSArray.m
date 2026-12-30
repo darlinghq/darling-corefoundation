@@ -2230,6 +2230,11 @@ NSUInteger _NSBinarySearch(id collection, id obj, NSRange r, NSBinarySearchingOp
 
 - (void)addObject:(id)object
 {
+    if (object == nil)
+    {
+        [NSException raise:NSInvalidArgumentException format:@"attempt to add nil to an array"];
+        return;
+    }
     if (_CFArrayIsMutable((CFArrayRef)self))
     {
         CFArrayAppendValue((CFMutableArrayRef)self, (const void *)object);
