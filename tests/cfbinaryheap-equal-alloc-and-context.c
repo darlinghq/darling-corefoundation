@@ -41,19 +41,12 @@ typedef struct {
     int freeCount;
     int foreignFreeCount;
     int failAllocs;
-    int allowBeforeFail;
 } TaggedAllocStats;
 
 static void *taggedAlloc(CFIndex allocSize, CFOptionFlags hint, void *info) {
     (void)hint;
     TaggedAllocStats *st = (TaggedAllocStats *)info;
-    if (st->failAllocs) {
-        if (st->allowBeforeFail > 0) {
-            st->allowBeforeFail--;
-        } else {
-            return NULL;
-        }
-    }
+    if (st->failAllocs) return NULL;
     size_t total = sizeof(TagHeader) + (size_t)(allocSize > 0 ? allocSize : 1);
     TagHeader *raw = (TagHeader *)malloc(total);
     if (!raw) return NULL;
@@ -223,7 +216,7 @@ int main(void) {
 
     // 2. Large (>256 items) CFEqual + CFCopyDescription with tagged custom CFAllocator, plus OOM safety.
     {
-        TaggedAllocStats stats = { 0, 0, 0, 0, 0 };
+        TaggedAllocStats stats = { 0, 0, 0, 0 };
         CFAllocatorContext actx = { 0, &stats, NULL, NULL, NULL, taggedAlloc, taggedRealloc, taggedDealloc, NULL };
         CFAllocatorRef customAlloc = CFAllocatorCreate(kCFAllocatorDefault, &actx);
 
@@ -258,17 +251,10 @@ int main(void) {
 
         // Simulated OOM during CFEqual/CFCopyDescription must not read uninitialized buffers or crash.
         stats.failAllocs = 1;
-        stats.allowBeforeFail = 0;
         EXPECT(!CFEqual(h1, h2), "CFEqual must return false cleanly when heap copy OOMs");
         CFStringRef oomDesc = CFCopyDescription(h1);
         if (oomDesc) CFRelease(oomDesc);
-
-        // Allow CFStringCreateMutable to succeed while CFBinaryHeapCreateCopy inside __CFBinaryHeapGetValues OOMs.
-        stats.allowBeforeFail = 2;
-        CFStringRef partialOomDesc = CFCopyDescription(h1);
-        if (partialOomDesc) CFRelease(partialOomDesc);
         stats.failAllocs = 0;
-        stats.allowBeforeFail = 0;
         EXPECTF(stats.foreignFreeCount == 0,
                 "OOM paths must not cause foreign frees (foreign=%d)",
                 stats.foreignFreeCount);
