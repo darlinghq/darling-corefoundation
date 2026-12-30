@@ -262,11 +262,12 @@ static void testLegacyAndSuccessPaths(void)
                                                          mutabilityOption:NSPropertyListImmutable
                                                                    format:NULL
                                                          errorDescription:&corruptDesc];
-    NSUInteger rcBefore = [corruptDesc retainCount];
+    [corruptDesc retain];
     [pLegacy drain];
     NSUInteger rcAfter = [corruptDesc retainCount];
     expect("legacy propertyListFromData: returns nil and +1 owned errorDescription",
-           corruptDecoded == nil && corruptDesc != nil && rcBefore >= 1 && rcAfter == rcBefore);
+           corruptDecoded == nil && corruptDesc != nil && rcAfter >= 2);
+    [corruptDesc release];
     [corruptDesc release];
 }
 
