@@ -71,7 +71,7 @@ static void _CFStringTransformCopy(UReplaceable *rep, int32_t start, int32_t lim
     UniChar stack_text[BUFFER_SIZE];
     UniChar *text = &stack_text[0];
     if (limit - start > BUFFER_SIZE) {
-        text = malloc(limit - start);
+        text = malloc((limit - start) * sizeof(UniChar));
         if (text == NULL) {
             // we cant throw a NSException here, but return before anything blows up...
             fprintf(stderr, "ICU Internal failure occurred, we are out of memory: time to go cry in a corner now...\n");
@@ -92,13 +92,25 @@ static void _CFStringTransformCopy(UReplaceable *rep, int32_t start, int32_t lim
 static inline UTransliterator *utrans_find(CFStringRef transform, UTransDirection dir, UErrorCode *error) {
     UEnumeration *uenum = NULL;
     UTransliterator *trans = NULL;
-    if (dir == UTRANS_FORWARD && (CFEqual(transform, kCFStringTransformStripDiacritics) || CFEqual(transform, kCFStringTransformToUnicodeName))) {
-        // ICU's "Accents-Any" converts to/from ASCII accent notation; removing diacritics is
-        // decomposition, dropping the nonspacing marks and recomposing. ICU's "Any-Name" names
-        // every character; the CoreFoundation transform only names the non-ASCII ones.
-        static const UChar stripRules[] = u"NFD; [:Nonspacing Mark:] Remove; NFC";
-        static const UChar nameRules[] = u"[:^ASCII:] Any-Name";
-        const UChar *rules = CFEqual(transform, kCFStringTransformStripDiacritics) ? stripRules : nameRules;
+    // Transforms that have no ICU transliterator of their own. ICU's "Any-Remove" deletes every character and its
+    // "Accents-Any" is a notation for typing accents. ICU's "Any-Name" names every character; the CoreFoundation
+    // transform only names the non-ASCII ones. The reverse of stripping puts nothing back but still composes.
+    // QUIRK: which marks count as diacritics isn't documented. They are the nonspacing marks with the property Diacritic,
+    // without those of combining class 0, the kana voicing marks, the viramas and U+0338. Evidence: black-box observation of all marks of the Basic
+    // Multilingual Plane on macOS 26.7.3 (tier 2). Test: tests/cfstring-strip-marks.m
+    static const UChar marksRules[] = u"NFD; [:Nonspacing Mark:] Remove; NFC";
+    static const UChar diacriticsRules[] = u"NFD; [[:Nonspacing Mark:]&[:Diacritic:]-[:ccc=0:]-[:ccc=8:]-[:ccc=9:]-[\\u0338]] Remove; NFC";
+    static const UChar nameRules[] = u"[:^ASCII:] Any-Name";
+    static const UChar composeRules[] = u"NFC";
+    const UChar *rules = NULL;
+    if (CFEqual(transform, kCFStringTransformStripCombiningMarks)) {
+        rules = dir == UTRANS_FORWARD ? marksRules : composeRules;
+    } else if (CFEqual(transform, kCFStringTransformStripDiacritics)) {
+        rules = dir == UTRANS_FORWARD ? diacriticsRules : composeRules;
+    } else if (dir == UTRANS_FORWARD && CFEqual(transform, kCFStringTransformToUnicodeName)) {
+        rules = nameRules;
+    }
+    if (rules != NULL) {
         trans = utrans_openU(rules, -1, UTRANS_FORWARD, NULL, 0, NULL, error);
         if (U_SUCCESS(*error)) {
             return trans;
@@ -134,8 +146,7 @@ static inline UTransliterator *utrans_find(CFStringRef transform, UTransDirectio
 
             CFStringRef name = CFStringCreateWithCharactersNoCopy(kCFAllocatorDefault, uid, idLen, kCFAllocatorNull);
             // It would have been nice if these stirng constants were actually defined somewhere in icu, but sadly they are runtime metadata...
-            if ((CFEqual(name, CFSTR("Any-Remove")) && CFEqual(transform, kCFStringTransformStripCombiningMarks)) ||
-                (CFEqual(name, CFSTR("Any-Latin")) && CFEqual(transform, kCFStringTransformToLatin)) ||
+            if ((CFEqual(name, CFSTR("Any-Latin")) && CFEqual(transform, kCFStringTransformToLatin)) ||
                 (CFEqual(name, CFSTR("Latin-Katakana")) && CFEqual(transform, kCFStringTransformLatinKatakana)) ||
                 (CFEqual(name, CFSTR("Latin-Hiragana")) && CFEqual(transform, kCFStringTransformLatinHiragana)) ||
                 (CFEqual(name, CFSTR("Hiragana-Katakana")) && CFEqual(transform, kCFStringTransformHiraganaKatakana)) ||
