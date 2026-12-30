@@ -90,6 +90,7 @@ static CFStringRef __CFTreeCopyDescription(CFTypeRef cf) {
     CFAllocatorRef allocator;
     allocator = CFGetAllocator(tree);
     result = CFStringCreateMutable(allocator, 0);
+    if (NULL == result) return NULL;
     cb = __CFTreeGetCallBacks(tree);
     if (NULL != cb->copyDescription) {
 	contextDesc = (CFStringRef)INVOKE_CALLBACK1(cb->copyDescription, tree->_info);
@@ -114,10 +115,15 @@ static void __CFTreeDeallocate(CFTypeRef cf) {
 #endif
     cb = __CFTreeGetCallBacks(tree);
     if (NULL != cb->release) {
-        INVOKE_CALLBACK1(cb->release, tree->_info);
+        CFTreeReleaseCallBack rel = cb->release;
+        UNFAULT_CALLBACK(rel);
+        if (rel != CFRelease || NULL != tree->_info) {
+            INVOKE_CALLBACK1(cb->release, tree->_info);
+        }
     }
     if (__kCFTreeHasCustomCallBacks == __CFTreeGetCallBacksType(tree)) {
         _CFAllocatorDeallocateGC(CFGetAllocator(tree), tree->_callbacks);
+        tree->_callbacks = NULL;
     }
 }
 
@@ -142,12 +148,14 @@ CFTypeID CFTreeGetTypeID(void) {
     return __kCFTreeTypeID;
 }
 
+static Boolean __CFTreeSetContext(CFTreeRef tree, const CFTreeContext *context);
+
 CFTreeRef CFTreeCreate(CFAllocatorRef allocator, const CFTreeContext *context) {
     CFTreeRef memory;
     uint32_t size;
 
     CFAssert1(NULL != context, __kCFLogAssertion, "%s(): pointer to context may not be NULL", __PRETTY_FUNCTION__);
-    CFAssert1(0 == context->version, __kCFLogAssertion, "%s(): context version not initialized to 0", __PRETTY_FUNCTION__);
+    CFAssert1(NULL == context || 0 == context->version, __kCFLogAssertion, "%s(): context version not initialized to 0", __PRETTY_FUNCTION__);
     size = sizeof(struct __CFTree) - sizeof(CFRuntimeBase);
     memory = (CFTreeRef)_CFRuntimeCreateInstance(allocator, CFTreeGetTypeID(), size, NULL);
     if (NULL == memory) {
@@ -157,15 +165,20 @@ CFTreeRef CFTreeCreate(CFAllocatorRef allocator, const CFTreeContext *context) {
     memory->_sibling = NULL;
     memory->_child = NULL;
     memory->_rightmostChild = NULL;
+    memory->_info = NULL;
+    memory->_callbacks = NULL;
 
     /* Start the context off in a recognizable state */
     __CFBitfieldSetValue(memory->_base._cfinfo[CF_INFO_BITS], 1, 0, __kCFTreeHasNullCallBacks);
-    CFTreeSetContext(memory, context);
+    if (!__CFTreeSetContext(memory, context)) {
+	CFRelease(memory);
+	return NULL;
+    }
     return memory;
 }
 
 CFIndex CFTreeGetChildCount(CFTreeRef tree) {
-    SInt32 cnt = 0;
+    CFIndex cnt = 0;
     __CFGenericValidateType(tree, CFTreeGetTypeID());
     tree = tree->_child;
     while (NULL != tree) {
@@ -201,6 +214,8 @@ CFTreeRef CFTreeFindRoot(CFTreeRef tree) {
 void CFTreeGetContext(CFTreeRef tree, CFTreeContext *context) {
     const struct __CFTreeCallBacks *cb;
     __CFGenericValidateType(tree, CFTreeGetTypeID());
+    CFAssert1(NULL != context, __kCFLogAssertion, "%s(): pointer to context may not be NULL", __PRETTY_FUNCTION__);
+    if (NULL == context) return;
     CFAssert1(0 == context->version, __kCFLogAssertion, "%s(): context version not initialized to 0", __PRETTY_FUNCTION__);
     cb = __CFTreeGetCallBacks(tree);
     context->version = 0;
@@ -213,41 +228,69 @@ void CFTreeGetContext(CFTreeRef tree, CFTreeContext *context) {
     UNFAULT_CALLBACK(context->copyDescription);
 }
 
-void CFTreeSetContext(CFTreeRef tree, const CFTreeContext *context) {
-    uint32_t newtype, oldtype = __CFTreeGetCallBacksType(tree);
-    struct __CFTreeCallBacks *oldcb = (struct __CFTreeCallBacks *)__CFTreeGetCallBacks(tree);
-    struct __CFTreeCallBacks *newcb;
-    void *oldinfo = tree->_info;
+static Boolean __CFTreeSetContext(CFTreeRef tree, const CFTreeContext *context) {
+    uint32_t newtype;
+    const struct __CFTreeCallBacks *newcb;
+    void *newinfo = (NULL != context) ? context->info : NULL;
     CFAllocatorRef allocator = CFGetAllocator(tree);
+    struct __CFTreeCallBacks *allocatedCB = NULL;
     
     if (__CFTreeCallBacksMatchNull(context)) {
         newtype = __kCFTreeHasNullCallBacks;
+        newcb = &__kCFNullTreeCallBacks;
     } else if (__CFTreeCallBacksMatchCFType(context)) {
         newtype = __kCFTreeHasCFTypeCallBacks;
+        newcb = &__kCFTypeTreeCallBacks;
     } else {
         newtype = __kCFTreeHasCustomCallBacks;
-        __CFAssignWithWriteBarrier((void **)&tree->_callbacks, _CFAllocatorAllocateGC(allocator, sizeof(struct __CFTreeCallBacks), 0));
-        if (__CFOASafe) __CFSetLastAllocationEventName(tree->_callbacks, "CFTree (callbacks)");
-        tree->_callbacks->retain = context->retain;
-        tree->_callbacks->release = context->release;
-        tree->_callbacks->copyDescription = context->copyDescription;
-        FAULT_CALLBACK((void **)&(tree->_callbacks->retain));
-        FAULT_CALLBACK((void **)&(tree->_callbacks->release));
-        FAULT_CALLBACK((void **)&(tree->_callbacks->copyDescription));
+        allocatedCB = (struct __CFTreeCallBacks *)_CFAllocatorAllocateGC(allocator, sizeof(struct __CFTreeCallBacks), 0);
+        if (NULL == allocatedCB) {
+            return false;
+        }
+        if (__CFOASafe) __CFSetLastAllocationEventName(allocatedCB, "CFTree (callbacks)");
+        allocatedCB->retain = context->retain;
+        allocatedCB->release = context->release;
+        allocatedCB->copyDescription = context->copyDescription;
+        FAULT_CALLBACK((void **)&(allocatedCB->retain));
+        FAULT_CALLBACK((void **)&(allocatedCB->release));
+        FAULT_CALLBACK((void **)&(allocatedCB->copyDescription));
+        newcb = allocatedCB;
     }
-    __CFBitfieldSetValue(tree->_base._cfinfo[CF_INFO_BITS], 1, 0, newtype);
-    newcb = (struct __CFTreeCallBacks *)__CFTreeGetCallBacks(tree);
+
+    // Retain new info before mutating tree so reentrant callbacks see a consistent tree.
+    void *retainedInfo = newinfo;
     if (NULL != newcb->retain) {
-        tree->_info = (void *)INVOKE_CALLBACK1(newcb->retain, context->info);
-    } else {
-        __CFAssignWithWriteBarrier((void **)&tree->_info, context->info);
+        CFTreeRetainCallBack ret = newcb->retain;
+        UNFAULT_CALLBACK(ret);
+        if (ret != CFRetain || NULL != newinfo) {
+            retainedInfo = (void *)INVOKE_CALLBACK1(newcb->retain, newinfo);
+        }
     }
+
+    uint32_t oldtype = __CFTreeGetCallBacksType(tree);
+    struct __CFTreeCallBacks *oldcb = (struct __CFTreeCallBacks *)__CFTreeGetCallBacks(tree);
+    void *oldinfo = tree->_info;
+
+    __CFAssignWithWriteBarrier((void **)&tree->_callbacks, allocatedCB);
+    __CFBitfieldSetValue(tree->_base._cfinfo[CF_INFO_BITS], 1, 0, newtype);
+    __CFAssignWithWriteBarrier((void **)&tree->_info, retainedInfo);
+
     if (NULL != oldcb->release) {
-        INVOKE_CALLBACK1(oldcb->release, oldinfo);
+        CFTreeReleaseCallBack rel = oldcb->release;
+        UNFAULT_CALLBACK(rel);
+        if (rel != CFRelease || NULL != oldinfo) {
+            INVOKE_CALLBACK1(oldcb->release, oldinfo);
+        }
     }
     if (oldtype == __kCFTreeHasCustomCallBacks) {
         _CFAllocatorDeallocateGC(allocator, oldcb);
     }
+    return true;
+}
+
+void CFTreeSetContext(CFTreeRef tree, const CFTreeContext *context) {
+    __CFGenericValidateType(tree, CFTreeGetTypeID());
+    (void)__CFTreeSetContext(tree, context);
 }
 
 #if 0
@@ -294,6 +337,7 @@ CFTreeRef CFTreeFind(CFTreeRef tree, const void *info) {
 
 CFTreeRef CFTreeGetChildAtIndex(CFTreeRef tree, CFIndex idx) {
     __CFGenericValidateType(tree, CFTreeGetTypeID());
+    if (idx < 0) return NULL;
     tree = tree->_child;
     while (NULL != tree) {
 	if (0 == idx) return tree;
@@ -305,6 +349,7 @@ CFTreeRef CFTreeGetChildAtIndex(CFTreeRef tree, CFIndex idx) {
 
 void CFTreeGetChildren(CFTreeRef tree, CFTreeRef *children) {
     __CFGenericValidateType(tree, CFTreeGetTypeID());
+    if (NULL == children) return;
     tree = tree->_child;
     while (NULL != tree) {
 	*children++ = tree;
@@ -315,10 +360,12 @@ void CFTreeGetChildren(CFTreeRef tree, CFTreeRef *children) {
 void CFTreeApplyFunctionToChildren(CFTreeRef tree, CFTreeApplierFunction applier, void *context) {
     __CFGenericValidateType(tree, CFTreeGetTypeID());
     CFAssert1(NULL != applier, __kCFLogAssertion, "%s(): pointer to applier function may not be NULL", __PRETTY_FUNCTION__);
-    tree = tree->_child;
-    while (NULL != tree) {
-	applier(tree, context);
-	tree = tree->_sibling;
+    if (NULL == applier) return;
+    CFTreeRef child = tree->_child;
+    while (NULL != child) {
+	CFTreeRef next = child->_sibling;
+	applier(child, context);
+	child = next;
     }
 }
 
@@ -337,7 +384,6 @@ void CFTreePrependChild(CFTreeRef tree, CFTreeRef newChild) {
 }
 
 void CFTreeAppendChild(CFTreeRef tree, CFTreeRef newChild) {
-    CFAllocatorRef allocator;
     __CFGenericValidateType(tree, CFTreeGetTypeID());
     __CFGenericValidateType(newChild, CFTreeGetTypeID());
     CFAssert1(NULL == newChild->_parent, __kCFLogAssertion, "%s(): must remove newChild from previous parent first", __PRETTY_FUNCTION__);
@@ -346,7 +392,6 @@ void CFTreeAppendChild(CFTreeRef tree, CFTreeRef newChild) {
         HALT;
     }
     if (!kCFUseCollectableAllocator) CFRetain(newChild);
-    allocator = CFGetAllocator(tree);
     __CFAssignWithWriteBarrier((void **)&newChild->_parent, tree);
     newChild->_sibling = NULL;
     if (!tree->_child) {
@@ -358,21 +403,20 @@ void CFTreeAppendChild(CFTreeRef tree, CFTreeRef newChild) {
 }
 
 void CFTreeInsertSibling(CFTreeRef tree, CFTreeRef newSibling) {
-    CFAllocatorRef allocator;
     __CFGenericValidateType(tree, CFTreeGetTypeID());
     __CFGenericValidateType(newSibling, CFTreeGetTypeID());
     CFAssert1(NULL != tree->_parent, __kCFLogAssertion, "%s(): tree must have a parent", __PRETTY_FUNCTION__);
     CFAssert1(NULL == newSibling->_parent, __kCFLogAssertion, "%s(): must remove newSibling from previous parent first", __PRETTY_FUNCTION__);
     CFAssert1(NULL == newSibling->_sibling, __kCFLogAssertion, "%s(): must remove newSibling from previous parent first", __PRETTY_FUNCTION__);
+    if (NULL == tree->_parent || NULL != newSibling->_parent || NULL != newSibling->_sibling) {
+        return;
+    }
     if (!kCFUseCollectableAllocator) CFRetain(newSibling);
-    allocator = CFGetAllocator(tree);
     __CFAssignWithWriteBarrier((void **)&newSibling->_parent, tree->_parent);
     __CFAssignWithWriteBarrier((void **)&newSibling->_sibling, tree->_sibling);
     __CFAssignWithWriteBarrier((void **)&tree->_sibling, newSibling);
-    if (tree->_parent) {
-        if (tree->_parent->_rightmostChild == tree) {
-            __CFAssignWithWriteBarrier((void **)&tree->_parent->_rightmostChild, newSibling);
-        }
+    if (tree->_parent->_rightmostChild == tree) {
+        __CFAssignWithWriteBarrier((void **)&tree->_parent->_rightmostChild, newSibling);
     }
 }
 
@@ -432,6 +476,7 @@ void CFTreeSortChildren(CFTreeRef tree, CFComparatorFunction comparator, void *c
     CFIndex children;
     __CFGenericValidateType(tree, CFTreeGetTypeID());
     CFAssert1(NULL != comparator, __kCFLogAssertion, "%s(): pointer to comparator function may not be NULL", __PRETTY_FUNCTION__);
+    if (NULL == comparator) return;
     children = CFTreeGetChildCount(tree);
     if (1 < children) {
         CFIndex idx;
@@ -439,8 +484,14 @@ void CFTreeSortChildren(CFTreeRef tree, CFComparatorFunction comparator, void *c
         struct _tcompareContext ctx;
         CFTreeRef *list, buffer[128];
 
-        list = (children < 128) ? buffer : (CFTreeRef *)CFAllocatorAllocate(kCFAllocatorSystemDefault, children * sizeof(CFTreeRef), 0); // XXX_PCB GC OK
-	if (__CFOASafe && list != buffer) __CFSetLastAllocationEventName(tree->_callbacks, "CFTree (temp)");
+        if (children <= 128) {
+            list = buffer;
+        } else {
+            if ((size_t)children > (size_t)LONG_MAX / sizeof(CFTreeRef)) return;
+            list = (CFTreeRef *)CFAllocatorAllocate(kCFAllocatorSystemDefault, (CFIndex)((size_t)children * sizeof(CFTreeRef)), 0); // XXX_PCB GC OK
+            if (NULL == list) return;
+        }
+	if (__CFOASafe && list != buffer) __CFSetLastAllocationEventName(list, "CFTree (temp)");
         nextChild = tree->_child;
         for (idx = 0; NULL != nextChild; idx++) {
             list[idx] = nextChild;
@@ -456,7 +507,7 @@ void CFTreeSortChildren(CFTreeRef tree, CFComparatorFunction comparator, void *c
             __CFAssignWithWriteBarrier((void **)&list[idx - 1]->_sibling, list[idx]);
         }
         list[idx - 1]->_sibling = NULL;
-        tree->_rightmostChild = list[children - 1];
+        __CFAssignWithWriteBarrier((void **)&tree->_rightmostChild, list[children - 1]);
         if (list != buffer) CFAllocatorDeallocate(kCFAllocatorSystemDefault, list); // XXX_PCB GC OK
     }
 }
