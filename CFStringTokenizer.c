@@ -47,18 +47,36 @@ static void __CFStringTokenizerDeallocate(CFTypeRef cf) {
     free(tokenizer->_text);
 }
 
-static Boolean __CFStringTokenizerIsValidRange(CFStringRef string, CFRange range) {
-    CFIndex len = CFStringGetLength(string);
-    return range.location >= 0 && range.length >= 0 && range.length <= INT32_MAX && range.location <= len && range.length <= len - range.location;
-}
+// How far a range may reach past the end of its string; see below.
+#define PADDING_LIMIT 0x100000
 
-static UChar *__CFStringTokenizerCopyText(CFStringRef string, CFRange range) {
-    UChar *text = malloc((range.length + 1) * sizeof(UChar));
+// QUIRK: a tokenizer is made (and a string is set) for every string and range, although the reference asks for a range
+// within the string. No string, a negative number and a length over INT32_MAX give a tokenizer without tokens, and the
+// places of the range past the end of the string count as NUL characters: {0, 9} of "ab cd" is one sentence of 9.
+// Evidence (tier 2): black-box observation on macOS 26.7.3 with strings kept in heap memory.
+// Test: tests/cfstringtokenizer-any-range.c
+//
+// Returns the text and the length of the range that is used.
+static UChar *__CFStringTokenizerCopyText(CFStringRef string, CFRange range, CFIndex *used) {
+    CFIndex stringLength = string != NULL ? CFStringGetLength(string) : 0;
+    if (string == NULL || range.location < 0 || range.length < 0 || range.length > INT32_MAX) {
+        range = CFRangeMake(0, 0);
+    }
+    CFIndex inside = range.location < stringLength ? stringLength - range.location : 0;
+    if (inside > range.length) {
+        inside = range.length;
+    }
+    if (range.length - inside > PADDING_LIMIT) {
+        range.length = inside + PADDING_LIMIT;
+    }
+    UChar *text = calloc(range.length + 1, sizeof(UChar));
     if (text == NULL) {
         return NULL;
     }
-    CFStringGetCharacters(string, range, (UniChar *)text);
-    text[range.length] = 0;
+    if (inside > 0) {
+        CFStringGetCharacters(string, CFRangeMake(range.location, inside), (UniChar *)text);
+    }
+    *used = range.length;
     return text;
 }
 
@@ -129,14 +147,9 @@ CFTypeID CFStringTokenizerGetTypeID(void) {
 #define BUFFER_SIZE 768
 
 CFStringTokenizerRef CFStringTokenizerCreate(CFAllocatorRef allocator, CFStringRef string, CFRange range, CFOptionFlags options, CFLocaleRef locale) {
-    if (string == NULL || !__CFStringTokenizerIsValidRange(string, range)) {
-        return NULL;
-    }
-
     CFIndex size = sizeof(struct __CFStringTokenizer) - sizeof(CFRuntimeBase);
     struct __CFStringTokenizer *tokenizer = (struct __CFStringTokenizer *)_CFRuntimeCreateInstance(allocator, CFStringTokenizerGetTypeID(), size, NULL);
-    tokenizer->_string = CFStringCreateCopy(allocator, string);
-    tokenizer->_range = range;
+    tokenizer->_string = string != NULL ? CFStringCreateCopy(allocator, string) : NULL;
     tokenizer->_options = options;
     if (locale == NULL) {
         tokenizer->_locale = CFLocaleCopyCurrent();
@@ -176,11 +189,12 @@ CFStringTokenizerRef CFStringTokenizerCreate(CFAllocatorRef allocator, CFStringR
             break;
     }
 
-    tokenizer->_text = __CFStringTokenizerCopyText(string, range);
+    tokenizer->_text = __CFStringTokenizerCopyText(string, range, &range.length);
     if (tokenizer->_text == NULL) {
         CFRelease(tokenizer);
         return NULL;
     }
+    tokenizer->_range = range;
     if ((options & TYPE_MASK) == kCFStringTokenizerUnitParagraph) {
         type = __CFSTCACHE_PARAGRAPH;
     }
@@ -202,11 +216,11 @@ CFStringRef CFStringTokenizerCopyBestStringLanguage(CFStringRef string, CFRange 
 }
 
 void CFStringTokenizerSetString(CFStringTokenizerRef tokenizer, CFStringRef string, CFRange range) {
-    if (tokenizer == NULL || string == NULL || !__CFStringTokenizerIsValidRange(string, range)) {
+    if (tokenizer == NULL) {
         return;
     }
 
-    UChar *text = __CFStringTokenizerCopyText(string, range);
+    UChar *text = __CFStringTokenizerCopyText(string, range, &range.length);
     if (text == NULL) {
         return;
     }
@@ -217,8 +231,8 @@ void CFStringTokenizerSetString(CFStringTokenizerRef tokenizer, CFStringRef stri
         return;
     }
 
-    CFStringRef copy = CFStringCreateCopy(NULL, string);
-    if (copy == NULL) {
+    CFStringRef copy = string != NULL ? CFStringCreateCopy(NULL, string) : NULL;
+    if (string != NULL && copy == NULL) {
         // Restore the previous text; the caller observes an unchanged tokenizer.
         err = U_ZERO_ERROR;
         ubrk_setText(tokenizer->_break_itr, tokenizer->_text, tokenizer->_range.length, &err);
@@ -226,7 +240,9 @@ void CFStringTokenizerSetString(CFStringTokenizerRef tokenizer, CFStringRef stri
         return;
     }
 
-    CFRelease(tokenizer->_string);
+    if (tokenizer->_string != NULL) {
+        CFRelease(tokenizer->_string);
+    }
     tokenizer->_string = copy;
     tokenizer->_range = range;
     free(tokenizer->_text);
