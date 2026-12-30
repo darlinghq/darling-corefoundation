@@ -660,41 +660,7 @@ SINGLETON_RR()
 
 + (id)dictionaryWithDictionary:(NSDictionary *)dict
 {
-    size_t count = [dict count];
-    id *objects = NULL;
-    id *keys = NULL;
-
-    if (count > 0)
-    {
-        objects = malloc(sizeof(id) * count);
-
-        if (UNLIKELY(objects == NULL))
-        {
-            return NULL;
-        }
-
-        keys = malloc(sizeof(id) * count);
-
-        if (UNLIKELY(keys == NULL))
-        {
-            free(objects);
-            return NULL;
-        }
-    }
-    [dict getObjects:objects andKeys:keys];
-    id obj = [[self alloc] initWithObjects:objects forKeys:keys count:count];
-
-    if (objects != NULL)
-    {
-        free(objects);
-    }
-
-    if (keys != NULL)
-    {
-        free(keys);
-    }
-
-    return [obj autorelease];
+    return [[[self alloc] initWithDictionary:dict] autorelease];
 }
 
 + (id)dictionaryWithObjects:(NSArray *)objectArray forKeys:(NSArray *)keyArray
@@ -785,110 +751,89 @@ SINGLETON_RR()
 
 - (id)initWithDictionary:(NSDictionary *)otherDictionary
 {
-    size_t count = [otherDictionary count];
-    id *objects = NULL;
-    id *keys = NULL;
-
-    if (count > 0)
-    {
-        objects = malloc(sizeof(id) * count);
-
-        if (UNLIKELY(objects == NULL))
-        {
-            [self release];
-            return NULL;
-        }
-
-        keys = malloc(sizeof(id) * count);
-
-        if (UNLIKELY(keys == NULL))
-        {
-            [self release];
-            free(objects);
-            return NULL;
-        }
-    }
-    [otherDictionary getObjects:objects andKeys:keys];
-    id dict = [self initWithObjects:objects forKeys:keys count:count];
-
-    if (objects != NULL)
-    {
-        free(objects);
-    }
-
-    if (keys != NULL)
-    {
-        free(keys);
-    }
-
-    return dict;
+    return [self initWithDictionary:otherDictionary copyItems:NO];
 }
 
 - (id)initWithDictionary:(NSDictionary *)otherDictionary copyItems:(BOOL)flag
 {
-    size_t count = [otherDictionary count];
+    NSUInteger count = [otherDictionary count];
     id *objects = NULL;
     id *keys = NULL;
 
     if (count > 0)
     {
-        objects = malloc(sizeof(id) * count);
+        if (count > SIZE_MAX / sizeof(id))
+        {
+            [self release];
+            return nil;
+        }
+
+        objects = calloc(count, sizeof(id));
 
         if (UNLIKELY(objects == NULL))
         {
             [self release];
-            return NULL;
+            return nil;
         }
 
-        keys = malloc(sizeof(id) * count);
+        keys = calloc(count, sizeof(id));
 
         if (UNLIKELY(keys == NULL))
         {
             free(objects);
             [self release];
-            return NULL;
+            return nil;
         }
     }
 
-    [otherDictionary getObjects:objects andKeys:keys];
-
-    BOOL *copied = count > 0 ? calloc(count, sizeof(BOOL)) : NULL;
-    if (count > 0 && UNLIKELY(copied == NULL))
+    id dict = nil;
+    volatile NSUInteger copiedCount = 0;
+    volatile BOOL didInit = NO;
+    @try
     {
-        free(objects);
-        free(keys);
-        [self release];
-        return NULL;
-    }
-
-    for (int i = 0 ; i < count; i++)
-    {
-        // -initWithObjects:forKeys:count: retains each value, so a value is not retained here; a copy is
-        // released after the dictionary has retained it.
-        if (flag && [objects[i] respondsToSelector:@selector(copyWithZone:)])
+        if (count > 0)
         {
-            objects[i] = [objects[i] copy];
-            copied[i] = YES;
+            [otherDictionary getObjects:objects andKeys:keys count:count];
         }
+
+        if (flag && count > 0)
+        {
+            for (NSUInteger i = 0; i < count; i++)
+            {
+                // -initWithObjects:forKeys:count: retains each value, so a value is not retained here; a copy is
+                // released after the dictionary has retained it.
+                objects[i] = [objects[i] copy];
+                copiedCount++;
+            }
+        }
+
+        didInit = YES;
+        dict = [self initWithObjects:objects forKeys:keys count:count];
     }
-
-    id dict = [self initWithObjects:objects forKeys:keys count:count];
-
-    for (int i = 0 ; i < count; i++)
+    @finally
     {
-        if (copied[i])
-            [objects[i] release];
-    }
-    free(copied);
+        if (flag)
+        {
+            for (NSUInteger i = 0; i < copiedCount; i++)
+            {
+                [objects[i] release];
+            }
+        }
 
-    if (objects != NULL)
-    {
-        free(objects);
-    }
+        if (!didInit)
+        {
+            [self release];
+        }
 
-    if (keys != NULL)
-    {
-        free(keys);
+        if (objects != NULL)
+        {
+            free(objects);
+        }
+
+        if (keys != NULL)
+        {
+            free(keys);
+        }
     }
 
     return dict;
