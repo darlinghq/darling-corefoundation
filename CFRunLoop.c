@@ -668,6 +668,7 @@ struct __CFRunLoop {
     CFAbsoluteTime _runTime;
     CFAbsoluteTime _sleepTime;
     CFTypeRef _counterpart;
+    Boolean _sourceWasIntermediate;	// set by the source being performed; see _CFRunLoopSourceWasIntermediateStep
 };
 
 /* Bit 0 of the base reserved bits is used for stopped state */
@@ -1806,6 +1807,13 @@ static void __CFRUNLOOP_IS_CALLING_OUT_TO_A_SOURCE1_PERFORM_FUNCTION__(
 }
 
 /* rl is locked, rlm is locked on entrance and exit */
+// Called by a source of a lower-level framework while it is performed on this thread: what it did was one step of an
+// operation the client has not been told about yet (a finished host lookup before the connect, say). The step does not
+// count as a handled source for CFRunLoopRunInMode()'s returnAfterSourceHandled.
+CF_EXPORT void _CFRunLoopSourceWasIntermediateStep(void) {
+    CFRunLoopGetCurrent()->_sourceWasIntermediate = true;
+}
+
 static Boolean __CFRunLoopDoSources0(CFRunLoopRef rl, CFRunLoopModeRef rlm, Boolean stopAfterHandle) __attribute__((noinline));
 static Boolean __CFRunLoopDoSources0(CFRunLoopRef rl, CFRunLoopModeRef rlm, Boolean stopAfterHandle) {	/* DOES CALLOUT */
     CHECK_FOR_FORK();
@@ -2476,7 +2484,9 @@ static int32_t __CFRunLoopRun(CFRunLoopRef rl, CFRunLoopModeRef rlm, CFTimeInter
 
 	__CFRunLoopDoBlocks(rl, rlm);
 
+        rl->_sourceWasIntermediate = false;
         Boolean sourceHandledThisLoop = __CFRunLoopDoSources0(rl, rlm, stopAfterHandle);
+        Boolean returnForSource = sourceHandledThisLoop && !rl->_sourceWasIntermediate;
         if (sourceHandledThisLoop) {
             __CFRunLoopDoBlocks(rl, rlm);
 	}
@@ -2602,6 +2612,7 @@ static int32_t __CFRunLoopRun(CFRunLoopRef rl, CFRunLoopModeRef rlm, CFTimeInter
             __CFRunLoopLock(rl);
 	    __CFRunLoopModeLock(rlm);
  	    sourceHandledThisLoop = true;
+ 	    returnForSource = true;
             
             // To prevent starvation of sources other than the message queue, we check again to see if any other sources need to be serviced
             // Use 0 for the mask so windows messages are ignored this time. Also use 0 for the timeout, because we're just checking to see if the things are signalled right now -- we will wait on them again later.
@@ -2671,6 +2682,7 @@ static int32_t __CFRunLoopRun(CFRunLoopRef rl, CFRunLoopModeRef rlm, CFTimeInter
             __CFRunLoopLock(rl);
             __CFRunLoopModeLock(rlm);
             sourceHandledThisLoop = true;
+            returnForSource = true;
             didDispatchPortLastTime = true;
         }
 #endif /* !DARLING_NO_LIBDISPATCH */
@@ -2685,13 +2697,21 @@ static int32_t __CFRunLoopRun(CFRunLoopRef rl, CFRunLoopModeRef rlm, CFTimeInter
             if (rls) {
 #if DEPLOYMENT_TARGET_MACOSX || DEPLOYMENT_TARGET_EMBEDDED || DEPLOYMENT_TARGET_EMBEDDED_MINI
 		mach_msg_header_t *reply = NULL;
-		sourceHandledThisLoop = __CFRunLoopDoSource1(rl, rlm, rls, msg, msg->msgh_size, &reply) || sourceHandledThisLoop;
+		rl->_sourceWasIntermediate = false;
+		if (__CFRunLoopDoSource1(rl, rlm, rls, msg, msg->msgh_size, &reply)) {
+		    sourceHandledThisLoop = true;
+		    returnForSource = returnForSource || !rl->_sourceWasIntermediate;
+		}
 		if (NULL != reply) {
 		    (void)mach_msg(reply, MACH_SEND_MSG, reply->msgh_size, 0, MACH_PORT_NULL, 0, MACH_PORT_NULL);
 		    CFAllocatorDeallocate(kCFAllocatorSystemDefault, reply);
 		}
 #elif DEPLOYMENT_TARGET_WINDOWS
-                sourceHandledThisLoop = __CFRunLoopDoSource1(rl, rlm, rls) || sourceHandledThisLoop;
+                rl->_sourceWasIntermediate = false;
+                if (__CFRunLoopDoSource1(rl, rlm, rls)) {
+                    sourceHandledThisLoop = true;
+                    returnForSource = returnForSource || !rl->_sourceWasIntermediate;
+                }
 #endif
 	    }
             
@@ -2706,7 +2726,7 @@ static int32_t __CFRunLoopRun(CFRunLoopRef rl, CFRunLoopModeRef rlm, CFTimeInter
 	__CFRunLoopDoBlocks(rl, rlm);
         
 
-	if (sourceHandledThisLoop && stopAfterHandle) {
+	if (returnForSource && stopAfterHandle) {
 	    retVal = kCFRunLoopRunHandledSource;
         } else if (timeout_context->termTSR < mach_absolute_time()) {
             retVal = kCFRunLoopRunTimedOut;
