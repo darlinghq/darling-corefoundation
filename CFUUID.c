@@ -27,6 +27,7 @@
 */
 
 #include <CoreFoundation/CFUUID.h>
+#include <CoreFoundation/CFPriv.h>
 #include "CFInternal.h"
 
 #if (DEPLOYMENT_TARGET_MACOSX || DEPLOYMENT_TARGET_EMBEDDED || DEPLOYMENT_TARGET_WINDOWS) && !DARLING_NO_LIBDISPATCH
@@ -106,16 +107,17 @@ static void enter_has_lock(__CFUUID_t *candidate) {
     if (!candidate) return;
     _UUIDWeakSet_t *table = &_UUIDWeakSet;
     if (!table->size) grow_has_lock();
-    unsigned long int hashValue = HASH(&candidate->_bytes) & (table->size-1);
-    __CFUUID_t *result = table->weakPtrs[hashValue];
-    while (1) {
+    if (!table->size || !table->weakPtrs) return;
+    unsigned long int hashValue = HASH(&candidate->_bytes) & (table->size - 1);
+    for (unsigned long probes = 0; probes < table->size; ++probes) {
+        __CFUUID_t *result = table->weakPtrs[hashValue];
         if (result == (void *)0x1 || result == NULL) {
             table->weakPtrs[hashValue] = NULL;  // so that we don't try to unregister 0x1
             WRITEWEAK(&table->weakPtrs[hashValue], (void *)candidate);
             ++table->count;
             break;
         }
-        if (result) result = (__CFUUID_t *)READWEAK(&table->weakPtrs[hashValue]);
+        result = (__CFUUID_t *)READWEAK(&table->weakPtrs[hashValue]);
         if (result) {
             // see if it is equal to candidate
             if (__CFisEqualUUIDBytes(&result->_bytes, &candidate->_bytes)) {
@@ -126,21 +128,23 @@ static void enter_has_lock(__CFUUID_t *candidate) {
             }
         } else {
             // was zeroed by collector.  Use this slot.
-            continue;
+            table->weakPtrs[hashValue] = NULL;
+            WRITEWEAK(&table->weakPtrs[hashValue], (void *)candidate);
+            ++table->count;
+            break;
         }
         // move on
         if (++hashValue >= table->size) hashValue = 0;
-        result = table->weakPtrs[hashValue];
     }
 }
 
 static void *find_has_lock(const CFUUIDBytes *bytes) {
     if (!bytes) return NULL;
     _UUIDWeakSet_t *table = &_UUIDWeakSet;
-    if (!table->size) return NULL;  // no entries
-    unsigned long int hashValue = HASH(bytes) & (table->size-1);
-    __CFUUID_t *result = table->weakPtrs[hashValue];
-    while (1) {
+    if (!table->size || !table->weakPtrs) return NULL;  // no entries
+    unsigned long int hashValue = HASH(bytes) & (table->size - 1);
+    for (unsigned long probes = 0; probes < table->size; ++probes) {
+        __CFUUID_t *result = table->weakPtrs[hashValue];
         if (result == (void *)0x1) break;
         if (result) result = (__CFUUID_t *)READWEAK(&table->weakPtrs[hashValue]);
         if (result) {
@@ -149,27 +153,33 @@ static void *find_has_lock(const CFUUIDBytes *bytes) {
         }
         // move on
         if (++hashValue >= table->size) hashValue = 0;
-        result = table->weakPtrs[hashValue];
     }
     return NULL;
 }
 
 
-static void grow_has_lock() {
+static void grow_has_lock(void) {
     _UUIDWeakSet_t *table = &_UUIDWeakSet;
     if (table->size == 0) {
+        __CFUUID_t **ptrs = (__CFUUID_t **)MALLOC(sizeof(__CFUUID_t *) * 16);
+        if (!ptrs) return;
         table->size = 16;
-        table->weakPtrs = (__CFUUID_t **)MALLOC(sizeof(__CFUUID_t *)*table->size);
-        for (int i = 0; i < table->size; ++i) table->weakPtrs[i] = (__CFUUID_t *)0x1;
+        table->weakPtrs = ptrs;
+        for (unsigned long i = 0; i < table->size; ++i) table->weakPtrs[i] = (__CFUUID_t *)0x1;
         table->count = 0;
         return;
     }
-    table->count = 0;
-    table->size = table->size*2;
+    if (table->size > (unsigned long)(LONG_MAX / (2 * sizeof(__CFUUID_t *)))) return;
+    unsigned long oldSize = table->size;
+    unsigned long newSize = oldSize * 2;
+    __CFUUID_t **newPtrs = (__CFUUID_t **)MALLOC(sizeof(__CFUUID_t *) * newSize);
+    if (!newPtrs) return;
     __CFUUID_t **oldPtrs = table->weakPtrs;
-    table->weakPtrs = (__CFUUID_t **)MALLOC(sizeof(__CFUUID_t *)*table->size);
-    for (int i = 0; i < table->size; ++i) table->weakPtrs[i] = (__CFUUID_t *)0x1;
-    for (int i = 0; i < table->size / 2; ++i) {
+    table->count = 0;
+    table->size = newSize;
+    table->weakPtrs = newPtrs;
+    for (unsigned long i = 0; i < newSize; ++i) table->weakPtrs[i] = (__CFUUID_t *)0x1;
+    for (unsigned long i = 0; i < oldSize; ++i) {
         if (oldPtrs[i] == (__CFUUID_t *)0x1) continue; // available field, ignore
         if (oldPtrs[i] == NULL) continue;  // zero'ed by collector, ignore
         enter_has_lock((__CFUUID_t *)READWEAK(&oldPtrs[i]));  // read, then enter (but enter must check for NULL)
@@ -180,21 +190,31 @@ static void grow_has_lock() {
 
 /***** end of weak set */
 
+CF_INLINE Boolean __CFUUIDIsConstant(CFUUIDRef uuid) {
+    return (__atomic_load_n(&((const CFRuntimeBase *)uuid)->_cfinfo[CF_INFO_BITS], __ATOMIC_ACQUIRE) & 0x1u) != 0;
+}
+
+CF_INLINE void __CFUUIDSetConstant(CFUUIDRef uuid) {
+    __atomic_fetch_or(&((CFRuntimeBase *)uuid)->_cfinfo[CF_INFO_BITS], (uint8_t)0x1u, __ATOMIC_RELEASE);
+}
+
 static void __CFUUIDAddUniqueUUIDHasLock(CFUUIDRef uuid) {
-    CFDictionaryKeyCallBacks __CFUUIDBytesDictionaryKeyCallBacks = {0, NULL, NULL, NULL, __CFisEqualUUIDBytes, __CFhashUUIDBytes};
-    CFDictionaryValueCallBacks __CFnonRetainedUUIDDictionaryValueCallBacks = {0, NULL, NULL, CFCopyDescription, CFEqual};
+    static const CFDictionaryKeyCallBacks __CFUUIDBytesDictionaryKeyCallBacks = {0, NULL, NULL, NULL, __CFisEqualUUIDBytes, __CFhashUUIDBytes};
+    static const CFDictionaryValueCallBacks __CFnonRetainedUUIDDictionaryValueCallBacks = {0, NULL, NULL, CFCopyDescription, CFEqual};
 
     if (kCFUseCollectableAllocator) {
         enter_has_lock((__CFUUID_t *)uuid);
-        if (_UUIDWeakSet.count > (3 * _UUIDWeakSet.size / 4)) grow_has_lock();
+        if (_UUIDWeakSet.size > 0 && _UUIDWeakSet.count > (3 * _UUIDWeakSet.size / 4)) grow_has_lock();
     } else {
         if (!_uniquedUUIDs) _uniquedUUIDs = CFDictionaryCreateMutable(kCFAllocatorSystemDefault, 0, &__CFUUIDBytesDictionaryKeyCallBacks, &__CFnonRetainedUUIDDictionaryValueCallBacks);
-        CFDictionarySetValue(_uniquedUUIDs, &(uuid->_bytes), uuid);
+        if (_uniquedUUIDs) CFDictionarySetValue(_uniquedUUIDs, &(uuid->_bytes), uuid);
     }
 }
 
 static void __CFUUIDRemoveUniqueUUIDHasLock(CFUUIDRef uuid) {
-    if (_uniquedUUIDs) CFDictionaryRemoveValue(_uniquedUUIDs, &(uuid->_bytes));
+    if (_uniquedUUIDs && CFDictionaryGetValue(_uniquedUUIDs, &(uuid->_bytes)) == uuid) {
+        CFDictionaryRemoveValue(_uniquedUUIDs, &(uuid->_bytes));
+    }
 }
 
 static CFUUIDRef __CFUUIDGetUniquedUUIDHasLock(const CFUUIDBytes *bytes) {
@@ -224,6 +244,7 @@ static void __CFUUIDDeallocate(CFTypeRef cf) {
 
 static CFStringRef __CFUUIDCopyDescription(CFTypeRef cf) {
     CFStringRef uuidStr = CFUUIDCreateString(CFGetAllocator(cf), (CFUUIDRef)cf);
+    if (NULL == uuidStr) return NULL;
     CFStringRef desc = CFStringCreateWithFormat(kCFAllocatorSystemDefault, NULL, CFSTR("<CFUUID %p> %@"), cf, uuidStr);
     CFRelease(uuidStr);
     return desc;
@@ -253,44 +274,60 @@ CFTypeID CFUUIDGetTypeID(void) {
     return __kCFUUIDTypeID;
 }
 
+static CFUUIDRef __CFUUIDCreateWithBytesHasLock(CFAllocatorRef allocator, CFUUIDBytes bytes, Boolean isConst) {
+    __CFUUID_t *uuid = (__CFUUID_t *)__CFUUIDGetUniquedUUIDHasLock(&bytes);
+    if (uuid) {
+        if (kCFUseCollectableAllocator) {
+            if (!isConst) {
+                CFRetain(uuid);
+            } else if (!__CFUUIDIsConstant((CFUUIDRef)uuid)) {
+                CFRetain(uuid);
+                __CFUUIDSetConstant((CFUUIDRef)uuid);
+            }
+            return (CFUUIDRef)uuid;
+        }
+        if (!isConst) {
+            if (_CFTryRetain(uuid)) {
+                return (CFUUIDRef)uuid;
+            }
+            uuid = NULL;
+        } else if (!__CFUUIDIsConstant((CFUUIDRef)uuid)) {
+            if (_CFTryRetain(uuid)) {
+                __CFUUIDSetConstant((CFUUIDRef)uuid);
+                return (CFUUIDRef)uuid;
+            }
+            uuid = NULL;
+        } else if (_CFIsDeallocating(uuid)) {
+            uuid = NULL;
+        } else {
+            return (CFUUIDRef)uuid;
+        }
+    }
+
+    size_t size = sizeof(__CFUUID_t) - sizeof(CFRuntimeBase);
+    uuid = (__CFUUID_t *)_CFRuntimeCreateInstance(kCFUseCollectableAllocator ? kCFAllocatorSystemDefault : allocator, CFUUIDGetTypeID(), size, NULL);
+    if (!uuid) return NULL;
+    uuid->_bytes = bytes;
+    if (isConst) {
+        __CFUUIDSetConstant((CFUUIDRef)uuid);
+    }
+    __CFUUIDAddUniqueUUIDHasLock((CFUUIDRef)uuid);
+    return (CFUUIDRef)uuid;
+}
+
 static CFUUIDRef __CFUUIDCreateWithBytesPrimitive(CFAllocatorRef allocator, CFUUIDBytes bytes, Boolean isConst) {
 #if __BLOCKS__
-    __block __CFUUID_t *uuid = NULL;
+    __block CFUUIDRef uuid = NULL;
     LOCKED(^{
-        uuid = (__CFUUID_t *)__CFUUIDGetUniquedUUIDHasLock(&bytes);
-        if (!uuid) {
-            size_t size;
-            size = sizeof(__CFUUID_t) - sizeof(CFRuntimeBase);
-            uuid = (__CFUUID_t *)_CFRuntimeCreateInstance(kCFUseCollectableAllocator ? kCFAllocatorSystemDefault : allocator, CFUUIDGetTypeID(), size, NULL);
-            
-            if (!uuid) return;
-            
-            uuid->_bytes = bytes;
-            __CFUUIDAddUniqueUUIDHasLock(uuid);
-        } else if (!isConst) {
-            CFRetain(uuid);
-        }
+        uuid = __CFUUIDCreateWithBytesHasLock(allocator, bytes, isConst);
     });
-
+    return uuid;
 #else
-    __CFUUID_t *uuid = NULL;
     LOCK_UUIDS();
-    uuid = (__CFUUID_t *)__CFUUIDGetUniquedUUIDHasLock(&bytes);
-    if (!uuid) {
-        size_t size;
-        size = sizeof(__CFUUID_t) - sizeof(CFRuntimeBase);
-        uuid = (__CFUUID_t *)_CFRuntimeCreateInstance(kCFUseCollectableAllocator ? kCFAllocatorSystemDefault : allocator, CFUUIDGetTypeID(), size, NULL);
-        if (uuid) {
-            uuid->_bytes = bytes;
-            __CFUUIDAddUniqueUUIDHasLock(uuid);
-        }
-    } else if (!isConst) {
-        CFRetain(uuid);
-    }
+    CFUUIDRef uuid = __CFUUIDCreateWithBytesHasLock(allocator, bytes, isConst);
     UNLOCK_UUIDS();
-
+    return uuid;
 #endif
-    return (CFUUIDRef)uuid;
 }
 
 #if DEPLOYMENT_TARGET_WINDOWS
@@ -423,10 +460,20 @@ CF_INLINE Boolean _isHexChar(UniChar c) {
     return ((((c >= (UniChar)'0') && (c <= (UniChar)'9')) || ((c >= (UniChar)'a') && (c <= (UniChar)'f')) || ((c >= (UniChar)'A') && (c <= (UniChar)'F'))) ? true : false);
 }
 
-#define READ_A_BYTE(into) if (i+1 < len) { \
-    (into) = _byteFromHexChars(&(chars[i])); \
-        i+=2; \
+CF_INLINE Boolean _isUUIDWhitespace(UniChar c) {
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r';
 }
+
+#define READ_A_BYTE(into) do { \
+    if (i + 1 >= len || !_isHexChar(chars[i]) || !_isHexChar(chars[i + 1])) return NULL; \
+    (into) = _byteFromHexChars(&(chars[i])); \
+    i += 2; \
+} while (0)
+
+#define EXPECT_DASH() do { \
+    if (i >= len || chars[i] != (UniChar)'-') return NULL; \
+    i++; \
+} while (0)
 
 CFUUIDRef CFUUIDCreateFromString(CFAllocatorRef alloc, CFStringRef uuidStr) {
     /* Parse the string into a bytes struct and then call the primitive. */
@@ -434,38 +481,40 @@ CFUUIDRef CFUUIDCreateFromString(CFAllocatorRef alloc, CFStringRef uuidStr) {
     UniChar chars[100];
     CFIndex len;
     CFIndex i = 0;
+    Boolean hasBrace = false;
     
     if (uuidStr == NULL) return NULL;
 
     len = CFStringGetLength(uuidStr);
-    if (len > 100) {
-        len = 100;
-    } else if (len == 0) {
+    if (len < 36 || len > 100) {
         return NULL;
     }
     CFStringGetCharacters(uuidStr, CFRangeMake(0, len), chars);
     memset((void *)&bytes, 0, sizeof(bytes));
 
-    /* Skip initial random stuff */
-    while (!_isHexChar(chars[i]) && i < len) i++;
+    while (i < len && _isUUIDWhitespace(chars[i])) i++;
+    if (i < len && chars[i] == (UniChar)'{') {
+        hasBrace = true;
+        i++;
+    }
 
     READ_A_BYTE(bytes.byte0);
     READ_A_BYTE(bytes.byte1);
     READ_A_BYTE(bytes.byte2);
     READ_A_BYTE(bytes.byte3);
-    i++;
+    EXPECT_DASH();
 
     READ_A_BYTE(bytes.byte4);
     READ_A_BYTE(bytes.byte5);
-    i++;
+    EXPECT_DASH();
 
     READ_A_BYTE(bytes.byte6);
     READ_A_BYTE(bytes.byte7);
-    i++;
+    EXPECT_DASH();
 
     READ_A_BYTE(bytes.byte8);
     READ_A_BYTE(bytes.byte9);
-    i++;
+    EXPECT_DASH();
 
     READ_A_BYTE(bytes.byte10);
     READ_A_BYTE(bytes.byte11);
@@ -474,11 +523,20 @@ CFUUIDRef CFUUIDCreateFromString(CFAllocatorRef alloc, CFStringRef uuidStr) {
     READ_A_BYTE(bytes.byte14);
     READ_A_BYTE(bytes.byte15);
 
+    if (hasBrace) {
+        if (i >= len || chars[i] != (UniChar)'}') return NULL;
+        i++;
+    }
+    while (i < len && _isUUIDWhitespace(chars[i])) i++;
+    if (i != len) return NULL;
+
     return __CFUUIDCreateWithBytesPrimitive(alloc, bytes, false);
 }
 
 CFStringRef CFUUIDCreateString(CFAllocatorRef alloc, CFUUIDRef uuid) {
+    if (NULL == uuid) return NULL;
     CFMutableStringRef str = CFStringCreateMutable(alloc, 0);
+    if (NULL == str) return NULL;
     UniChar buff[12];
 
     // First segment (4 bytes, 8 digits + 1 dash)
@@ -543,6 +601,10 @@ CFUUIDRef CFUUIDGetConstantUUIDWithBytes(CFAllocatorRef alloc, uint8_t byte0, ui
 }
 
 CFUUIDBytes CFUUIDGetUUIDBytes(CFUUIDRef uuid) {
+    if (NULL == uuid) {
+        CFUUIDBytes zero = {0};
+        return zero;
+    }
     return uuid->_bytes;
 }
 
@@ -551,4 +613,5 @@ CF_EXPORT CFUUIDRef CFUUIDCreateFromUUIDBytes(CFAllocatorRef alloc, CFUUIDBytes 
 }
 
 #undef READ_A_BYTE
+#undef EXPECT_DASH
 
