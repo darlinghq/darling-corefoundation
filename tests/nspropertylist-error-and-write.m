@@ -39,6 +39,7 @@ static void testWriteInvalidErrorsAndAutorelease(void)
 {
     NSObject *nonPlist = [[[NSObject alloc] init] autorelease];
     NSDictionary *invalidDict = [NSDictionary dictionaryWithObject:nonPlist forKey:@"bad"];
+    NSDictionary *validDict = [NSDictionary dictionaryWithObject:@"v" forKey:@"k"];
 
     // 1. dataWithPropertyList: with invalid object
     NSAutoreleasePool *p1 = [[NSAutoreleasePool alloc] init];
@@ -53,7 +54,6 @@ static void testWriteInvalidErrorsAndAutorelease(void)
     // 2. dataWithPropertyList: with unsupported OpenStep format
     NSAutoreleasePool *p2 = [[NSAutoreleasePool alloc] init];
     NSError *err2 = nil;
-    NSDictionary *validDict = [NSDictionary dictionaryWithObject:@"v" forKey:@"k"];
     NSData *d2 = [NSPropertyListSerialization dataWithPropertyList:validDict
                                                             format:NSPropertyListOpenStepFormat
                                                            options:0
