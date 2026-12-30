@@ -158,7 +158,8 @@ static void testWriteInvalidErrorsAndAutorelease(void)
 
 static void testReadErrorsAndAutorelease(void)
 {
-    NSData *corrupt = [NSData dataWithBytes:"not-a-plist" length:11];
+    const char badBytes[] = "{ unclosed = ;";
+    NSData *corrupt = [NSData dataWithBytes:badBytes length:sizeof(badBytes) - 1];
 
     // 1. propertyListWithData: corrupt data
     NSAutoreleasePool *p1 = [[NSAutoreleasePool alloc] init];
@@ -256,7 +257,8 @@ static void testLegacyAndSuccessPaths(void)
 
     NSAutoreleasePool *pLegacy = [[NSAutoreleasePool alloc] init];
     NSString *corruptDesc = nil;
-    id corruptDecoded = [NSPropertyListSerialization propertyListFromData:[NSData dataWithBytes:"bad" length:3]
+    const char badLegacy[] = "{ unclosed = ;";
+    id corruptDecoded = [NSPropertyListSerialization propertyListFromData:[NSData dataWithBytes:badLegacy length:sizeof(badLegacy) - 1]
                                                          mutabilityOption:NSPropertyListImmutable
                                                                    format:NULL
                                                          errorDescription:&corruptDesc];
