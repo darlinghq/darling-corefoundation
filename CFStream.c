@@ -978,13 +978,19 @@ static CFErrorRef _CFStreamCopyError(struct _CFStream *stream) {
 }
 
 CF_EXPORT CFErrorRef CFReadStreamCopyError(CFReadStreamRef stream) {
-    CF_OBJC_FUNCDISPATCHV(__kCFReadStreamTypeID, CFErrorRef, (NSInputStream *)stream, streamError);
+    if (CF_IS_OBJC(__kCFReadStreamTypeID, stream)) {
+        CFErrorRef err = (CFErrorRef)CF_OBJC_CALLV((NSInputStream *)stream, streamError);
+        return err ? (CFErrorRef)CFRetain(err) : NULL;
+    }
     return _CFStreamCopyError((struct _CFStream *)stream);
 }
 
 CF_EXPORT CFErrorRef CFWriteStreamCopyError(CFWriteStreamRef stream) {
+    if (CF_IS_OBJC(__kCFWriteStreamTypeID, stream)) {
+        CFErrorRef err = (CFErrorRef)CF_OBJC_CALLV((NSOutputStream *)stream, streamError);
+        return err ? (CFErrorRef)CFRetain(err) : NULL;
+    }
     return _CFStreamCopyError((struct _CFStream *)stream);
-    CF_OBJC_FUNCDISPATCHV(__kCFWriteStreamTypeID, CFErrorRef, (NSOutputStream *)stream, streamError);
 }
 
 CF_PRIVATE Boolean _CFStreamOpen(struct _CFStream *stream) {
@@ -1128,12 +1134,19 @@ CFIndex CFReadStreamRead(CFReadStreamRef readStream, UInt8 *buffer, CFIndex buff
 }
 
 CF_EXPORT const UInt8 *CFReadStreamGetBuffer(CFReadStreamRef readStream, CFIndex maxBytesToRead, CFIndex *numBytesRead) {
+    CFIndex localNumBytesRead = 0;
+    if (numBytesRead == NULL) {
+        numBytesRead = &localNumBytesRead;
+    }
     if (CF_IS_OBJC(__kCFReadStreamTypeID, readStream)) {
         uint8_t *bufPtr = NULL;
-        Boolean gotBytes = (Boolean) CF_OBJC_CALLV((NSInputStream *)readStream, getBuffer:&bufPtr length:(NSUInteger *)numBytesRead);
-        if(gotBytes) {
+        NSUInteger gotLen = 0;
+        Boolean gotBytes = (Boolean) CF_OBJC_CALLV((NSInputStream *)readStream, getBuffer:&bufPtr length:&gotLen);
+        if (gotBytes) {
+            *numBytesRead = (CFIndex)gotLen;
             return (const UInt8 *)bufPtr;
         } else {
+            *numBytesRead = 0;
             return NULL;
         }
     }
@@ -1270,12 +1283,18 @@ CF_PRIVATE CFTypeRef _CFStreamCopyProperty(struct _CFStream *stream, CFStringRef
 }
 
 CF_EXPORT CFTypeRef CFReadStreamCopyProperty(CFReadStreamRef stream, CFStringRef propertyName) {
-    CF_OBJC_FUNCDISPATCHV(__kCFReadStreamTypeID, CFTypeRef, (NSInputStream *)stream, propertyForKey:(NSString *)propertyName);
+    if (CF_IS_OBJC(__kCFReadStreamTypeID, stream)) {
+        CFTypeRef prop = (CFTypeRef)CF_OBJC_CALLV((NSInputStream *)stream, propertyForKey:(NSString *)propertyName);
+        return prop ? CFRetain(prop) : NULL;
+    }
     return _CFStreamCopyProperty((struct _CFStream *)stream, propertyName);
 }
 
 CF_EXPORT CFTypeRef CFWriteStreamCopyProperty(CFWriteStreamRef stream, CFStringRef propertyName) {
-    CF_OBJC_FUNCDISPATCHV(__kCFWriteStreamTypeID, CFTypeRef, (NSOutputStream *)stream, propertyForKey:(NSString *)propertyName);
+    if (CF_IS_OBJC(__kCFWriteStreamTypeID, stream)) {
+        CFTypeRef prop = (CFTypeRef)CF_OBJC_CALLV((NSOutputStream *)stream, propertyForKey:(NSString *)propertyName);
+        return prop ? CFRetain(prop) : NULL;
+    }
     return _CFStreamCopyProperty((struct _CFStream *)stream, propertyName);
 }
 
