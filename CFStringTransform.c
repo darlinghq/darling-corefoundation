@@ -90,7 +90,6 @@ static void _CFStringTransformCopy(UReplaceable *rep, int32_t start, int32_t lim
 }
 
 static inline UTransliterator *utrans_find(CFStringRef transform, UTransDirection dir, UErrorCode *error) {
-    UEnumeration *uenum = NULL;
     UTransliterator *trans = NULL;
     // Transforms that have no ICU transliterator of their own. ICU's "Any-Remove" deletes every character and its
     // "Accents-Any" is a notation for typing accents. ICU's "Any-Name" names every character; the CoreFoundation
@@ -118,75 +117,45 @@ static inline UTransliterator *utrans_find(CFStringRef transform, UTransDirectio
         *error = U_ZERO_ERROR;
         trans = NULL;
     }
-    do {
-        uenum = utrans_openIDs(error);
-        if (U_FAILURE(*error)) {
-            fprintf(stderr, "%s\n", u_errorName(*error));
+    // The other constants stand for transforms of ICU. Everything else is an ICU transform ID already: a name, or several
+    // with filters, separated by semicolons.
+    static const struct {
+        const CFStringRef *constant;
+        CFStringRef identifier;
+    } identifiers[] = {
+        { &kCFStringTransformToLatin, CFSTR("Any-Latin") },
+        { &kCFStringTransformFullwidthHalfwidth, CFSTR("Fullwidth-Halfwidth") },
+        { &kCFStringTransformLatinKatakana, CFSTR("Latin-Katakana") },
+        { &kCFStringTransformLatinHiragana, CFSTR("Latin-Hiragana") },
+        { &kCFStringTransformHiraganaKatakana, CFSTR("Hiragana-Katakana") },
+        { &kCFStringTransformMandarinLatin, CFSTR("Han-Latin") },
+        { &kCFStringTransformLatinHangul, CFSTR("Latin-Hangul") },
+        { &kCFStringTransformLatinArabic, CFSTR("Latin-Arabic") },
+        { &kCFStringTransformLatinHebrew, CFSTR("Latin-Hebrew") },
+        { &kCFStringTransformLatinThai, CFSTR("Latin-Thai") },
+        { &kCFStringTransformLatinCyrillic, CFSTR("Latin-Cyrillic") },
+        { &kCFStringTransformLatinGreek, CFSTR("Latin-Greek") },
+        { &kCFStringTransformToXMLHex, CFSTR("Any-Hex/XML") },
+        { &kCFStringTransformToUnicodeName, CFSTR("Any-Name") },
+    };
+    CFStringRef identifier = transform;
+    for (size_t i = 0; i < sizeof(identifiers) / sizeof(identifiers[0]); i++) {
+        if (CFEqual(transform, *identifiers[i].constant)) {
+            identifier = identifiers[i].identifier;
             break;
         }
-
-        int32_t count = uenum_count(uenum, error);
-        if (U_FAILURE(*error)) {
-            fprintf(stderr, "%s\n", u_errorName(*error));
-            break;
-        }
-        int32_t trans_idx = 0;
-        while (trans_idx < count && trans == NULL) {
-            int32_t idLen = 0;
-            const UChar *uid = uenum_unext(uenum, &idLen, error);
-            if (U_FAILURE(*error)) {
-                fprintf(stderr, "%s\n", u_errorName(*error));
-                break;
-            }
-            // this seems rather unlikely since we should have already broken
-            // by the trans_idx exceeding the count
-            if (uid == NULL) {
-                break;
-            }
-
-            CFStringRef name = CFStringCreateWithCharactersNoCopy(kCFAllocatorDefault, uid, idLen, kCFAllocatorNull);
-            // It would have been nice if these stirng constants were actually defined somewhere in icu, but sadly they are runtime metadata...
-            if ((CFEqual(name, CFSTR("Any-Latin")) && CFEqual(transform, kCFStringTransformToLatin)) ||
-                (CFEqual(name, CFSTR("Latin-Katakana")) && CFEqual(transform, kCFStringTransformLatinKatakana)) ||
-                (CFEqual(name, CFSTR("Latin-Hiragana")) && CFEqual(transform, kCFStringTransformLatinHiragana)) ||
-                (CFEqual(name, CFSTR("Hiragana-Katakana")) && CFEqual(transform, kCFStringTransformHiraganaKatakana)) ||
-                (CFEqual(name, CFSTR("Latin-Hangul")) && CFEqual(transform, kCFStringTransformLatinHangul)) ||
-                (CFEqual(name, CFSTR("Latin-Arabic")) && CFEqual(transform, kCFStringTransformLatinArabic)) ||
-                (CFEqual(name, CFSTR("Latin-Hebrew")) && CFEqual(transform, kCFStringTransformLatinHebrew)) ||
-                (CFEqual(name, CFSTR("Latin-Thai")) && CFEqual(transform, kCFStringTransformLatinThai)) ||
-                (CFEqual(name, CFSTR("Latin-Cyrillic")) && CFEqual(transform, kCFStringTransformLatinCyrillic)) ||
-                (CFEqual(name, CFSTR("Latin-Greek")) && CFEqual(transform, kCFStringTransformLatinGreek)) ||
-                (CFEqual(name, CFSTR("Any-Hex/XML")) && CFEqual(transform, kCFStringTransformToXMLHex)) ||
-                (CFEqual(name, CFSTR("Any-Name")) && CFEqual(transform, kCFStringTransformToUnicodeName))) {
-                trans = utrans_openU(uid, idLen, dir, NULL, 0, NULL, error);
-            }
-            CFRelease(name);
-            trans_idx++;
-        }
-    } while (0);
-
-    if (uenum != NULL) {
-        uenum_reset(uenum, error);
-        uenum_close(uenum);
     }
-
-    if (trans == NULL && (CFEqual(transform, kCFStringTransformStripCombiningMarks) ||
-                          CFEqual(transform, kCFStringTransformToLatin) ||
-                          CFEqual(transform, kCFStringTransformLatinKatakana) ||
-                          CFEqual(transform, kCFStringTransformLatinHiragana) ||
-                          CFEqual(transform, kCFStringTransformHiraganaKatakana) ||
-                          CFEqual(transform, kCFStringTransformLatinHangul) ||
-                          CFEqual(transform, kCFStringTransformLatinArabic) ||
-                          CFEqual(transform, kCFStringTransformLatinHebrew) ||
-                          CFEqual(transform, kCFStringTransformLatinCyrillic) ||
-                          CFEqual(transform, kCFStringTransformLatinGreek) ||
-                          CFEqual(transform, kCFStringTransformToXMLHex) ||
-                          CFEqual(transform, kCFStringTransformToUnicodeName) ||
-                          CFEqual(transform, kCFStringTransformStripDiacritics))) {
-        static __CFOnceToken once = 0L;
-        CF_ONCE_BEGIN(once)
-            fprintf(stderr, "Unable to find transliterators in icu data: likely this is from not including the Transliterators section in building your icu.dat file");
-        CF_ONCE_END(once);
+    CFIndex length = CFStringGetLength(identifier);
+    if (length > 0 && length <= INT32_MAX) {
+        UChar *text = malloc(length * sizeof(UChar));
+        if (text != NULL) {
+            CFStringGetCharacters(identifier, CFRangeMake(0, length), (UniChar *)text);
+            trans = utrans_openU(text, (int32_t)length, dir, NULL, 0, NULL, error);
+            if (U_FAILURE(*error)) {
+                trans = NULL;
+            }
+            free(text);
+        }
     }
 
     return trans;
@@ -231,14 +200,9 @@ Boolean CFStringTransform(CFMutableStringRef string, CFRange *range, CFStringRef
         utrans_close(trans);
     }
 
-    if (range != NULL) {
-        if (success) {
-            range->location = start;
-            range->length = limit - start;
-        } else {
-            range->location = kCFNotFound;
-            range->length = 0;
-        }
+    if (range != NULL && success) {
+        range->location = start;
+        range->length = limit - start;
     }
 
     return success;
