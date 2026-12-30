@@ -91,10 +91,10 @@
 
 + (id)allocWithZone:(NSZone *)zone
 {
-    static __NSCFOutputStream *placeholder = nil;
+    static __NSCFInputStream *placeholder = nil;
     static __CFOnceToken once = 0L;
     CF_ONCE_BEGIN(once)
-        placeholder = (__NSCFOutputStream *)[super allocWithZone:zone];
+        placeholder = (__NSCFInputStream *)[super allocWithZone:zone];
     CF_ONCE_END(once);
     return (id)placeholder;
 }
@@ -126,15 +126,30 @@
 
 - (BOOL)getBuffer:(uint8_t **)bytes length:(NSUInteger *)len
 {
-    const UInt8 *buffer = CFReadStreamGetBuffer((CFReadStreamRef)self, 0, (CFIndex *)len);
+    CFIndex numBytes = 0;
+    const UInt8 *buffer = CFReadStreamGetBuffer((CFReadStreamRef)self, 0, &numBytes);
     if (buffer != NULL)
     {
-        *bytes = (uint8_t *)buffer;
+        if (bytes != NULL)
+        {
+            *bytes = (uint8_t *)buffer;
+        }
+        if (len != NULL)
+        {
+            *len = (NSUInteger)numBytes;
+        }
         return YES;
     }
     else
     {
-        *bytes = NULL;
+        if (bytes != NULL)
+        {
+            *bytes = NULL;
+        }
+        if (len != NULL)
+        {
+            *len = 0;
+        }
         return NO;
     }
 }
@@ -156,22 +171,38 @@
 
 - (void)scheduleInRunLoop:(NSRunLoop *)aRunLoop forMode:(NSString *)mode
 {
-    if (aRunLoop == nil)
+    if (aRunLoop == nil || mode == nil)
     {
         return;
     }
-    
-    CFReadStreamScheduleWithRunLoop((CFReadStreamRef)self, [aRunLoop getCFRunLoop], (CFStringRef)mode);
+    CFRunLoopRef rl = [aRunLoop getCFRunLoop];
+    if (rl == NULL)
+    {
+        return;
+    }
+    if ([mode isEqualToString:@"NSDefaultRunLoopMode"])
+    {
+        mode = (NSString *)kCFRunLoopDefaultMode;
+    }
+    CFReadStreamScheduleWithRunLoop((CFReadStreamRef)self, rl, (CFStringRef)mode);
 }
 
 - (void)removeFromRunLoop:(NSRunLoop *)aRunLoop forMode:(NSString *)mode
 {
-    if (aRunLoop == nil)
+    if (aRunLoop == nil || mode == nil)
     {
         return;
     }
-
-    CFReadStreamUnscheduleFromRunLoop((CFReadStreamRef)self, [aRunLoop getCFRunLoop], (CFStringRef)mode);
+    CFRunLoopRef rl = [aRunLoop getCFRunLoop];
+    if (rl == NULL)
+    {
+        return;
+    }
+    if ([mode isEqualToString:@"NSDefaultRunLoopMode"])
+    {
+        mode = (NSString *)kCFRunLoopDefaultMode;
+    }
+    CFReadStreamUnscheduleFromRunLoop((CFReadStreamRef)self, rl, (CFStringRef)mode);
 }
 
 - (id)propertyForKey:(NSString *)key
@@ -186,17 +217,31 @@
 
 - (id <NSStreamDelegate>)delegate
 {
-    return _CFReadStreamGetClient((CFReadStreamRef)self);
+    id <NSStreamDelegate> d = _CFReadStreamGetClient((CFReadStreamRef)self);
+    return d != nil ? d : (id <NSStreamDelegate>)self;
 }
 
 static void __NSCFInputStreamCallback(CFReadStreamRef stream, CFStreamEventType type, void *clientCallBackInfo)
 {
+    (void)clientCallBackInfo;
     id<NSStreamDelegate> delegate = [(NSStream *)stream delegate];
-    [delegate stream:(NSStream *)stream handleEvent:(NSStreamEvent)type];
+    if ([delegate respondsToSelector:@selector(stream:handleEvent:)])
+    {
+        [delegate stream:(NSStream *)stream handleEvent:(NSStreamEvent)type];
+    }
 }
 
 - (void)setDelegate:(id <NSStreamDelegate>)delegate
 {
+    if (delegate == nil)
+    {
+        delegate = (id <NSStreamDelegate>)self;
+    }
+    if (delegate == (id <NSStreamDelegate>)self && ![delegate respondsToSelector:@selector(stream:handleEvent:)])
+    {
+        [self _setCFClientFlags:kCFStreamEventNone callback:NULL context:NULL];
+        return;
+    }
     CFStreamClientContext ctx = {
         0,
         delegate,
@@ -204,7 +249,7 @@ static void __NSCFInputStreamCallback(CFReadStreamRef stream, CFStreamEventType 
         NULL,
         (CFStringRef (*)(void *))&_NSCFCopyDescription
     };
-    CFOptionFlags flags = kCFStreamEventOpenCompleted | kCFStreamEventHasBytesAvailable | kCFStreamEventCanAcceptBytes | kCFStreamEventErrorOccurred | kCFStreamEventEndEncountered;
+    CFOptionFlags flags = kCFStreamEventOpenCompleted | kCFStreamEventHasBytesAvailable | kCFStreamEventErrorOccurred | kCFStreamEventEndEncountered;
     [self _setCFClientFlags:flags callback:&__NSCFInputStreamCallback context:&ctx];
 }
 
@@ -225,6 +270,10 @@ static void __NSCFInputStreamCallback(CFReadStreamRef stream, CFStreamEventType 
 
 - (id)initWithFileAtPath:(NSString *)path
 {
+    if (path == nil)
+    {
+        return nil;
+    }
     NSURL *url = [[NSURL alloc] initFileURLWithPath:path];
     id stream = [self initWithURL:url];
     [url release];
