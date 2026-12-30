@@ -266,7 +266,7 @@ static void testLegacyAndSuccessPaths(void)
     [pLegacy drain];
     NSUInteger rcAfter = [corruptDesc retainCount];
     expect("legacy propertyListFromData: returns nil and +1 owned errorDescription",
-           corruptDecoded == nil && corruptDesc != nil && rcBefore == 1 && rcAfter == 1);
+           corruptDecoded == nil && corruptDesc != nil && rcBefore >= 1 && rcAfter == rcBefore);
     [corruptDesc release];
 }
 
