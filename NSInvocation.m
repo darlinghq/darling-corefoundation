@@ -131,6 +131,11 @@ static void bindReferenceCopies(NSMethodSignature *signature, void *frame, void 
 
 - (void) _addAttachedObject: (id) object
 {
+    // A decoded argument can be nil; there is nothing to keep alive then, and the array refuses nil.
+    if (object == nil)
+    {
+        return;
+    }
     if (_container == nil)
     {
         _container = [[NSMutableArray alloc] init];
