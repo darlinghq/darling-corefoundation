@@ -271,25 +271,29 @@ static UniChar __CFNumberFormatterNormalizeCharacter(UniChar c) {
 /* Attempt to match the unimplemented lenient parsing behavior described at http://www.unicode.org/reports/tr35/#Lenient_Parsing -- specifically any whitespace is ignored that does not exist between two letters or two numbers, and no-break spaces map to spaces. */
 static CFStringRef __CFNumberFormatterCreateCompressedString(CFStringRef inString, Boolean isFormat, CFRange *rangep) {
     if (!inString) return NULL;
-    CFRange range = { 0, 0 };
+    CFIndex strLen = CFStringGetLength(inString);
+    CFRange range = { 0, strLen };
     if (rangep) {
-	range = *rangep;
-    } else {
-	range.length = CFStringGetLength(inString);
+        range = *rangep;
+        if (range.location < 0 || range.length < 0 || range.location > strLen || range.length > strLen - range.location) {
+            return CFStringCreateCopy(kCFAllocatorSystemDefault, CFSTR(""));
+        }
     }
     CFMutableStringRef outString = CFStringCreateMutable(kCFAllocatorSystemDefault, 0);
+    if (NULL == outString) return NULL;
     CFCharacterSetRef letters = CFCharacterSetGetPredefined(kCFCharacterSetLetter);
     CFCharacterSetRef numbers = CFCharacterSetGetPredefined(kCFCharacterSetDecimalDigit);
     UniChar prevCh = 0, nextCh = 0;
     Boolean inQuote = false;
-    for (CFIndex in_idx = range.location; in_idx < range.location + range.length; in_idx++) {
+    CFIndex rangeEnd = range.location + range.length;
+    for (CFIndex in_idx = range.location; in_idx < rangeEnd; in_idx++) {
         UniChar ch = __CFNumberFormatterNormalizeCharacter(CFStringGetCharacterAtIndex(inString, in_idx));
-	nextCh = (in_idx+1 < range.length) ? CFStringGetCharacterAtIndex(inString, in_idx+1) : 0;
-	if (isFormat && ch == '\'') inQuote = !inQuote;
-	if (inQuote || ch != ' ' || (CFCharacterSetIsCharacterMember(letters, prevCh) && CFCharacterSetIsCharacterMember(letters, nextCh)) || (CFCharacterSetIsCharacterMember(numbers, prevCh) && CFCharacterSetIsCharacterMember(numbers, nextCh))) {
-	    CFStringAppendCharacters(outString, &ch, 1);
-	    prevCh = ch;
-	}
+        nextCh = (in_idx + 1 < rangeEnd) ? CFStringGetCharacterAtIndex(inString, in_idx + 1) : 0;
+        if (isFormat && ch == '\'') inQuote = !inQuote;
+        if (inQuote || ch != ' ' || (CFCharacterSetIsCharacterMember(letters, prevCh) && CFCharacterSetIsCharacterMember(letters, nextCh)) || (CFCharacterSetIsCharacterMember(numbers, prevCh) && CFCharacterSetIsCharacterMember(numbers, nextCh))) {
+            CFStringAppendCharacters(outString, &ch, 1);
+            prevCh = ch;
+        }
     }
     return outString;
 }
@@ -297,18 +301,21 @@ static CFStringRef __CFNumberFormatterCreateCompressedString(CFStringRef inStrin
 // Should not be called for rule-based ICU formatters; not supported
 static void __CFNumberFormatterApplySymbolPrefs(const void *key, const void *value, void *context) {
     if (CFGetTypeID(key) == CFStringGetTypeID() && CFGetTypeID(value) == CFStringGetTypeID()) {
-	CFNumberFormatterRef formatter = (CFNumberFormatterRef)context;
-	UNumberFormatSymbol sym = (UNumberFormatSymbol)CFStringGetIntValue((CFStringRef)key);
-	CFStringRef item = (CFStringRef)value;
-	CFIndex item_cnt = CFStringGetLength(item);
-	STACK_BUFFER_DECL(UChar, item_buffer, item_cnt);
-	UChar *item_ustr = (UChar *)CFStringGetCharactersPtr(item);
-	if (NULL == item_ustr) {
-	    CFStringGetCharacters(item, CFRangeMake(0, __CFMin(BUFFER_SIZE, item_cnt)), (UniChar *)item_buffer);
-	    item_ustr = item_buffer;
-	}
-	UErrorCode status = U_ZERO_ERROR;
-	__cficu_unum_setSymbol(formatter->_nf, sym, item_ustr, item_cnt, &status);
+        CFNumberFormatterRef formatter = (CFNumberFormatterRef)context;
+        UNumberFormatSymbol sym = (UNumberFormatSymbol)CFStringGetIntValue((CFStringRef)key);
+        CFStringRef item = (CFStringRef)value;
+        CFIndex item_cnt = CFStringGetLength(item);
+        if (item_cnt > BUFFER_SIZE) item_cnt = BUFFER_SIZE;
+        UChar item_buffer[BUFFER_SIZE];
+        const UChar *item_ustr = (const UChar *)CFStringGetCharactersPtr(item);
+        if (NULL == item_ustr) {
+            if (item_cnt > 0) {
+                CFStringGetCharacters(item, CFRangeMake(0, item_cnt), (UniChar *)item_buffer);
+            }
+            item_ustr = item_buffer;
+        }
+        UErrorCode status = U_ZERO_ERROR;
+        __cficu_unum_setSymbol(formatter->_nf, sym, item_ustr, (int32_t)item_cnt, &status);
    }
 }
 
@@ -317,15 +324,28 @@ static UErrorCode __CFNumberFormatterApplyPattern(CFNumberFormatterRef formatter
     if (kCFNumberFormatterSpellOutStyle == formatter->_style) return U_UNSUPPORTED_ERROR;
     if (kCFNumberFormatterOrdinalStyle == formatter->_style) return U_UNSUPPORTED_ERROR;
     if (kCFNumberFormatterDurationStyle == formatter->_style) return U_UNSUPPORTED_ERROR;
+    if (NULL == pattern) return U_ILLEGAL_ARGUMENT_ERROR;
     CFIndex cnt = CFStringGetLength(pattern);
-    STACK_BUFFER_DECL(UChar, ubuffer, cnt);
+    if (cnt > INT32_MAX / (CFIndex)sizeof(UChar)) return U_ILLEGAL_ARGUMENT_ERROR;
+    UChar stack_buf[BUFFER_SIZE];
+    UChar *heap_buf = NULL;
     const UChar *ustr = (const UChar *)CFStringGetCharactersPtr(pattern);
     if (NULL == ustr) {
-	CFStringGetCharacters(pattern, CFRangeMake(0, cnt), (UniChar *)ubuffer);
-	ustr = ubuffer;
+        if (cnt <= BUFFER_SIZE) {
+            if (cnt > 0) {
+                CFStringGetCharacters(pattern, CFRangeMake(0, cnt), (UniChar *)stack_buf);
+            }
+            ustr = stack_buf;
+        } else {
+            heap_buf = (UChar *)CFAllocatorAllocate(kCFAllocatorSystemDefault, sizeof(UChar) * cnt, 0);
+            if (NULL == heap_buf) return U_MEMORY_ALLOCATION_ERROR;
+            CFStringGetCharacters(pattern, CFRangeMake(0, cnt), (UniChar *)heap_buf);
+            ustr = heap_buf;
+        }
     }
     UErrorCode status = U_ZERO_ERROR;
-    __cficu_unum_applyPattern(formatter->_nf, false, ustr, cnt, NULL, &status);
+    __cficu_unum_applyPattern(formatter->_nf, false, ustr, (int32_t)cnt, NULL, &status);
+    if (heap_buf) CFAllocatorDeallocate(kCFAllocatorSystemDefault, heap_buf);
 
     // __cficu_unum_applyPattern() may have magically changed other attributes based on
     // the contents of the format string; we simply expose that ICU behavior, except
@@ -423,8 +443,8 @@ void CFNumberFormatterSetFormat(CFNumberFormatterRef formatter, CFStringRef form
                 multiplier = 1.0;           \
             }                               \
         }                                   \
-        if (modf(multiplier, &dummy) < FLT_EPSILON) {   \
-            multiplier = floor(multiplier);             \
+        if (fabs(modf(multiplier, &dummy)) < FLT_EPSILON) {   \
+            multiplier = trunc(multiplier);             \
         }
 
 CFStringRef CFNumberFormatterCreateStringWithNumber(CFAllocatorRef allocator, CFNumberFormatterRef formatter, CFNumberRef number) {
@@ -448,10 +468,18 @@ CFStringRef CFNumberFormatterCreateStringWithNumber(CFAllocatorRef allocator, CF
 	status = U_ZERO_ERROR;						\
 	used = FUNC(formatter->_nf, value, ubuffer + 1, cnt, NULL, &status); \
 	if (status == U_BUFFER_OVERFLOW_ERROR || cnt < used) {		\
-	    cnt = used + 1 + 1;						\
-	    ustr = (UChar *)CFAllocatorAllocate(kCFAllocatorSystemDefault, sizeof(UChar) * cnt, 0); \
-	    status = U_ZERO_ERROR;					\
-	    used = FUNC(formatter->_nf, value, ustr + 1, cnt, NULL, &status); \
+	    if (used < 0 || used > (INT32_MAX / (int32_t)sizeof(UChar)) - 2) { \
+		status = U_MEMORY_ALLOCATION_ERROR;			\
+	    } else {							\
+		cnt = used + 1;						\
+		ustr = (UChar *)CFAllocatorAllocate(kCFAllocatorSystemDefault, sizeof(UChar) * (cnt + 1), 0); \
+		if (NULL == ustr) {					\
+		    status = U_MEMORY_ALLOCATION_ERROR;			\
+		} else {						\
+		    status = U_ZERO_ERROR;				\
+		    used = FUNC(formatter->_nf, value, ustr + 1, (int32_t)cnt, NULL, &status); \
+		}							\
+	    }								\
 	}
 
 #define FORMAT_INT(T, FUN)                                                   \
@@ -467,11 +495,19 @@ CFStringRef CFNumberFormatterCreateStringWithNumber(CFAllocatorRef allocator, CF
         status = U_ZERO_ERROR;                                      \
         used = __cficu_unum_formatDecimal(formatter->_nf, buffer, strlen(buffer), ubuffer + 1, BUFFER_SIZE, NULL, &status);     \
         if (status == U_BUFFER_OVERFLOW_ERROR || cnt < used) {      \
-            cnt = used + 1 + 1;                                         \
-            ustr = (UChar *)CFAllocatorAllocate(kCFAllocatorSystemDefault, sizeof(UChar) * cnt, 0);                 \
-            status = U_ZERO_ERROR;                                  \
-            used = __cficu_unum_formatDecimal(formatter->_nf, buffer, strlen(buffer), ustr + 1, cnt, NULL, &status);            \
-        }                                                           \
+            if (used < 0 || used > (INT32_MAX / (int32_t)sizeof(UChar)) - 2) { \
+                status = U_MEMORY_ALLOCATION_ERROR;                 \
+            } else {                                                \
+                cnt = used + 1;                                     \
+                ustr = (UChar *)CFAllocatorAllocate(kCFAllocatorSystemDefault, sizeof(UChar) * (cnt + 1), 0); \
+                if (NULL == ustr) {                                 \
+                    status = U_MEMORY_ALLOCATION_ERROR;             \
+                } else {                                            \
+                    status = U_ZERO_ERROR;                          \
+                    used = __cficu_unum_formatDecimal(formatter->_nf, buffer, strlen(buffer), ustr + 1, (int32_t)cnt, NULL, &status); \
+                }                                                   \
+            }                                                       \
+        }
 
 CFStringRef CFNumberFormatterCreateStringWithValue(CFAllocatorRef allocator, CFNumberFormatterRef formatter, CFNumberType numberType, const void *valuePtr) {
     if (allocator == NULL) allocator = __CFGetDefaultAllocator();
@@ -559,7 +595,8 @@ CFNumberRef CFNumberFormatterCreateNumberFromString(CFAllocatorRef allocator, CF
     __CFGenericValidateType(formatter, CFNumberFormatterGetTypeID());
     __CFGenericValidateType(string, CFStringGetTypeID());
     char buffer[16] __attribute__ ((aligned (8)));
-    CFRange r = rangep ? *rangep : CFRangeMake(0, CFStringGetLength(string));
+    CFRange origRange = rangep ? *rangep : CFRangeMake(0, CFStringGetLength(string));
+    CFRange r = origRange;
     CFNumberRef multiplierRef = formatter->_multiplier;
     formatter->_multiplier = NULL;
     Boolean b = CFNumberFormatterGetValueFromString(formatter, string, &r, kCFNumberSInt64Type, buffer);
@@ -577,57 +614,78 @@ CFNumberRef CFNumberFormatterCreateNumberFromString(CFAllocatorRef allocator, CF
                 multiplier = 1.0;
             }
             double dummy;
-            if (llabs(tmp) < fabs(multiplier)) {
+            uint64_t absTmp = (tmp < 0) ? (0ULL - (uint64_t)tmp) : (uint64_t)tmp;
+            double absMult = fabs(multiplier);
+            if (!isfinite(multiplier) || absMult < 1.0) {
                 passedMultiplier = false;
-            } else if (fabs(multiplier) < 1.0) { // We can't handle this math yet
+            } else if (tmp == 0) {
+                *(int64_t *)buffer = 0;
+            } else if ((double)absTmp < absMult) {
                 passedMultiplier = false;
             } else if (modf(multiplier, &dummy) == 0.0) { // multiplier is an integer
-                int64_t imult = (int64_t)multiplier;
-                int64_t rem = tmp % imult;
-                if (rem != 0) passedMultiplier = false;
-                if (passedMultiplier) {
-                    tmp = tmp / imult;
-                    *(int64_t *)buffer = tmp;
+                if (absMult >= -(double)INT64_MIN) {
+                    if (tmp == INT64_MIN && multiplier == -9223372036854775808.0) {
+                        *(int64_t *)buffer = 1;
+                    } else if (tmp == INT64_MIN && multiplier == 9223372036854775808.0) {
+                        *(int64_t *)buffer = -1;
+                    } else {
+                        passedMultiplier = false;
+                    }
+                } else {
+                    int64_t imult = (int64_t)multiplier;
+                    if (tmp == INT64_MIN && imult == -1) {
+                        passedMultiplier = false;
+                    } else if (tmp % imult != 0) {
+                        passedMultiplier = false;
+                    } else {
+                        *(int64_t *)buffer = tmp / imult;
+                    }
                 }
-            } else if (multiplier == -1.0) { // simple
-                tmp = tmp * -1;
-                *(int64_t *)buffer = tmp;
-            } else if (multiplier != 1.0) {
-                // First, throw away integer multiples of the multiplier to
-                // bring the value down to less than 2^53, so that we can
-                // cast it to double without losing any precision, important
-                // for the "remainder is zero" test.
-                // Find power of two which, when multiplier is multiplied by it,
-                // results in an integer value. pwr will be <= 52 since multiplier
-                // is at least 1.
+            } else {
+                // Non-integer multiplier with |multiplier| >= 1.0; reduce magnitude to < 2^53.
+                Boolean negResult = (tmp < 0) != (multiplier < 0);
                 int pwr = 0;
-                double intgrl;
-                while (modf(scalbn(multiplier, pwr), &intgrl) != 0.0) pwr++;
-                int64_t i2 = (int64_t)intgrl;
-                // scale pwr and i2 up to a reasonably large value so the next loop doesn't take forever
-                while (llabs(i2) < (1LL << 50)) { i2 *= 2; pwr++; }
-                int64_t cnt = 0;
-                while ((1LL << 53) <= llabs(tmp)) {
-		    // subtract (multiplier * 2^pwr) each time
-                    tmp -= i2; // move tmp toward zero
-                    cnt += (1LL << pwr); // remember how many 2^pwr we subtracted
-                }
-                // If the integer is less than 2^53, there is no loss
-                // in converting it to double, so we can just do the
-                // direct operation now.
-                double rem = fmod((double)tmp, multiplier);
-                if (rem != 0.0) passedMultiplier = false;
-                if (passedMultiplier) {
-		    // The original tmp, which we need to divide by multiplier, is at this point:
-                    //   tmp + k * 2^n * multiplier, where k is the number of loop iterations
-                    // That original value needs to be divided by multiplier and put back in the
-                    // buffer.  Noting that k * 2^n == cnt, and after some algebra, we have:
-                    tmp = (int64_t)((double)tmp / multiplier) + cnt;
-                    *(int64_t *)buffer = tmp;
+                double intgrl = 0.0;
+                while (pwr < 53 && modf(scalbn(absMult, pwr), &intgrl) != 0.0) pwr++;
+                if (modf(scalbn(absMult, pwr), &intgrl) != 0.0 || intgrl >= (double)(1ULL << 62)) {
+                    passedMultiplier = false;
+                } else {
+                    uint64_t u2 = (uint64_t)intgrl;
+                    while (u2 < (1ULL << 50) && pwr < 62) { u2 *= 2; pwr++; }
+                    uint64_t cnt = 0;
+                    while ((1ULL << 53) <= absTmp) {
+                        if (u2 == 0 || u2 > absTmp) {
+                            passedMultiplier = false;
+                            break;
+                        }
+                        absTmp -= u2;
+                        cnt += (1ULL << pwr);
+                    }
+                    if (passedMultiplier) {
+                        double rem = fmod((double)absTmp, absMult);
+                        if (rem != 0.0) {
+                            passedMultiplier = false;
+                        } else {
+                            uint64_t quot = (uint64_t)((double)absTmp / absMult) + cnt;
+                            if (negResult) {
+                                if (quot > (uint64_t)INT64_MAX + 1ULL) {
+                                    passedMultiplier = false;
+                                } else {
+                                    *(int64_t *)buffer = (int64_t)(0ULL - quot);
+                                }
+                            } else {
+                                if (quot > (uint64_t)INT64_MAX) {
+                                    passedMultiplier = false;
+                                } else {
+                                    *(int64_t *)buffer = (int64_t)quot;
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
-        if (passedMultiplier && ((r.length == CFStringGetLength(string)) || (options & kCFNumberFormatterParseIntegersOnly))) {
+        if (passedMultiplier && ((r.length == origRange.length) || (options & kCFNumberFormatterParseIntegersOnly))) {
             if (rangep) *rangep = r;
 	    return CFNumberCreate(allocator, kCFNumberSInt64Type, buffer);
         }
@@ -642,7 +700,12 @@ CFNumberRef CFNumberFormatterCreateNumberFromString(CFAllocatorRef allocator, CF
 Boolean CFNumberFormatterGetValueFromString(CFNumberFormatterRef formatter, CFStringRef string, CFRange *rangep, CFNumberType numberType, void *valuePtr) {
     __CFGenericValidateType(formatter, CFNumberFormatterGetTypeID());
     __CFGenericValidateType(string, CFStringGetTypeID());
+    CFIndex strLen = CFStringGetLength(string);
+    if (rangep && (rangep->location < 0 || rangep->length < 0 || rangep->location > strLen || rangep->length > strLen - rangep->location)) {
+        return false;
+    }
     CFStringRef stringToParse = formatter->_isLenient ? __CFNumberFormatterCreateCompressedString(string, false, rangep) : (CFStringRef)CFRetain(string);
+    if (NULL == stringToParse) return false;
     CFRange range = {0, 0};
     if(formatter->_isLenient) {
         range.length = CFStringGetLength(stringToParse);
@@ -662,16 +725,20 @@ Boolean CFNumberFormatterGetValueFromString(CFNumberFormatterRef formatter, CFSt
     Boolean isZero = false;
     if (formatter->_zeroSym) {
 	CFStringRef zeroSym = formatter->_isLenient ? __CFNumberFormatterCreateCompressedString(formatter->_zeroSym, false, NULL) : (CFStringRef)CFRetain(formatter->_zeroSym);
-	if (kCFCompareEqualTo == CFStringCompare(stringToParse, zeroSym, 0)) {
-	    isZero = true;
+	if (zeroSym) {
+	    if (kCFCompareEqualTo == CFStringCompareWithOptions(stringToParse, zeroSym, range, 0)) {
+		isZero = true;
+	    }
+	    CFRelease(zeroSym);
 	}
-	CFRelease(zeroSym);
     }
     if (1024 < range.length) range.length = 1024;
     const UChar *ustr = (const UChar *)CFStringGetCharactersPtr(stringToParse);
-    STACK_BUFFER_DECL(UChar, ubuffer, (NULL == ustr) ? range.length : 1);
+    STACK_BUFFER_DECL(UChar, ubuffer, (NULL == ustr && range.length > 0) ? range.length : 1);
     if (NULL == ustr) {
-	CFStringGetCharacters(stringToParse, range, (UniChar *)ubuffer);
+	if (range.length > 0) {
+	    CFStringGetCharacters(stringToParse, range, (UniChar *)ubuffer);
+	}
 	ustr = ubuffer;
     } else if (!formatter->_isLenient) {
 	ustr += range.location;
@@ -702,7 +769,7 @@ Boolean CFNumberFormatterGetValueFromString(CFNumberFormatterRef formatter, CFSt
     int64_t dreti = 0;
     double dretd = 0.0;
     if (isZero) {
-	dpos = rangep ? rangep->length : 0;
+	dpos = (int32_t)range.length;
     } else {
 	char buffer[1024];
         memset(buffer, 0, sizeof(buffer));
@@ -745,7 +812,16 @@ Boolean CFNumberFormatterGetValueFromString(CFNumberFormatterRef formatter, CFSt
         if (!CFNumberGetValue(formatter->_multiplier, kCFNumberFloat64Type, &multiplier)) {
             multiplier = 1.0;
         }
-        dreti = (int64_t)((double)dreti / multiplier); // integer truncation, plus double cast can be lossy for dreti > 2^53
+        if (!isfinite(multiplier) || multiplier == 0.0) {
+            return false;
+        }
+        if (integerOnly) {
+            double scaledInt = (double)dreti / multiplier;
+            if (!isfinite(scaledInt) || scaledInt < (double)INT64_MIN || scaledInt >= -(double)INT64_MIN) {
+                return false;
+            }
+            dreti = (int64_t)scaledInt; // integer truncation, plus double cast can be lossy for dreti > 2^53
+        }
         dretd = dretd / multiplier;
     }
     switch (numberType) {
@@ -808,6 +884,7 @@ void CFNumberFormatterSetProperty(CFNumberFormatterRef formatter, CFStringRef ke
         __CFGenericValidateType(value, CFNumberGetTypeID());
         CFNumberGetValue((CFNumberRef)value, kCFNumberSInt32Type, &n);
         __cficu_unum_setContext(formatter->_nf, n, &status);
+        return;
     }
     if (kCFNumberFormatterSpellOutStyle == formatter->_style && kCFNumberFormatterIsLenientKey != key) return;
     if (kCFNumberFormatterOrdinalStyle == formatter->_style && kCFNumberFormatterIsLenientKey != key) return;
@@ -1228,6 +1305,8 @@ CFTypeRef CFNumberFormatterCopyProperty(CFNumberFormatterRef formatter, CFString
 	if (1) {
 	    return CFNumberCreate(CFGetAllocator(formatter), kCFNumberSInt32Type, &n);
 	}
+    } else if (kCFNumberFormatterUsesCharacterDirectionKey == key) {
+	return CFRetain(formatter->_usesCharacterDirection ? kCFBooleanTrue : kCFBooleanFalse);
     } else {
 	CFAssert3(0, __kCFLogAssertion, "%s(): unknown key %p (%@)", __PRETTY_FUNCTION__, key, key);
     }
@@ -1237,16 +1316,23 @@ CFTypeRef CFNumberFormatterCopyProperty(CFNumberFormatterRef formatter, CFString
 
 Boolean CFNumberFormatterGetDecimalInfoForCurrencyCode(CFStringRef currencyCode, int32_t *defaultFractionDigits, double *roundingIncrement) {
     UChar ubuffer[4];
+    if (NULL == currencyCode) return false;
     __CFGenericValidateType(currencyCode, CFStringGetTypeID());
-    CFAssert1(3 == CFStringGetLength(currencyCode), __kCFLogAssertion, "%s(): currencyCode is not 3 characters", __PRETTY_FUNCTION__);
+    if (3 != CFStringGetLength(currencyCode)) return false;
     CFStringGetCharacters(currencyCode, CFRangeMake(0, 3), (UniChar *)ubuffer);
     ubuffer[3] = 0;
     UErrorCode icuStatus = U_ZERO_ERROR;
-    if (defaultFractionDigits) *defaultFractionDigits = __cficu_ucurr_getDefaultFractionDigits(ubuffer, &icuStatus);
-    if (roundingIncrement) *roundingIncrement = __cficu_ucurr_getRoundingIncrement(ubuffer, &icuStatus);
+    int32_t digits = 0;
+    double inc = 0.0;
+    if (defaultFractionDigits) digits = __cficu_ucurr_getDefaultFractionDigits(ubuffer, &icuStatus);
+    if (roundingIncrement && U_SUCCESS(icuStatus)) inc = __cficu_ucurr_getRoundingIncrement(ubuffer, &icuStatus);
     if (U_FAILURE(icuStatus))
         return false;
-    return (!defaultFractionDigits || 0 <= *defaultFractionDigits) && (!roundingIncrement || 0.0 <= *roundingIncrement);
+    if (defaultFractionDigits && digits < 0) return false;
+    if (roundingIncrement && inc < 0.0) return false;
+    if (defaultFractionDigits) *defaultFractionDigits = digits;
+    if (roundingIncrement) *roundingIncrement = inc;
+    return true;
 }
 
 // This is for NSNumberFormatter use only!
