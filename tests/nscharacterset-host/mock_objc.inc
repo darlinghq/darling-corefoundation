@@ -56,6 +56,7 @@ static void mock_drain_pool(void) {
     for (Class c = isa; c; c = class_getSuperclass(c)) if (c == cls) return YES;
     return NO;
 }
+- (BOOL)isMemberOfClass:(Class)cls { return isa == cls; }
 - (BOOL)respondsToSelector:(SEL)sel { (void)sel; return YES; }
 - (BOOL)isEqual:(id)other { return self == other; }
 - (NSUInteger)hash { return (NSUInteger)(uintptr_t)self; }
@@ -183,6 +184,10 @@ static CFCharacterSetRef CFCharacterSetCreateInvertedSet(CFAllocatorRef alloc, C
     (void)alloc;
     if (!s) mock_die("CFCharacterSetCreateInvertedSet(NULL)");
     return (CFCharacterSetRef)new_cset(0, !((MockCSet *)s)->is_inverted);
+}
+static CFMutableCharacterSetRef CFCharacterSetCreateMutable(CFAllocatorRef alloc) {
+    (void)alloc;
+    return (CFMutableCharacterSetRef)new_cset(1, 0);
 }
 static CFCharacterSetRef CFCharacterSetCreateCopy(CFAllocatorRef alloc, CFCharacterSetRef s) {
     (void)alloc;

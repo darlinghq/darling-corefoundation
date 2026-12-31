@@ -965,6 +965,7 @@ static Boolean __CFCharacterSetEqual(CFTypeRef cf1, CFTypeRef cf2) {
     if (__CFCSetIsEmpty((CFCharacterSetRef)cf1) || __CFCSetIsEmpty((CFCharacterSetRef)cf2)) {
         CFCharacterSetRef emptySet = (__CFCSetIsEmpty((CFCharacterSetRef)cf1) ? (CFCharacterSetRef)cf1 : (CFCharacterSetRef)cf2);
         CFCharacterSetRef nonEmptySet = (emptySet == cf1 ? (CFCharacterSetRef)cf2 : (CFCharacterSetRef)cf1);
+        Boolean emptyIsInverted = __CFCSetIsInverted(emptySet);
 
         if (__CFCSetIsBuiltin(nonEmptySet)) {
             return false;
@@ -975,12 +976,7 @@ static Boolean __CFCharacterSetEqual(CFTypeRef cf1, CFTypeRef cf2) {
                 return (__CFCSetRangeLength(nonEmptySet) == 0x110000 ? true : false);
             }
         } else {
-            if (__CFCSetAnnexIsInverted(nonEmptySet)) {
-                if (__CFCSetAnnexValidEntriesBitmap(nonEmptySet) != 0x1FFFE) return false;
-            } else {
-                if (__CFCSetAnnexValidEntriesBitmap(nonEmptySet)) return false;
-            }
-
+            const UInt32 *expectedBMP = emptyIsInverted ? (const UInt32 *)-1 : NULL;
             if (__CFCSetIsBitmap(nonEmptySet)) {
                 bits = __CFCSetBitmapBits(nonEmptySet);
             } else {
@@ -988,19 +984,19 @@ static Boolean __CFCharacterSetEqual(CFTypeRef cf1, CFTypeRef cf2) {
                 __CFCSetGetBitmap(nonEmptySet, bitsBuf);
             }
 
-            if (__CFCSetIsEqualBitmap(NULL, (const UInt32 *)bits)) {
-                if (!__CFCSetAnnexIsInverted(nonEmptySet)) return true;
-            } else {
-                return false;
-            }
+            if (!__CFCSetIsEqualBitmap(expectedBMP, (const UInt32 *)bits)) return false;
 
-            // Annex set has to be CFRangeMake(0x10000, 0xfffff)
-            for (idx = 1;idx < MAX_ANNEX_PLANE;idx++) {
-                if (__CFCSetIsBitmap(nonEmptySet)) {
-                    if (!__CFCSetIsEqualBitmap((__CFCSetAnnexIsInverted(nonEmptySet) ? NULL : (const UInt32 *)-1), (const UInt32 *)bitsBuf)) return false;
+            Boolean annexIsInverted = __CFCSetAnnexIsInverted(nonEmptySet);
+            const UInt32 *expectedAnnex = (emptyIsInverted != annexIsInverted) ? (const UInt32 *)-1 : NULL;
+            for (idx = 1;idx <= MAX_ANNEX_PLANE;idx++) {
+                subSet1 = __CFCSetGetAnnexPlaneCharacterSetNoAlloc(nonEmptySet, idx);
+                if (NULL == subSet1) {
+                    if (emptyIsInverted != annexIsInverted) return false;
+                } else if (__CFCSetIsBitmap(subSet1)) {
+                    if (!__CFCSetIsEqualBitmap(expectedAnnex, (const UInt32 *)__CFCSetBitmapBits(subSet1))) return false;
                 } else {
-                    __CFCSetGetBitmap(__CFCSetGetAnnexPlaneCharacterSetNoAlloc(nonEmptySet, idx), bitsBuf);
-                    if (!__CFCSetIsEqualBitmap((const UInt32 *)-1, (const UInt32 *)bitsBuf)) return false;
+                    __CFCSetGetBitmap(subSet1, bitsBuf);
+                    if (!__CFCSetIsEqualBitmap(expectedAnnex, (const UInt32 *)bitsBuf)) return false;
                 }
             }
             return true;
@@ -1019,7 +1015,7 @@ static Boolean __CFCharacterSetEqual(CFTypeRef cf1, CFTypeRef cf2) {
             uint8_t lastPlane = (lastChar >> 16) & 0xFF;
             uint8_t result;
 
-            for (idx = 0;idx < MAX_ANNEX_PLANE;idx++) {
+            for (idx = 0;idx <= MAX_ANNEX_PLANE;idx++) {
                 result = CFUniCharGetBitmapForPlane(__CFCSetBuiltinType(builtinSet), idx, bitsBuf, (isInvertStateIdentical != 0));
 
                 if (idx < firstPlane || idx > lastPlane) {
@@ -1079,7 +1075,7 @@ static Boolean __CFCharacterSetEqual(CFTypeRef cf1, CFTypeRef cf2) {
 
             isInvertStateIdentical = (__CFCSetIsInverted(builtinSet) == __CFCSetAnnexIsInverted(nonBuiltinSet) ? true : false);
 
-            for (idx = 1;idx < MAX_ANNEX_PLANE;idx++) {
+            for (idx = 1;idx <= MAX_ANNEX_PLANE;idx++) {
                 result = CFUniCharGetBitmapForPlane(__CFCSetBuiltinType(builtinSet), idx, bitsBuf, !isInvertStateIdentical);
                 subSet1 = __CFCSetGetAnnexPlaneCharacterSetNoAlloc(nonBuiltinSet, idx);
 
@@ -1146,7 +1142,7 @@ static Boolean __CFCharacterSetEqual(CFTypeRef cf1, CFTypeRef cf2) {
 
         isAnnexInvertStateIdentical = (isRangeSetInverted == __CFCSetAnnexIsInverted(nonRangeSet) ? true : false);
 
-        for (idx = 1;idx < MAX_ANNEX_PLANE;idx++) {
+        for (idx = 1;idx <= MAX_ANNEX_PLANE;idx++) {
             subSet1 = __CFCSetGetAnnexPlaneCharacterSetNoAlloc(nonRangeSet, idx);
             if (NULL == subSet1) {
                 if (idx < firstPlane || idx > lastPlane) {
@@ -1383,7 +1379,12 @@ CFCharacterSetRef CFCharacterSetCreateWithCharactersInString(CFAllocatorRef allo
         CFMutableCharacterSetRef cset;
 
         if (!(cset = __CFCSetGenericCreate(allocator, __kCFCharSetClassString))) return NULL;
-        __CFCSetPutStringBuffer(cset, (UniChar *)CFAllocatorAllocate(CFGetAllocator(cset), __kCFStringCharSetMax * sizeof(UniChar), 0));
+        UniChar *strBuf = (UniChar *)CFAllocatorAllocate(CFGetAllocator(cset), __kCFStringCharSetMax * sizeof(UniChar), 0);
+        if (NULL == strBuf) {
+            CFRelease(cset);
+            return NULL;
+        }
+        __CFCSetPutStringBuffer(cset, strBuf);
         __CFCSetPutStringLength(cset, length);
         CFStringGetCharacters(theString, CFRangeMake(0, length), __CFCSetStringBuffer(cset));
         qsort(__CFCSetStringBuffer(cset), length, sizeof(UniChar), chcompar);
@@ -1409,6 +1410,7 @@ CFCharacterSetRef CFCharacterSetCreateWithCharactersInString(CFAllocatorRef allo
     }
 
     CFMutableCharacterSetRef mcset = CFCharacterSetCreateMutable(allocator);
+    if (NULL == mcset) return NULL;
     CFCharacterSetAddCharactersInString(mcset, theString);
     __CFCSetMakeCompact(mcset);
     __CFCSetPutIsMutable(mcset, false);
@@ -1538,7 +1540,7 @@ CFCharacterSetRef CFCharacterSetCreateWithBitmapRepresentation(CFAllocatorRef al
 CFCharacterSetRef CFCharacterSetCreateInvertedSet(CFAllocatorRef alloc, CFCharacterSetRef theSet) {
     CFMutableCharacterSetRef cset;
     
-    CF_OBJC_FUNCDISPATCHV(__kCFCharacterSetTypeID, CFCharacterSetRef , (NSCharacterSet *)theSet, invertedSet);
+    CF_OBJC_FUNCDISPATCHV(__kCFCharacterSetTypeID, CFCharacterSetRef , (NSCharacterSet *)theSet, _retainedInvertedSet);
 
     cset = CFCharacterSetCreateMutableCopy(alloc, theSet);
     if (NULL == cset) return NULL;
@@ -1563,7 +1565,11 @@ CFMutableCharacterSetRef CFCharacterSetCreateMutable(CFAllocatorRef allocator) {
 static CFMutableCharacterSetRef __CFCharacterSetCreateCopy(CFAllocatorRef alloc, CFCharacterSetRef theSet, bool isMutable) {
     CFMutableCharacterSetRef cset;
 
-    CF_OBJC_FUNCDISPATCHV(__kCFCharacterSetTypeID, CFMutableCharacterSetRef , (NSCharacterSet *)theSet, mutableCopy);
+    if (isMutable) {
+        CF_OBJC_FUNCDISPATCHV(__kCFCharacterSetTypeID, CFMutableCharacterSetRef , (NSCharacterSet *)theSet, mutableCopy);
+    } else {
+        CF_OBJC_FUNCDISPATCHV(__kCFCharacterSetTypeID, CFMutableCharacterSetRef , (NSCharacterSet *)theSet, copy);
+    }
 
     __CFGenericValidateType(theSet, __kCFCharacterSetTypeID);
 
@@ -1657,14 +1663,30 @@ static CFMutableCharacterSetRef __CFCharacterSetCreateCopy(CFAllocatorRef alloc,
                     return NULL;
                 }
                 __CFCSetPutCharacterSetToAnnexPlane(cset, annexPlane, idx);
+                if (__CFCSetGetAnnexPlaneCharacterSetNoAlloc(cset, idx) != annexPlane) {
+                    CFRelease(annexPlane);
+                    CFRelease(cset);
+                    return NULL;
+                }
                 CFRelease(annexPlane);
             }
         }
-        __CFCSetAnnexSetIsInverted(cset, __CFCSetAnnexIsInverted(theSet));
+        if (__CFCSetAnnexIsInverted(theSet)) {
+            __CFCSetAnnexSetIsInverted(cset, true);
+            if (NULL == cset->_annex) {
+                CFRelease(cset);
+                return NULL;
+            }
+        }
     } else if (__CFCSetAnnexIsInverted(theSet)) {
         __CFCSetAnnexSetIsInverted(cset, true);
+        if (NULL == cset->_annex) {
+            CFRelease(cset);
+            return NULL;
+        }
     }
-    
+
+    __CFCSetPutIsMutable(cset, isMutable);
     return cset;
 }
 
@@ -2171,7 +2193,7 @@ void CFCharacterSetAddCharactersInRange(CFMutableCharacterSetRef theSet, CFRange
                 return;
             } else if (theRange.location < firstChar && firstChar <= theRange.location + theRange.length) {
                 __CFCSetPutRangeFirstChar(theSet, theRange.location);
-                __CFCSetPutRangeLength(theSet, length + (firstChar - theRange.location));
+                __CFCSetPutRangeLength(theSet, __CFMax(theRange.length, length + (firstChar - theRange.location)));
                 __CFCSetPutHasHashValue(theSet, false);
                 return;
             }
@@ -2229,7 +2251,7 @@ void CFCharacterSetRemoveCharactersInRange(CFMutableCharacterSetRef theSet, CFRa
             CFIndex length = __CFCSetRangeLength(theSet);
 
             if (firstChar == theRange.location) {
-                __CFCSetPutRangeLength(theSet, __CFMin(length, theRange.length));
+                __CFCSetPutRangeLength(theSet, __CFMax(length, theRange.length));
                 __CFCSetPutHasHashValue(theSet, false);
                 return;
             } else if (firstChar < theRange.location && theRange.location <= firstChar + length) {
@@ -2238,7 +2260,7 @@ void CFCharacterSetRemoveCharactersInRange(CFMutableCharacterSetRef theSet, CFRa
                 return;
             } else if (theRange.location < firstChar && firstChar <= theRange.location + theRange.length) {
                 __CFCSetPutRangeFirstChar(theSet, theRange.location);
-                __CFCSetPutRangeLength(theSet, length + (firstChar - theRange.location));
+                __CFCSetPutRangeLength(theSet, __CFMax(theRange.length, length + (firstChar - theRange.location)));
                 __CFCSetPutHasHashValue(theSet, false);
                 return;
             }
@@ -2697,12 +2719,19 @@ void CFCharacterSetIntersect(CFMutableCharacterSetRef theSet, CFCharacterSetRef 
                 int idx;
                 for (idx = 1;idx <= MAX_ANNEX_PLANE;idx++) {
                     if ((otherSetPlane = (CFMutableCharacterSetRef)__CFCSetGetAnnexPlaneCharacterSetNoAlloc(theOtherSet, idx))) {
-                        if (__CFCSetAnnexIsInverted(theOtherSet)) CFCharacterSetInvert(otherSetPlane);
+                        CFCharacterSetRef effectiveOtherPlane = otherSetPlane;
+                        CFMutableCharacterSetRef invertedOtherPlane = NULL;
+                        if (__CFCSetAnnexIsInverted(theOtherSet)) {
+                            invertedOtherPlane = CFCharacterSetCreateMutableCopy(kCFAllocatorDefault, otherSetPlane);
+                            if (NULL == invertedOtherPlane) continue;
+                            CFCharacterSetInvert(invertedOtherPlane);
+                            effectiveOtherPlane = invertedOtherPlane;
+                        }
                         annexPlane = (CFMutableCharacterSetRef)__CFCSetGetAnnexPlaneCharacterSet(theSet, idx);
                         if (__CFCSetAnnexIsInverted(theSet)) CFCharacterSetInvert(annexPlane);
-                        CFCharacterSetIntersect(annexPlane, otherSetPlane);
+                        CFCharacterSetIntersect(annexPlane, effectiveOtherPlane);
                         if (__CFCSetAnnexIsInverted(theSet)) CFCharacterSetInvert(annexPlane);
-                        if (__CFCSetAnnexIsInverted(theOtherSet)) CFCharacterSetInvert(otherSetPlane);
+                        if (NULL != invertedOtherPlane) CFRelease(invertedOtherPlane);
                         if (__CFCSetIsEmpty(annexPlane) && !__CFCSetIsInverted(annexPlane)) __CFCSetPutCharacterSetToAnnexPlane(theSet, NULL, idx);
                     } else if ((annexPlane = (CFMutableCharacterSetRef) __CFCSetGetAnnexPlaneCharacterSetNoAlloc(theSet, idx))) {
                         if (__CFCSetAnnexIsInverted(theSet)) { // if the annexPlane is inverted, we need to set the plane to empty
