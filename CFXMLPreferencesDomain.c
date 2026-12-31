@@ -46,6 +46,35 @@ CF_PRIVATE Boolean __CFPreferencesIsReadOnly(void);
 
 Boolean __CFPreferencesShouldWriteXML(void);
 
+#if DEPLOYMENT_TARGET_MACOSX
+// Which file, with which contents, the cached dictionary of a domain was read from or written to.
+typedef struct {
+    Boolean valid;
+    dev_t device;
+    ino_t inode;
+    off_t size;
+    struct timespec modified;
+} _CFXMLPreferencesFile;
+
+static _CFXMLPreferencesFile _fileOfStat(const struct stat *info) {
+    _CFXMLPreferencesFile file = { true, info->st_dev, info->st_ino, info->st_size, info->st_mtimespec };
+    return file;
+}
+
+static _CFXMLPreferencesFile _fileAtURL(CFURLRef url) {
+    _CFXMLPreferencesFile none = { false };
+    char path[CFMaxPathSize];
+    struct stat info;
+    if (!CFURLGetFileSystemRepresentation(url, true, (uint8_t *)path, CFMaxPathSize) || stat(path, &info) != 0) return none;
+    return _fileOfStat(&info);
+}
+
+static Boolean _sameFile(const _CFXMLPreferencesFile *a, const _CFXMLPreferencesFile *b) {
+    return a->valid && b->valid && a->device == b->device && a->inode == b->inode && a->size == b->size &&
+        a->modified.tv_sec == b->modified.tv_sec && a->modified.tv_nsec == b->modified.tv_nsec;
+}
+#endif
+
 typedef struct {
     CFMutableDictionaryRef _domainDict; // Current value of the domain dictionary
     CFMutableArrayRef _dirtyKeys; // The array of keys which must be synchronized
@@ -54,6 +83,9 @@ typedef struct {
     Boolean _isWorldReadable; // HACK - this is because we have no good way to propogate the kCFPreferencesAnyUser information from the upper level CFPreferences routines  REW, 1/13/00
     char _padding[3];
     SInt32 _deferWriteDepth; // While non-zero, changes stay in memory (a batch of changes is being made); the last end of a batch writes them
+#if DEPLOYMENT_TARGET_MACOSX
+    _CFXMLPreferencesFile _file; // What _domainDict has the contents of, apart from the dirty keys
+#endif
 } _CFXMLPreferencesDomain;
 
 static void *createXMLDomain(CFAllocatorRef allocator, CFTypeRef context);
@@ -146,6 +178,9 @@ static void *createXMLDomain(CFAllocatorRef allocator, CFTypeRef context) {
     domain->_lock = lock;
     domain->_isWorldReadable = false;
     domain->_deferWriteDepth = 0;
+#if DEPLOYMENT_TARGET_MACOSX
+    domain->_file.valid = false;
+#endif
     return domain;
 }
 
@@ -193,6 +228,10 @@ static void _loadXMLDomainIfStale(CFURLRef url, _CFXMLPreferencesDomain *domain)
 
     for (idx = 0; idx < 3; idx ++) {
         CFDataRef data;
+#if DEPLOYMENT_TARGET_MACOSX
+        // Before the read: a file that changes meanwhile counts as another one.
+        domain->_file = _fileAtURL(url);
+#endif
         if (!CFURLCreateDataAndPropertiesFromResource(alloc, url, &data, NULL, NULL, NULL) || !data) {
             // Either a file system error (so we can't read the file), or an empty (or perhaps non-existant) file
             domain->_domainDict = CFDictionaryCreateMutable(alloc, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
@@ -213,6 +252,9 @@ static void _loadXMLDomainIfStale(CFURLRef url, _CFXMLPreferencesDomain *domain)
     }
     if (!domain->_domainDict) {
         // Failed to ever load
+#if DEPLOYMENT_TARGET_MACOSX
+        domain->_file.valid = false;
+#endif
         domain->_domainDict = CFDictionaryCreateMutable(alloc, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
     }
     domain->_lastReadTime = CFAbsoluteTimeGetCurrent();
@@ -238,7 +280,7 @@ static CFTypeRef fetchXMLValue(CFTypeRef context, void *xmlDomain, CFStringRef k
 
 /* __CFWriteBytesToFileWithAtomicity is a "safe save" facility. Write the bytes using the specified mode on the file to the provided URL. If the atomic flag is true, try to do it in a fashion that will enable a safe save.
  */
-static Boolean __CFWriteBytesToFileWithAtomicity(CFURLRef url, const void *bytes, int length, SInt32 mode, Boolean atomic, Boolean durable) {
+static Boolean __CFWriteBytesToFileWithAtomicity(CFURLRef url, const void *bytes, int length, SInt32 mode, Boolean atomic, Boolean durable, _CFXMLPreferencesFile *written) {
     int fd = -1;
     char auxPath[CFMaxPathSize + 16];
     char cpath[CFMaxPathSize];
@@ -290,6 +332,10 @@ static Boolean __CFWriteBytesToFileWithAtomicity(CFURLRef url, const void *bytes
         return false;
     }
     
+    // From the descriptor: by its path the file could already be one that another process has put in its place.
+    struct stat info;
+    written->valid = false;
+    if (fstat(fd, &info) == 0) *written = _fileOfStat(&info);
     close(fd);
     
     if (atomic) {
@@ -298,6 +344,7 @@ static Boolean __CFWriteBytesToFileWithAtomicity(CFURLRef url, const void *bytes
                 
         if (0 != rename(auxPath, cpath)) {
             unlink(auxPath);
+            written->valid = false;
             return false;
         }
         
@@ -311,10 +358,17 @@ static Boolean __CFWriteBytesToFileWithAtomicity(CFURLRef url, const void *bytes
 #endif
 
 // domain should already be locked.
-static Boolean _writeXMLFile(CFURLRef url, CFMutableDictionaryRef dict, Boolean isWorldReadable, Boolean durable, Boolean *tryAgain) {
+static Boolean _writeXMLFile(CFURLRef url, CFMutableDictionaryRef dict, Boolean isWorldReadable, Boolean durable, Boolean *tryAgain
+#if DEPLOYMENT_TARGET_MACOSX
+                             , _CFXMLPreferencesFile *written
+#endif
+                             ) {
     Boolean success = false;
     CFAllocatorRef alloc = __CFPreferencesAllocator();
     *tryAgain = false;
+#if DEPLOYMENT_TARGET_MACOSX
+    written->valid = false;
+#endif
     Boolean skipWrite = false;
     if (CFDictionaryGetCount(dict) == 0) {
         // A domain whose last key was removed keeps its file, holding an
@@ -345,7 +399,7 @@ static Boolean _writeXMLFile(CFURLRef url, CFMutableDictionaryRef dict, Boolean 
                 } else if (CFStringCompare(scheme, CFSTR("file"), 0) == kCFCompareEqualTo) {
                     SInt32 length = CFDataGetLength(data);
                     const void *bytes = (0 == length) ? (const void *)"" : CFDataGetBytePtr(data);
-                    Boolean atomicWriteSuccess = __CFWriteBytesToFileWithAtomicity(url, bytes, length, mode, true, durable);
+                    Boolean atomicWriteSuccess = __CFWriteBytesToFileWithAtomicity(url, bytes, length, mode, true, durable, written);
                     if (atomicWriteSuccess) {
                         CFRelease(scheme);
                         *tryAgain = false;
@@ -407,8 +461,9 @@ static Boolean _writeXMLFile(CFURLRef url, CFMutableDictionaryRef dict, Boolean 
     return success;
 }
 
-// Writes the keys changed in this process to the file: the file is read again so that keys changed by other
-// processes stay, the changed keys are applied on top, and the result replaces the file. Keeps the cached values.
+// Writes the keys changed in this process to the file: unless the file is still the one that the cached values came from,
+// it is read again so that keys changed by other processes stay, and the changed keys are applied on top; the result
+// replaces the file. Keeps the cached values.
 // The domain must be locked, and its cached dictionary loaded. durable asks for the data to reach the disk before
 // returning (an explicit synchronize); a write for process death alone needs no fsync.
 static Boolean _writeDirtyKeysLocked(CFURLRef url, _CFXMLPreferencesDomain *domain, Boolean durable) {
@@ -418,6 +473,20 @@ static Boolean _writeDirtyKeysLocked(CFURLRef url, _CFXMLPreferencesDomain *doma
     Boolean success, tryAgain;
 
     if (count == 0 || !cachedDict || __CFPreferencesIsReadOnly()) return true;
+
+#if DEPLOYMENT_TARGET_MACOSX
+    {
+        _CFXMLPreferencesFile present = _fileAtURL(url);
+        if (_sameFile(&present, &domain->_file)) {
+            success = _writeXMLFile(url, cachedDict, domain->_isWorldReadable, durable, &tryAgain, &domain->_file);
+            if (success) {
+                CFArrayRemoveAllValues(changedKeys);
+                domain->_lastReadTime = CFAbsoluteTimeGetCurrent();
+                return true;
+            }
+        }
+    }
+#endif
 
     domain->_domainDict = NULL; // This forces a reload.  Note that we now have a retain on cachedDict
     do {
@@ -431,7 +500,11 @@ static Boolean _writeDirtyKeysLocked(CFURLRef url, _CFXMLPreferencesDomain *doma
             else
                 CFDictionaryRemoveValue(domain->_domainDict, key);
         }
-        success = _writeXMLFile(url, domain->_domainDict, domain->_isWorldReadable, durable, &tryAgain);
+        success = _writeXMLFile(url, domain->_domainDict, domain->_isWorldReadable, durable, &tryAgain
+#if DEPLOYMENT_TARGET_MACOSX
+                                , &domain->_file
+#endif
+                                );
         if (tryAgain) {
             __CFMilliSleep(50);
         }
@@ -473,6 +546,9 @@ static void writeXMLValue(CFTypeRef context, void *xmlDomain, CFStringRef key, C
 	// about to remove it from the dictionary, and that's the sole reference)
     // This should be a set not an array.
     // A read-only process changes only its cached value, which is never saved.
+#if DEPLOYMENT_TARGET_MACOSX
+    if (__CFPreferencesIsReadOnly()) domain->_file.valid = false; // the cached values are no longer the file's
+#endif
     if (!__CFPreferencesIsReadOnly() && !CFArrayContainsValue(domain->_dirtyKeys, CFRangeMake(0, CFArrayGetCount(domain->_dirtyKeys)), key)) {
 	CFArrayAppendValue(domain->_dirtyKeys, key);
     }
