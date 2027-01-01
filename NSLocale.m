@@ -16,6 +16,7 @@
 #import <Foundation/NSString.h>
 #import <CoreFoundation/CFBundle.h>
 #import <CoreFoundation/CFLocale.h>
+#include <unicode/uloc.h>
 #import "NSObjectInternal.h"
 #import "ForFoundationOnly.h"
 
@@ -199,6 +200,42 @@ static CFStringRef copyLanguageAndScript(CFStringRef identifier, CFStringRef *la
         CFRelease(script);
     }
     return base;
+}
+
+// QUIRK: +[NSLocale scriptCodeFromLanguage:] is a private selector (Font Book sends it from its search field). Observed on
+// macOS 26.7.3 (black box, program linked with AppKit): en, en-US, ru, ar, he, iw, ja, ko, zh, zh-TW, zh_CN, zh-Hans,
+// zh-Hant-CN, sr, sr-Latn, sr_Latn_RS, en@calendar=buddhist and uz-Cyrl give the script the identifier names, else the
+// likely one of its language and region; und and @@@ give Latn; nil, "", English and qqq give nil. Behaviour for any
+// other input is derived from these with ICU's likely subtags, not observed. Foundation alone does not have the method
+// on macOS, so where it belongs there is unknown.
+// Test: tests/nslocale-script-code.m
++ (NSString *)scriptCodeFromLanguage:(NSString *)language
+{
+    if (!language) {
+        return nil;
+    }
+
+    char identifier[ULOC_FULLNAME_CAPACITY];
+    if (!CFStringGetCString((CFStringRef)language, identifier, sizeof(identifier), kCFStringEncodingASCII)) {
+        return nil;
+    }
+
+    // likely subtags would give "" the values of und
+    if (identifier[0] == 0) {
+        return nil;
+    }
+
+    UErrorCode status = U_ZERO_ERROR;
+    char code[ULOC_SCRIPT_CAPACITY];
+    char likely[ULOC_FULLNAME_CAPACITY];
+    uloc_addLikelySubtags(identifier, likely, sizeof(likely), &status);
+    if (U_FAILURE(status) || status == U_STRING_NOT_TERMINATED_WARNING) {
+        return nil;
+    }
+    if (uloc_getScript(likely, code, sizeof(code), &status) <= 0 || U_FAILURE(status)) {
+        return nil;
+    }
+    return [(NSString *)CFStringCreateWithCString(kCFAllocatorDefault, code, kCFStringEncodingASCII) autorelease];
 }
 
 + (NSString *)canonicalLanguageIdentifierFromString:(NSString *)string
