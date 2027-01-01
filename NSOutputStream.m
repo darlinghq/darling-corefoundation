@@ -118,7 +118,7 @@
 
 - (void)_scheduleInCFRunLoop:(CFRunLoopRef)runLoop forMode:(CFStringRef)mode
 {
-    CFWriteStreamUnscheduleFromRunLoop((CFWriteStreamRef)self, runLoop, mode);
+    CFWriteStreamScheduleWithRunLoop((CFWriteStreamRef)self, runLoop, mode);
 }
 
 - (BOOL)_setCFClientFlags:(CFOptionFlags)flags callback:(CFWriteStreamClientCallBack)callback context:(CFStreamClientContext *)context
@@ -148,22 +148,38 @@
 
 - (void)scheduleInRunLoop:(NSRunLoop *)aRunLoop forMode:(NSString *)mode
 {
-    if (aRunLoop == nil)
+    if (aRunLoop == nil || mode == nil)
     {
         return;
     }
-
-    CFWriteStreamScheduleWithRunLoop((CFWriteStreamRef)self, [aRunLoop getCFRunLoop], (CFStringRef)mode);
+    CFRunLoopRef rl = [aRunLoop getCFRunLoop];
+    if (rl == NULL)
+    {
+        return;
+    }
+    if ([mode isEqualToString:@"NSDefaultRunLoopMode"])
+    {
+        mode = (NSString *)kCFRunLoopDefaultMode;
+    }
+    CFWriteStreamScheduleWithRunLoop((CFWriteStreamRef)self, rl, (CFStringRef)mode);
 }
 
 - (void)removeFromRunLoop:(NSRunLoop *)aRunLoop forMode:(NSString *)mode
 {
-    if (aRunLoop == nil)
+    if (aRunLoop == nil || mode == nil)
     {
         return;
     }
-    
-    CFWriteStreamUnscheduleFromRunLoop((CFWriteStreamRef)self, [aRunLoop getCFRunLoop], (CFStringRef)mode);
+    CFRunLoopRef rl = [aRunLoop getCFRunLoop];
+    if (rl == NULL)
+    {
+        return;
+    }
+    if ([mode isEqualToString:@"NSDefaultRunLoopMode"])
+    {
+        mode = (NSString *)kCFRunLoopDefaultMode;
+    }
+    CFWriteStreamUnscheduleFromRunLoop((CFWriteStreamRef)self, rl, (CFStringRef)mode);
 }
 
 - (id)propertyForKey:(NSString *)key
@@ -183,12 +199,21 @@
 
 static void __NSCFOutputStreamCallback(CFWriteStreamRef stream, CFStreamEventType type, void *clientCallBackInfo)
 {
+    (void)clientCallBackInfo;
     id<NSStreamDelegate> delegate = [(NSStream *)stream delegate];
-    [delegate stream:(NSStream *)stream handleEvent:(NSStreamEvent)type];
+    if ([delegate respondsToSelector:@selector(stream:handleEvent:)])
+    {
+        [delegate stream:(NSStream *)stream handleEvent:(NSStreamEvent)type];
+    }
 }
 
 - (void)setDelegate:(id <NSStreamDelegate>)delegate
 {
+    if (delegate == nil)
+    {
+        [self _setCFClientFlags:kCFStreamEventNone callback:NULL context:NULL];
+        return;
+    }
     CFStreamClientContext ctx = {
         0,
         delegate,
@@ -196,7 +221,7 @@ static void __NSCFOutputStreamCallback(CFWriteStreamRef stream, CFStreamEventTyp
         NULL,
         (CFStringRef (*)(void *))&_NSCFCopyDescription
     };
-    CFOptionFlags flags = kCFStreamEventOpenCompleted | kCFStreamEventHasBytesAvailable | kCFStreamEventCanAcceptBytes | kCFStreamEventErrorOccurred | kCFStreamEventEndEncountered;
+    CFOptionFlags flags = kCFStreamEventOpenCompleted | kCFStreamEventCanAcceptBytes | kCFStreamEventErrorOccurred | kCFStreamEventEndEncountered;
     [self _setCFClientFlags:flags callback:&__NSCFOutputStreamCallback context:&ctx];
 }
 

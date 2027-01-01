@@ -605,12 +605,26 @@ static CFIndex dataRead(CFReadStreamRef stream, UInt8 *buffer, CFIndex bufferLen
 
 static const UInt8 *dataGetBuffer(CFReadStreamRef stream, CFIndex maxBytesToRead, CFIndex *numBytesRead, CFStreamError *error, Boolean *atEOF, void *info) {
     _CFReadDataStreamContext *dataCtxt = (_CFReadDataStreamContext *)info;
+    CFIndex length = CFDataGetLength(dataCtxt->data);
     const UInt8 *bytes = CFDataGetBytePtr(dataCtxt->data);
-    if (dataCtxt->loc - bytes > maxBytesToRead) {
+    if (length <= 0 || bytes == NULL || dataCtxt->loc == NULL) {
+        *numBytesRead = 0;
+        *atEOF = TRUE;
+        error->error = 0;
+        return NULL;
+    }
+    CFIndex remaining = (bytes + length) - dataCtxt->loc;
+    if (remaining <= 0) {
+        *numBytesRead = 0;
+        *atEOF = TRUE;
+        error->error = 0;
+        return NULL;
+    }
+    if (maxBytesToRead > 0 && remaining > maxBytesToRead) {
         *numBytesRead = maxBytesToRead;
         *atEOF = FALSE;
     } else {
-        *numBytesRead = dataCtxt->loc - bytes;
+        *numBytesRead = remaining;
         *atEOF = TRUE;
     }
     error->error = 0;
@@ -842,6 +856,9 @@ CF_EXPORT CFReadStreamRef CFReadStreamCreateWithBytesNoCopy(CFAllocatorRef alloc
     _CFReadDataStreamContext ctxt;
     CFReadStreamRef result;
     ctxt.data = CFDataCreateWithBytesNoCopy(alloc, bytes, length, bytesDeallocator);
+    if (ctxt.data == NULL) {
+        return NULL;
+    }
     result = (CFReadStreamRef)_CFStreamCreateWithConstantCallbacks(alloc, &ctxt, (struct _CFStreamCallBacks *)(&readDataCallBacks), TRUE);
     CFRelease(ctxt.data);
     return result;
@@ -851,7 +868,9 @@ CF_EXPORT CFReadStreamRef CFReadStreamCreateWithBytesNoCopy(CFAllocatorRef alloc
 CF_EXPORT CFReadStreamRef CFReadStreamCreateWithData(CFAllocatorRef alloc, CFDataRef data) {
     _CFReadDataStreamContext ctxt;
     CFReadStreamRef result = NULL;
-    
+    if (data == NULL) {
+        return NULL;
+    }
     ctxt.data = (CFDataRef)CFRetain(data);
     result = (CFReadStreamRef)_CFStreamCreateWithConstantCallbacks(alloc, &ctxt, (struct _CFStreamCallBacks *)(&readDataCallBacks), TRUE);
     CFRelease(data);
