@@ -168,17 +168,19 @@ CF_INLINE void __CFDataSetNumBytes(CFMutableDataRef data, CFIndex v) {
 CF_INLINE CFIndex __CFDataRoundUpCapacity(CFIndex capacity) {
     if (capacity < 16) {
 	return 16;
-    } else if (capacity < LOW_THRESHOLD) {
+    } else if ((unsigned long long)capacity >= CFDATA_MAX_SIZE) {
+	return (CFIndex)CFDATA_MAX_SIZE;
+    } else if ((unsigned long long)capacity < LOW_THRESHOLD) {
 	/* Up to 4x */
 	long idx = flsl(capacity);
-	return (1L << (long)(idx + ((idx % 2 == 0) ? 0 : 1)));
-    } else if (capacity < HIGH_THRESHOLD) {
+	return (CFIndex)(1UL << (unsigned long)(idx + ((idx % 2 == 0) ? 0 : 1)));
+    } else if ((unsigned long long)capacity < HIGH_THRESHOLD) {
 	/* Up to 2x */
-	return (1L << (long)flsl(capacity));
+	return (CFIndex)(1UL << (unsigned long)flsl(capacity));
     } else {
 	/* Round up to next multiple of CHUNK_SIZE */
-	unsigned long newCapacity = CHUNK_SIZE * (1+(capacity >> ((long)flsl(CHUNK_SIZE)-1)));
-	return __CFMin(newCapacity, CFDATA_MAX_SIZE);
+	unsigned long long newCapacity = CHUNK_SIZE * (1ULL + ((unsigned long long)capacity >> ((unsigned long)flsl((long)CHUNK_SIZE) - 1)));
+	return (CFIndex)__CFMin(newCapacity, CFDATA_MAX_SIZE);
     }
 }
 
@@ -216,6 +218,7 @@ static Boolean __CFDataEqual(CFTypeRef cf1, CFTypeRef cf2) {
     CFIndex length;
     length = __CFDataLength(data1);
     if (length != __CFDataLength(data2)) return false;
+    if (0 == length) return true;
     const uint8_t *bytePtr1 = CFDataGetBytePtr(data1);
     const uint8_t *bytePtr2 = CFDataGetBytePtr(data2);
     return 0 == memcmp(bytePtr1, bytePtr2, length);
@@ -235,6 +238,7 @@ static CFStringRef __CFDataCopyDescription(CFTypeRef cf) {
     len = __CFDataLength(data);
     bytes = CFDataGetBytePtr(data);
     result = CFStringCreateMutable(CFGetAllocator(data), 0);
+    if (NULL == result) return NULL;
     CFStringAppendFormat(result, NULL, CFSTR("<CFData %p [%p]>{length = %lu, capacity = %lu, bytes = 0x"), cf, CFGetAllocator(data), (unsigned long)len, (unsigned long)__CFDataCapacity(data));
     if (24 < len) {
         for (idx = 0; idx < 16; idx += 4) {
@@ -282,7 +286,7 @@ static void *__CFDataAllocate(CFDataRef data, CFIndex size, Boolean clear) {
     if (__CFDataUseAllocator(data)) {
 	CFAllocatorRef allocator = __CFGetAllocator(data);
 	bytes = CFAllocatorAllocate(allocator, size, 0);
-	if (clear) memset((uint8_t *)bytes, 0, size);
+	if (clear && NULL != bytes) memset((uint8_t *)bytes, 0, size);
     } else {
 	if (__CFDataAllocatesCollectable(data)) {
 	    bytes = auto_zone_allocate_object(objc_collectableZone(), size, AUTO_MEMORY_UNSCANNED, 0, clear);
@@ -345,12 +349,21 @@ static CFMutableDataRef __CFDataInit(CFAllocatorRef allocator, CFOptionFlags fla
     CFAssert2(0 <= capacity, __kCFLogAssertion, "%s(): capacity (%d) cannot be less than zero", __PRETTY_FUNCTION__, capacity);
     CFAssert3(kCFFixedMutable != __CFMutableVarietyFromFlags(flags) || length <= capacity, __kCFLogAssertion, "%s(): for kCFFixedMutable type, capacity (%d) must be greater than or equal to number of initial elements (%d)", __PRETTY_FUNCTION__, capacity, length);
     CFAssert2(0 <= length, __kCFLogAssertion, "%s(): length (%d) cannot be less than zero", __PRETTY_FUNCTION__, length);
+    if (capacity < 0 || length < 0 || (unsigned long long)capacity > CFDATA_MAX_SIZE || (unsigned long long)length > CFDATA_MAX_SIZE) {
+	return NULL;
+    }
+    if (length > 0 && NULL == bytes) {
+	return NULL;
+    }
+    if (kCFFixedMutable == __CFMutableVarietyFromFlags(flags) && length > capacity) {
+	return NULL;
+    }
 
     Boolean collectableMemory = CF_IS_COLLECTABLE_ALLOCATOR(allocator);
     Boolean noCopy = bytesDeallocator != NULL;
     Boolean isMutable = ((flags & __kCFMutable) != 0);
     Boolean isGrowable = ((flags & __kCFGrowable) != 0);
-    Boolean allocateInline = !isGrowable && !noCopy && capacity < INLINE_BYTES_THRESHOLD;
+    Boolean allocateInline = !isGrowable && !noCopy && (unsigned long)capacity < INLINE_BYTES_THRESHOLD;
     allocator = (allocator == NULL) ? __CFGetDefaultAllocator() : allocator;
     Boolean useAllocator = (allocator != kCFAllocatorSystemDefault && allocator != kCFAllocatorMalloc && allocator != kCFAllocatorMallocZone);
     
@@ -503,14 +516,19 @@ uint8_t *CFDataGetMutableBytePtr(CFMutableDataRef data) {
 void CFDataGetBytes(CFDataRef data, CFRange range, uint8_t *buffer) {
     CF_OBJC_FUNCDISPATCHV(CFDataGetTypeID(), void, (NSData *)data, getBytes:(void *)buffer range:NSMakeRange(range.location, range.length));
     __CFDataValidateRange(data, range, __PRETTY_FUNCTION__);
-    memmove(buffer, CFDataGetBytePtr(data) + range.location, range.length);
+    if (range.length > 0 && buffer != NULL) {
+	memmove(buffer, CFDataGetBytePtr(data) + range.location, range.length);
+    }
 }
 
 /* Allocates new block of data with at least numNewValues more bytes than the current length. If clear is true, the new bytes up to at least the new length with be zeroed. */
 static void __CFDataGrow(CFMutableDataRef data, CFIndex numNewValues, Boolean clear) {
     CFIndex oldLength = __CFDataLength(data);
+    if (numNewValues < 0 || (unsigned long long)numNewValues > CFDATA_MAX_SIZE - (unsigned long long)oldLength) {
+	__CFDataHandleOutOfMemory(data, LONG_MAX);
+    }
     CFIndex newLength = oldLength + numNewValues;
-    if (newLength > CFDATA_MAX_SIZE || newLength < 0) __CFDataHandleOutOfMemory(data, newLength * sizeof(uint8_t));
+    if (newLength > (CFIndex)CFDATA_MAX_SIZE || newLength < 0) __CFDataHandleOutOfMemory(data, newLength * sizeof(uint8_t));
     CFIndex capacity = __CFDataRoundUpCapacity(newLength);
     CFIndex numBytes = __CFDataNumBytesForCapacity(capacity);
     CFAllocatorRef allocator = CFGetAllocator(data);
@@ -521,7 +539,7 @@ static void __CFDataGrow(CFMutableDataRef data, CFIndex numNewValues, Boolean cl
 	// If the length that needs to be zeroed is significantly greater than the length of the data, then calloc/memmove is probably more efficient than realloc/memset.
 	bytes = __CFDataAllocate(data, numBytes * sizeof(uint8_t), true);
 	if (NULL != bytes) {
-	    memmove(bytes, oldBytes, oldLength);
+	    if (oldLength > 0 && NULL != oldBytes) memmove(bytes, oldBytes, oldLength);
 	    __CFDataDeallocate(data);
 	}
     }
@@ -563,21 +581,22 @@ void CFDataSetLength(CFMutableDataRef data, CFIndex newLength) {
 		__CFDataGrow(data, newLength - oldLength, true);
 	    } else {
 		CFAssert1(newLength <= __CFDataCapacity(data), __kCFLogAssertion, "%s(): fixed-capacity data is full", __PRETTY_FUNCTION__);
+		HALT;
 	    }
 	} else if (oldLength < newLength && __CFDataNeedsToZero(data)) {
 	    memset(CFDataGetMutableBytePtr(data) + oldLength, 0, newLength - oldLength);
 	} else if (newLength < oldLength) {
 	    __CFDataSetNeedsToZero(data, true);
 	}
+	__CFDataSetLength(data, newLength);
+	__CFDataSetNumBytesUsed(data, newLength);
     }
-    __CFDataSetLength(data, newLength);
-    __CFDataSetNumBytesUsed(data, newLength);
 }
 
 void CFDataIncreaseLength(CFMutableDataRef data, CFIndex extraLength) {
     CF_OBJC_FUNCDISPATCHV(CFDataGetTypeID(), void, (NSMutableData *)data, increaseLengthBy:(NSUInteger)extraLength);
     CFAssert1(__CFDataIsMutable(data), __kCFLogAssertion, "%s(): data is immutable", __PRETTY_FUNCTION__);
-    if (extraLength < 0) HALT; // Avoid integer overflow.
+    if (extraLength < 0 || extraLength > LONG_MAX - __CFDataLength(data)) HALT; // Avoid integer overflow.
     CFDataSetLength(data, __CFDataLength(data) + extraLength);
 }
 
@@ -599,60 +618,73 @@ void CFDataReplaceBytes(CFMutableDataRef data, CFRange range, const uint8_t *new
     __CFDataValidateRange(data, range, __PRETTY_FUNCTION__);
     CFAssert1(__CFDataIsMutable(data), __kCFLogAssertion, "%s(): data is immutable", __PRETTY_FUNCTION__);
     CFAssert2(0 <= newLength, __kCFLogAssertion, "%s(): newLength (%d) cannot be less than zero", __PRETTY_FUNCTION__, newLength);
+    if (!__CFDataIsMutable(data)) return;
 
     CFIndex len = __CFDataLength(data);
-    if (len < 0 || range.length < 0 || newLength < 0) HALT;
+    if (len < 0 || range.location < 0 || range.length < 0 || range.location > len || range.length > len - range.location || newLength < 0 || (newLength > 0 && NULL == newBytes)) HALT;
+    if ((unsigned long long)newLength > CFDATA_MAX_SIZE - (unsigned long long)(len - range.length)) {
+	__CFDataHandleOutOfMemory(data, LONG_MAX);
+    }
     CFIndex newCount = len - range.length + newLength;
     if (newCount < 0) HALT;
 
-    uint8_t *bytePtr = (uint8_t *)CFDataGetMutableBytePtr(data);
-    uint8_t *srcBuf = (uint8_t *)newBytes;
-    switch (__CFMutableVariety(data)) {
-    case kCFMutable:
-	if (__CFDataNumBytes(data) < newCount) {
-            if (bytePtr && newBytes && newBytes < bytePtr + __CFDataCapacity(data) && bytePtr < newBytes + newLength) {
-                srcBuf = (uint8_t *)malloc(newLength * sizeof(uint8_t));
-                memmove(srcBuf, newBytes, newLength * sizeof(uint8_t));
-            }
-	    __CFDataGrow(data, newLength - range.length, false);
-            bytePtr = (uint8_t *)CFDataGetMutableBytePtr(data);
-	}
-	break;
-    case kCFFixedMutable:
+    UInt32 variety = __CFMutableVariety(data);
+    if (kCFFixedMutable == variety) {
 	CFAssert1(newCount <= __CFDataCapacity(data), __kCFLogAssertion, "%s(): fixed-capacity data is full", __PRETTY_FUNCTION__);
 	// Continuing after this could cause buffer overruns.
 	if (newCount > __CFDataCapacity(data)) HALT;
-	break;
     }
-    if (newLength != range.length && range.location + range.length < len) {
+
+    uint8_t *bytePtr = (uint8_t *)CFDataGetMutableBytePtr(data);
+    uint8_t *srcBuf = (uint8_t *)newBytes;
+    Boolean willGrow = (kCFMutable == variety && __CFDataNumBytes(data) < newCount);
+    Boolean willShiftTail = (newLength != range.length && range.location + range.length < len);
+    if (newLength > 0 && bytePtr && newBytes && (willGrow || willShiftTail)) {
+	uintptr_t cap = (uintptr_t)__CFDataCapacity(data);
+	uintptr_t bufStart = (uintptr_t)bytePtr;
+	uintptr_t srcStart = (uintptr_t)newBytes;
+	if (cap > 0 && (srcStart >= bufStart ? (srcStart - bufStart) < cap : (uintptr_t)newLength > (bufStart - srcStart))) {
+	    srcBuf = (uint8_t *)malloc((size_t)newLength * sizeof(uint8_t));
+	    if (NULL == srcBuf) __CFDataHandleOutOfMemory(data, newLength);
+	    memmove(srcBuf, newBytes, (size_t)newLength * sizeof(uint8_t));
+	}
+    }
+    if (willGrow) {
+	__CFDataGrow(data, newLength - range.length, false);
+	bytePtr = (uint8_t *)CFDataGetMutableBytePtr(data);
+    }
+    if (willShiftTail) {
         memmove(bytePtr + range.location + newLength, bytePtr + range.location + range.length, (len - range.location - range.length) * sizeof(uint8_t));
     }
     if (0 < newLength) {
         memmove(bytePtr + range.location, srcBuf, newLength * sizeof(uint8_t));
     }
     if (srcBuf != newBytes) free(srcBuf);
+    if (newCount < len) {
+	__CFDataSetNeedsToZero(data, true);
+    }
     __CFDataSetNumBytesUsed(data, newCount);
     __CFDataSetLength(data, newCount);
 }
 
 #define REVERSE_BUFFER(type, buf, len) { \
     type tmp; \
-    for(int i = 0; i < (len)/2; i++) { \
+    for (CFIndex i = 0; i < (CFIndex)(len) / 2; i++) { \
 	tmp = (buf)[i]; \
 	(buf)[i] = (buf)[(len) - i - 1]; \
 	(buf)[(len) - i - 1] = tmp; \
     } \
 }
 
-static void _computeGoodSubstringShift(const uint8_t *needle, int needleLength, unsigned long shift[], unsigned long suff[]) {
-    int f, g, i, j;
+static void _computeGoodSubstringShift(const uint8_t *needle, CFIndex needleLength, unsigned long shift[], unsigned long suff[]) {
+    CFIndex f, g, i, j;
     
     // Compute suffix lengths
     
-    suff[needleLength - 1] = needleLength;
+    suff[needleLength - 1] = (unsigned long)needleLength;
     f = g = needleLength - 1;
     for (i = needleLength - 2; i >= 0; --i) {
-        if (i > g && suff[i + needleLength - 1 - f] < i - g)
+        if (i > g && (CFIndex)suff[i + needleLength - 1 - f] < i - g)
             suff[i] = suff[i + needleLength - 1 - f];
         else {
             if (i < g)
@@ -660,62 +692,69 @@ static void _computeGoodSubstringShift(const uint8_t *needle, int needleLength, 
             f = i;
             while (g >= 0 && needle[g] == needle[g + needleLength - 1 - f])
                 --g;
-            suff[i] = f - g;
+            suff[i] = (unsigned long)(f - g);
         }
     }
     
     // Compute shift table
     
     for (i = 0; i < needleLength; ++i)
-        shift[i] = needleLength;
+        shift[i] = (unsigned long)needleLength;
     j = 0;
     for (i = needleLength - 1; i >= 0; --i)
-        if (suff[i] == i + 1)
+        if ((CFIndex)suff[i] == i + 1)
             for (; j < needleLength - 1 - i; ++j)
-                if (shift[j] == needleLength)
-                    shift[j] = needleLength - 1 - i;
+                if (shift[j] == (unsigned long)needleLength)
+                    shift[j] = (unsigned long)(needleLength - 1 - i);
     // Set the amount of shift necessary to move each of the suffix matches found into a position where it overlaps with the suffix. If there are duplicate matches the latest one is the one that should take effect.
     for (i = 0; i <= needleLength - 2; ++i)
-        shift[needleLength - 1 - suff[i]] = needleLength - 1 - i;
+        shift[needleLength - 1 - (CFIndex)suff[i]] = (unsigned long)(needleLength - 1 - i);
     // Since the Boyer-Moore algorithm moves the pointer back while scanning substrings, add the distance to the end of the potential substring.
     for (i = 0; i < needleLength - 1; ++i) {
-	shift[i] += (needleLength - 1 - i);
+	shift[i] += (unsigned long)(needleLength - 1 - i);
     }
 }
 
 static const uint8_t * __CFDataSearchBoyerMoore(const CFDataRef data, const uint8_t *haystack, unsigned long haystackLength, const uint8_t *needle, unsigned long needleLength, Boolean backwards) {
+    if (needleLength > (unsigned long)(LONG_MAX / sizeof(unsigned long))) {
+	__CFDataHandleOutOfMemory(data, LONG_MAX);
+    }
     unsigned long badCharacterShift[UCHAR_MAX + 1] = {0};
     unsigned long *goodSubstringShift = (unsigned long *)malloc(needleLength * sizeof(unsigned long));
     unsigned long *suffixLengths = (unsigned long *)malloc(needleLength * sizeof(unsigned long));
     if (!goodSubstringShift || !suffixLengths) {
-	__CFDataHandleOutOfMemory(data, needleLength * sizeof(unsigned long));
+	free(goodSubstringShift);
+	free(suffixLengths);
+	__CFDataHandleOutOfMemory(data, (CFIndex)(needleLength * sizeof(unsigned long)));
     }
     
     if(backwards) {
-	for (int i = 0; i < sizeof(badCharacterShift) / sizeof(*badCharacterShift); i++)
+	for (size_t i = 0; i < sizeof(badCharacterShift) / sizeof(*badCharacterShift); i++)
 	    badCharacterShift[i] = needleLength;
 	
-	for (int i = needleLength - 1; i >= 0; i--)
-	    badCharacterShift[needle[i]] = i;
+	for (CFIndex i = (CFIndex)needleLength - 1; i >= 0; i--)
+	    badCharacterShift[needle[i]] = (unsigned long)i;
 	
 	// To get the correct shift table for backwards search reverse the needle, compute the forwards shift table, and then reverse the result.
 	uint8_t *needleCopy = (uint8_t *)malloc(needleLength * sizeof(uint8_t));
 	if (!needleCopy) {
-	    __CFDataHandleOutOfMemory(data, needleLength * sizeof(uint8_t));
+	    free(goodSubstringShift);
+	    free(suffixLengths);
+	    __CFDataHandleOutOfMemory(data, (CFIndex)(needleLength * sizeof(uint8_t)));
 	}
 	memmove(needleCopy, needle, needleLength);
 	REVERSE_BUFFER(uint8_t, needleCopy, needleLength);
-	_computeGoodSubstringShift(needleCopy, needleLength, goodSubstringShift, suffixLengths);
+	_computeGoodSubstringShift(needleCopy, (CFIndex)needleLength, goodSubstringShift, suffixLengths);
 	REVERSE_BUFFER(unsigned long, goodSubstringShift, needleLength);
 	free(needleCopy);
     } else {
-	for (int i = 0; i < sizeof(badCharacterShift) / sizeof(*badCharacterShift); i++)
+	for (size_t i = 0; i < sizeof(badCharacterShift) / sizeof(*badCharacterShift); i++)
 	    badCharacterShift[i] = needleLength;
 	
-	for (int i = 0; i < needleLength; i++)
-	    badCharacterShift[needle[i]] = needleLength - i- 1;
+	for (unsigned long i = 0; i < needleLength; i++)
+	    badCharacterShift[needle[i]] = needleLength - i - 1;
 	
-	_computeGoodSubstringShift(needle, needleLength, goodSubstringShift, suffixLengths);
+	_computeGoodSubstringShift(needle, (CFIndex)needleLength, goodSubstringShift, suffixLengths);
     }
     
     const uint8_t *scan_needle;
@@ -730,7 +769,9 @@ static const uint8_t * __CFDataSearchBoyerMoore(const CFDataRef data, const uint
 		scan_haystack++;
 		scan_needle++;
 	    } else {
-		scan_haystack -= __CFMax(badCharacterShift[*scan_haystack], goodSubstringShift[scan_needle - needle]);
+		unsigned long step = __CFMax(badCharacterShift[*scan_haystack], goodSubstringShift[scan_needle - needle]);
+		if ((unsigned long)(scan_haystack - haystack) < step) break;
+		scan_haystack -= step;
 		scan_needle = needle;
 	    }
 	}
@@ -746,7 +787,9 @@ static const uint8_t * __CFDataSearchBoyerMoore(const CFDataRef data, const uint
 		scan_haystack--;
 		scan_needle--;
 	    } else {
-		scan_haystack += __CFMax(badCharacterShift[*scan_haystack], goodSubstringShift[scan_needle - needle]);
+		unsigned long step = __CFMax(badCharacterShift[*scan_haystack], goodSubstringShift[scan_needle - needle]);
+		if ((unsigned long)(end_haystack - scan_haystack) <= step) break;
+		scan_haystack += step;
 		scan_needle = needle + needleLength - 1;
 	    }
 	}
@@ -762,32 +805,43 @@ static const uint8_t * __CFDataSearchBoyerMoore(const CFDataRef data, const uint
 }
 
 CFRange _CFDataFindBytes(CFDataRef data, CFDataRef dataToFind, CFRange searchRange, CFDataSearchFlags compareOptions) {
-    const uint8_t *fullHaystack = CFDataGetBytePtr(data);
-    const uint8_t *needle = CFDataGetBytePtr(dataToFind);
-    unsigned long fullHaystackLength = CFDataGetLength(data);
-    unsigned long needleLength = CFDataGetLength(dataToFind);
-    
-    if(compareOptions & kCFDataSearchAnchored) {
-	if(searchRange.length > needleLength) {
-	    if(compareOptions & kCFDataSearchBackwards) {
-		searchRange.location += (searchRange.length - needleLength);
+    CFIndex fullLen = CFDataGetLength(data);
+    CFIndex findLen = CFDataGetLength(dataToFind);
+    if (fullLen <= 0 || findLen <= 0 || searchRange.location < 0 || searchRange.length < 0 || searchRange.location > fullLen) {
+	return CFRangeMake(kCFNotFound, 0);
+    }
+
+    unsigned long fullHaystackLength = (unsigned long)fullLen;
+    unsigned long needleLength = (unsigned long)findLen;
+    unsigned long remaining = fullHaystackLength - (unsigned long)searchRange.location;
+    if ((unsigned long)searchRange.length > remaining) {
+	searchRange.length = (CFIndex)remaining;
+    }
+
+    if (compareOptions & kCFDataSearchAnchored) {
+	if ((unsigned long)searchRange.length > needleLength) {
+	    if (compareOptions & kCFDataSearchBackwards) {
+		searchRange.location += (searchRange.length - (CFIndex)needleLength);
 	    }
-	    searchRange.length = needleLength;
+	    searchRange.length = (CFIndex)needleLength;
 	}
     }
-    if(searchRange.length > fullHaystackLength - searchRange.location) {
-	searchRange.length = fullHaystackLength - searchRange.location;
+
+    if ((unsigned long)searchRange.length < needleLength) {
+	return CFRangeMake(kCFNotFound, 0);
     }
-    
-    if(searchRange.length < needleLength || fullHaystackLength == 0 || needleLength == 0) {
+
+    const uint8_t *fullHaystack = CFDataGetBytePtr(data);
+    const uint8_t *needle = CFDataGetBytePtr(dataToFind);
+    if (NULL == fullHaystack || NULL == needle) {
 	return CFRangeMake(kCFNotFound, 0);
     }
 	
     const uint8_t *haystack = fullHaystack + searchRange.location;
-    const uint8_t *searchResult = __CFDataSearchBoyerMoore(data, haystack, searchRange.length, needle, needleLength, (compareOptions & kCFDataSearchBackwards) != 0);
+    const uint8_t *searchResult = __CFDataSearchBoyerMoore(data, haystack, (unsigned long)searchRange.length, needle, needleLength, (compareOptions & kCFDataSearchBackwards) != 0);
     CFIndex resultLocation = (searchResult == NULL) ? kCFNotFound : searchRange.location + (searchResult - haystack);
     
-    return CFRangeMake(resultLocation, resultLocation == kCFNotFound ? 0: needleLength);
+    return CFRangeMake(resultLocation, resultLocation == kCFNotFound ? 0 : (CFIndex)needleLength);
 }
 
 CFRange CFDataFind(CFDataRef data, CFDataRef dataToFind, CFRange searchRange, CFDataSearchFlags compareOptions) {
