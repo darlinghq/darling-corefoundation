@@ -81,6 +81,18 @@ static void testStripKeepsQuotedLiteral(void)
     CFRelease(loc);
 }
 
+// ICU separates en_US's day period with U+202F.
+static void testStripRemovesNarrowSpace(void)
+{
+    char buf[64];
+    CFLocaleRef loc = CFLocaleCreate(kCFAllocatorDefault, CFSTR("en_US"));
+    CFStringRef pattern = CFDateFormatterCreateDateFormatFromTemplate(kCFAllocatorDefault, CFSTR("Jmm"), 0, loc);
+    CHECK(pattern && CFEqual(pattern, CFSTR("h:mm")),
+          "en_US Jmm leaves no space behind: got \"%s\"", utf8(pattern, buf, sizeof(buf)));
+    if (pattern) CFRelease(pattern);
+    CFRelease(loc);
+}
+
 static CFDictionaryRef createPrefs(CFArrayRef months)
 {
     const void *symbolKeys[] = { CFSTR("1") };  // UDAT_MONTHS
@@ -197,6 +209,7 @@ int main(void)
     CHECK(rc == 1, "hardening: an out-of-range rangep gives false (rc=%d)", rc);
 
     testStripKeepsQuotedLiteral();
+    testStripRemovesNarrowSpace();
     testPreferences();
     testRegressions();
 

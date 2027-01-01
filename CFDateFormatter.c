@@ -113,6 +113,10 @@ static Boolean useTemplatePatternGenerator(CFLocaleRef locale, void(^work)(UDate
     return result;
 }
 
+static inline Boolean __CFDateFormatterIsSpace(UniChar c) {
+    return c == ' ' || c == 0x00A0 || c == 0x202F;
+}
+
 /*
  1) Scan the string for an AM/PM indicator
  2) Back up past any spaces in front of the AM/PM indicator
@@ -128,11 +132,11 @@ static void _CFDateFormatterStripAMPMIndicators(UniChar *buf, int32_t *bpatlen) 
         }
         if (!inQuote && buf[idx] == 'a') {
             CFIndex start = idx;
-            while (start > 0 && buf[start - 1] == ' ') {
+            while (start > 0 && __CFDateFormatterIsSpace(buf[start - 1])) {
                 start--;
             }
             CFIndex end = idx + 1;
-            while (end < len && (buf[end] == ' ' || buf[end] == 'a')) {
+            while (end < len && (__CFDateFormatterIsSpace(buf[end]) || buf[end] == 'a')) {
                 end++;
             }
             memmove(buf + start, buf + end, (size_t)(len - end) * sizeof(UniChar));
