@@ -31,9 +31,11 @@ extern Boolean _CFAttributedStringIsMutable(CFAttributedStringRef aStr);
 
 static BOOL _rangeCheckRange(__NSCFAttributedString *self, NSRange range)
 {
-    if ((uint64_t)range.location + range.length > [self length])
+    NSUInteger length = [self length];
+    if (range.location > length || range.length > length - range.location)
     {
-        [NSException raise:NSRangeException format:@"range (%d,%d) beyond NSAttributedString bounds (%d)", range.location, range.length, [self length]];
+        [NSException raise:NSRangeException format:@"range (%lu,%lu) beyond NSAttributedString bounds (%lu)",
+            (unsigned long)range.location, (unsigned long)range.length, (unsigned long)length];
         return NO;
     }
     return YES;
@@ -69,6 +71,11 @@ static BOOL _rangeCheckIndex(__NSCFAttributedString *self, NSUInteger index)
 
 - (void)addAttributes:(NSDictionary *)attrs range:(NSRange)range
 {
+    if (attrs == nil)
+    {
+        [NSException raise:NSInvalidArgumentException format:@"nil attributes dictionary"];
+        return;
+    }
     RANGE_CHECK_RANGE();
     CFAttributedStringSetAttributes((CFMutableAttributedStringRef)self, CFRangeMake(range.location, range.length), (CFDictionaryRef)attrs, false);
 }
@@ -90,6 +97,10 @@ static BOOL _rangeCheckIndex(__NSCFAttributedString *self, NSUInteger index)
 
 - (void)insertAttributedString:(NSAttributedString *)attrString atIndex:(NSUInteger)loc
 {
+    if (!_rangeCheckRange(self, NSMakeRange(loc, 0)))
+    {
+        return;
+    }
     CFAttributedStringReplaceAttributedString((CFMutableAttributedStringRef)self, CFRangeMake(loc, 0), (CFAttributedStringRef)attrString);
 }
 - (void)replaceCharactersInRange:(NSRange)range withAttributedString:(NSAttributedString *)attrString
@@ -150,31 +161,23 @@ static BOOL _rangeCheckIndex(__NSCFAttributedString *self, NSUInteger index)
 - (NSDictionary *)attributesAtIndex:(NSUInteger)index longestEffectiveRange:(NSRangePointer)range inRange:(NSRange)rangeLimit
 {
     RANGE_CHECK_INDEX();
-    NSDictionary *retVal = (NSDictionary *)CFAttributedStringGetAttributesAndLongestEffectiveRange((CFAttributedStringRef)self, index, 
-        CFRangeMake(rangeLimit.location, rangeLimit.length), (CFRange *)range);
-    // CF doesn't zero out missing ranges
-    if (retVal && range) {
-        if ((signed)(range->length) <= 0)
-        {
-            *range = NSMakeRange(0,0);
-        }
+    if (!_rangeCheckRange(self, rangeLimit))
+    {
+        return nil;
     }
-    return retVal;
+    return (NSDictionary *)CFAttributedStringGetAttributesAndLongestEffectiveRange((CFAttributedStringRef)self, index,
+        CFRangeMake(rangeLimit.location, rangeLimit.length), (CFRange *)range);
 }
 
 - (id)attribute:(NSString *)attrName atIndex:(NSUInteger)index longestEffectiveRange:(NSRangePointer)range inRange:(NSRange)rangeLimit
 {
     RANGE_CHECK_INDEX();
-    id retVal = (id)CFAttributedStringGetAttributeAndLongestEffectiveRange((CFAttributedStringRef)self, index, 
-        (CFStringRef)attrName, CFRangeMake(rangeLimit.location, rangeLimit.length), (CFRange *)range);
-    // CF doesn't zero out missing ranges
-    if (retVal && range) {
-        if ((signed)(range->length) <= 0)
-        {
-            *range = NSMakeRange(0,0);
-        }
+    if (!_rangeCheckRange(self, rangeLimit))
+    {
+        return nil;
     }
-    return retVal;
+    return (id)CFAttributedStringGetAttributeAndLongestEffectiveRange((CFAttributedStringRef)self, index,
+        (CFStringRef)attrName, CFRangeMake(rangeLimit.location, rangeLimit.length), (CFRange *)range);
 }
 
  - (id)attribute:(NSString *)attrName atIndex:(NSUInteger)index effectiveRange:(NSRangePointer)rangePtr

@@ -41,6 +41,10 @@ static Boolean _CFRunArrayIsEqual(__CFAttributedString *aStr, __CFAttributedStri
     {
         return false;
     }
+    if (aStr->_runArrayCount == 0)
+    {
+        return true;
+    }
     __CFRunArrayItem **inputArray = aStr->_attributes;
     __CFRunArrayItem **inputArray2 = aStr2->_attributes;
     if (inputArray == inputArray2)
@@ -55,30 +59,23 @@ static Boolean _CFRunArrayIsEqual(__CFAttributedString *aStr, __CFAttributedStri
     {
         __CFRunArrayItem *inp = inputArray[i];
         __CFRunArrayItem *inp2 = inputArray2[i];
-        if (inp)
+        if (inp == NULL || inp2 == NULL)
         {
-            if (inp2 == NULL)
-            {
-                return false;
-            }
-            if (inp->_range.location != inp2->_range.location || inp->_range.length != inp2->_range.length)
-            {
-                return false;
-            }
-            if (!CFEqual(inp->_dictionary, inp2->_dictionary))
-            {
-                return false;
-            }
-            next = i + inp->_range.length;
-        }
-        else
-        {
-            if (inp2)
+            if (inp != inp2)
             {
                 return false;
             }
             next = i + 1;
+            continue;
         }
+        if (!CFEqual(inp->_dictionary, inp2->_dictionary))
+        {
+            return false;
+        }
+        CFIndex end1 = inp->_range.location + inp->_range.length;
+        CFIndex end2 = inp2->_range.location + inp2->_range.length;
+        CFIndex nextIdx = __CFMin(end1, end2);
+        next = nextIdx > i ? nextIdx : i + 1;
     }
     return true;
 }
@@ -88,7 +85,14 @@ static __CFRunArrayItem * _CFRunArrayItemInit(CFRange range, CFDictionaryRef dic
 {
     __CFRunArrayItem *obj = (__CFRunArrayItem *)malloc(sizeof(__CFRunArrayItem));
     obj->_range = range;
-    obj->_dictionary = CFDictionaryCreateCopy(kCFAllocatorDefault, dict);
+    if (dict != NULL)
+    {
+        obj->_dictionary = CFDictionaryCreateCopy(kCFAllocatorDefault, dict);
+    }
+    else
+    {
+        obj->_dictionary = CFDictionaryCreate(kCFAllocatorDefault, NULL, NULL, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    }
     return obj;
 }
 
@@ -166,6 +170,10 @@ static void _CFRunArrayInsert(__CFAttributedString *attrStr, CFDictionaryRef dic
         }
         return;
     }
+    if (ptr == nil)
+    {
+        return;
+    }
 
     Boolean split = false;
     CFIndex ptrRangeLimit = ptr->_range.location + ptr->_range.length;
@@ -174,8 +182,15 @@ static void _CFRunArrayInsert(__CFAttributedString *attrStr, CFDictionaryRef dic
     do {
         if (clearOther)
         {
-            mergeDict = (CFMutableDictionaryRef)dict;
-            CFRetain(mergeDict);
+            if (dict != NULL)
+            {
+                mergeDict = (CFMutableDictionaryRef)dict;
+                CFRetain(mergeDict);
+            }
+            else
+            {
+                mergeDict = (CFMutableDictionaryRef)CFDictionaryCreate(kCFAllocatorDefault, NULL, NULL, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+            }
         }
         else
         {
@@ -184,7 +199,7 @@ static void _CFRunArrayInsert(__CFAttributedString *attrStr, CFDictionaryRef dic
             {
                 CFDictionaryRemoveValue(mergeDict, subtractValue);
             }
-            else
+            else if (dict != NULL)
             {
                 CFDictionaryApplyFunction(dict, mergeIntoDictionary, mergeDict);
             }
@@ -313,11 +328,23 @@ static void _CFRunArrayCopy(__CFAttributedString *to, __CFAttributedString *from
 
 static CFDictionaryRef _CFRunArrayObjectAtIndex(__CFAttributedString *aStr, CFIndex loc, CFRange *effectiveRange)
 {
-    if (loc > aStr->_runArrayCount)
+    if (loc < 0 || loc >= aStr->_runArrayCount || aStr->_attributes == NULL)
     {
+        if (effectiveRange)
+        {
+            *effectiveRange = CFRangeMake(0, 0);
+        }
         return NULL;
     }
     __CFRunArrayItem *ptr = aStr->_attributes[loc];
+    if (ptr == NULL)
+    {
+        if (effectiveRange)
+        {
+            *effectiveRange = CFRangeMake(0, 0);
+        }
+        return NULL;
+    }
     if (effectiveRange)
     {
         *effectiveRange = ptr->_range;
@@ -435,7 +462,7 @@ CFAttributedStringRef CFAttributedStringCreate(CFAllocatorRef alloc, CFStringRef
 CFAttributedStringRef CFAttributedStringCreateWithSubstring(CFAllocatorRef alloc, CFAttributedStringRef aStr, CFRange range)
 {
     CFIndex length = CFAttributedStringGetLength(aStr);
-    if (range.length == 0 || range.location + range.length > length)
+    if (range.location < 0 || range.length <= 0 || range.location > length || range.length > length - range.location)
     {
         return NULL;
     }
@@ -449,7 +476,7 @@ CFAttributedStringRef CFAttributedStringCreateWithSubstring(CFAllocatorRef alloc
 
     for (CFIndex i = 0; i < range.length; i = i + newLength)
     {
-        CFRange effRange;
+        CFRange effRange = CFRangeMake(0, 0);
         CFIndex selfIndex = i + delta;
         CFDictionaryRef attrs = CFAttributedStringGetAttributes(aStr, selfIndex, &effRange);
         newLength = effRange.length;
@@ -458,6 +485,10 @@ CFAttributedStringRef CFAttributedStringCreateWithSubstring(CFAllocatorRef alloc
             newLength -= selfIndex - effRange.location;
         }
         newLength = __CFMin(newLength, range.length - i);
+        if (newLength <= 0)
+        {
+            break;
+        }
         CFAttributedStringSetAttributes(obj, CFRangeMake(i, newLength), attrs, false);
     }
     return (CFAttributedStringRef)obj;
@@ -505,7 +536,7 @@ CFTypeRef CFAttributedStringGetAttribute(CFAttributedStringRef aStr, CFIndex loc
 {
     CF_OBJC_FUNCDISPATCHV(__kCFAttributedStringTypeID, id, (NSAttributedString *)aStr, attribute:attrName atIndex:loc effectiveRange:effectiveRange);
     CFDictionaryRef dict = CFAttributedStringGetAttributes(aStr, loc, effectiveRange);
-    return CFDictionaryGetValue(dict, attrName);
+    return dict != NULL ? CFDictionaryGetValue(dict, attrName) : NULL;
 }
 
 static inline Boolean _CFAttrValuesEqual(CFTypeRef val1, CFTypeRef val2)
@@ -517,73 +548,136 @@ static inline Boolean _CFAttrValuesEqual(CFTypeRef val1, CFTypeRef val2)
     return CFEqual(val1, val2);
 }
 
+static inline void _CFClampAttributedStringRange(CFRange inRange, CFIndex totalLength, CFIndex *outMin, CFIndex *outMax)
+{
+    if (totalLength <= 0 || inRange.length <= 0)
+    {
+        *outMin = 0;
+        *outMax = 0;
+        return;
+    }
+    CFIndex minLimit;
+    CFIndex maxLimit;
+    if (inRange.location < 0)
+    {
+        // inRange.length > 0 and inRange.location < 0, so their sum cannot overflow CFIndex.
+        CFIndex adjustedLen = inRange.length + inRange.location;
+        if (adjustedLen <= 0)
+        {
+            *outMin = 0;
+            *outMax = 0;
+            return;
+        }
+        minLimit = 0;
+        maxLimit = __CFMin(totalLength, adjustedLen);
+    }
+    else if (inRange.location >= totalLength)
+    {
+        *outMin = totalLength;
+        *outMax = totalLength;
+        return;
+    }
+    else
+    {
+        minLimit = inRange.location;
+        CFIndex remaining = totalLength - minLimit;
+        maxLimit = minLimit + __CFMin(inRange.length, remaining);
+    }
+    *outMin = minLimit;
+    *outMax = maxLimit;
+}
+
 CFDictionaryRef CFAttributedStringGetAttributesAndLongestEffectiveRange(CFAttributedStringRef aStr, CFIndex loc, CFRange inRange, CFRange *longestEffectiveRange)
 {
-    CFDictionaryRef retVal = CFAttributedStringGetAttributes(aStr, loc, longestEffectiveRange);
+    CFRange baseRange = CFRangeMake(0, 0);
+    CFDictionaryRef retVal = CFAttributedStringGetAttributes(aStr, loc, longestEffectiveRange != NULL ? &baseRange : NULL);
     if (longestEffectiveRange == NULL)
     {
         return retVal;
     }
-    CFIndex min = longestEffectiveRange->location;  // inclusive end
-    CFIndex max = longestEffectiveRange->location + longestEffectiveRange->length;  // exclusive end
+    if (retVal == NULL || baseRange.length <= 0)
+    {
+        *longestEffectiveRange = CFRangeMake(0, 0);
+        return retVal;
+    }
+    CFIndex totalLength = CFAttributedStringGetLength(aStr);
+    CFIndex minLimit, maxLimit;
+    _CFClampAttributedStringRange(inRange, totalLength, &minLimit, &maxLimit);
+    if (maxLimit <= minLimit)
+    {
+        *longestEffectiveRange = CFRangeMake(0, 0);
+        return retVal;
+    }
+    CFIndex min = baseRange.location;
+    CFIndex max = baseRange.location + baseRange.length;
     CFRange tempRange;
-    CFTypeRef compareVal;
-    CFIndex minLimit = __CFMax(0, inRange.location);
     while (min > minLimit)
     {
-        compareVal = (CFTypeRef)CFAttributedStringGetAttributes(aStr, min - 1, &tempRange);
-        if (!_CFAttrValuesEqual((CFTypeRef)retVal, compareVal))
+        tempRange = CFRangeMake(0, 0);
+        CFDictionaryRef compareVal = CFAttributedStringGetAttributes(aStr, min - 1, &tempRange);
+        if (compareVal == NULL || !_CFAttrValuesEqual((CFTypeRef)retVal, (CFTypeRef)compareVal) || tempRange.length <= 0 || tempRange.location >= min)
             break;
         min = tempRange.location;
     }
 
-    CFIndex inRangeLimit = inRange.location + inRange.length;
-    CFIndex maxLimit = __CFMin(CFAttributedStringGetLength(aStr), inRangeLimit);
     while (max < maxLimit)
     {
-        compareVal = (CFTypeRef)CFAttributedStringGetAttributes(aStr, max, &tempRange);
-        if (!_CFAttrValuesEqual((CFTypeRef)retVal, compareVal))
+        tempRange = CFRangeMake(0, 0);
+        CFDictionaryRef compareVal = CFAttributedStringGetAttributes(aStr, max, &tempRange);
+        if (compareVal == NULL || !_CFAttrValuesEqual((CFTypeRef)retVal, (CFTypeRef)compareVal) || tempRange.length <= 0 || tempRange.location + tempRange.length <= max)
             break;
         max = tempRange.location + tempRange.length;
     }
-    CFIndex newLocation = __CFMax(min, inRange.location);
-    CFIndex newLength = __CFMin(max, inRangeLimit) - newLocation;
-    *longestEffectiveRange = CFRangeMake(newLocation, newLength);
+    CFIndex newLocation = __CFMax(min, minLimit);
+    CFIndex newEnd = __CFMin(max, maxLimit);
+    *longestEffectiveRange = (newEnd > newLocation) ? CFRangeMake(newLocation, newEnd - newLocation) : CFRangeMake(0, 0);
     return retVal;
 }
 
 CFTypeRef CFAttributedStringGetAttributeAndLongestEffectiveRange(CFAttributedStringRef aStr, CFIndex loc, CFStringRef attrName, CFRange inRange, CFRange *longestEffectiveRange)
 {
-    CFTypeRef retVal = CFAttributedStringGetAttribute(aStr, loc, attrName, longestEffectiveRange);
+    CFRange baseRange = CFRangeMake(0, 0);
+    CFTypeRef retVal = CFAttributedStringGetAttribute(aStr, loc, attrName, longestEffectiveRange != NULL ? &baseRange : NULL);
     if (longestEffectiveRange == NULL)
     {
         return retVal;
     }
-    CFIndex min = longestEffectiveRange->location;  // inclusive end
-    CFIndex max = longestEffectiveRange->location + longestEffectiveRange->length;  // exclusive end
+    if (baseRange.length <= 0)
+    {
+        *longestEffectiveRange = CFRangeMake(0, 0);
+        return retVal;
+    }
+    CFIndex totalLength = CFAttributedStringGetLength(aStr);
+    CFIndex minLimit, maxLimit;
+    _CFClampAttributedStringRange(inRange, totalLength, &minLimit, &maxLimit);
+    if (maxLimit <= minLimit)
+    {
+        *longestEffectiveRange = CFRangeMake(0, 0);
+        return retVal;
+    }
+    CFIndex min = baseRange.location;
+    CFIndex max = baseRange.location + baseRange.length;
     CFRange tempRange;
-    CFTypeRef compareVal;
-    CFIndex minLimit = __CFMax(0, inRange.location);
     while (min > minLimit)
     {
-        compareVal = CFAttributedStringGetAttribute(aStr, min - 1, attrName, &tempRange);
-        if (!_CFAttrValuesEqual(retVal, compareVal))
+        tempRange = CFRangeMake(0, 0);
+        CFTypeRef compareVal = CFAttributedStringGetAttribute(aStr, min - 1, attrName, &tempRange);
+        if (!_CFAttrValuesEqual(retVal, compareVal) || tempRange.length <= 0 || tempRange.location >= min)
             break;
         min = tempRange.location;
     }
 
-    CFIndex inRangeLimit = inRange.location + inRange.length;
-    CFIndex maxLimit = __CFMin(CFAttributedStringGetLength(aStr), inRangeLimit);
     while (max < maxLimit)
     {
-        compareVal = CFAttributedStringGetAttribute(aStr, max, attrName, &tempRange);
-        if (!_CFAttrValuesEqual(retVal, compareVal))
+        tempRange = CFRangeMake(0, 0);
+        CFTypeRef compareVal = CFAttributedStringGetAttribute(aStr, max, attrName, &tempRange);
+        if (!_CFAttrValuesEqual(retVal, compareVal) || tempRange.length <= 0 || tempRange.location + tempRange.length <= max)
             break;
         max = tempRange.location + tempRange.length;
     }
-    CFIndex newLocation = __CFMax(min, inRange.location);
-    CFIndex newLength = __CFMin(max, inRangeLimit) - newLocation;
-    *longestEffectiveRange = CFRangeMake(newLocation, newLength);
+    CFIndex newLocation = __CFMax(min, minLimit);
+    CFIndex newEnd = __CFMin(max, maxLimit);
+    *longestEffectiveRange = (newEnd > newLocation) ? CFRangeMake(newLocation, newEnd - newLocation) : CFRangeMake(0, 0);
     return retVal;
 }
 
@@ -645,6 +739,10 @@ void CFAttributedStringReplaceString(CFMutableAttributedStringRef aStr, CFRange 
     }
     else if (range.location == oldLength)
     {
+        if (adding == 0)
+        {
+            return;
+        }
         // Extending old string at end. Attributes copied from last character
         ptr->_attributes[oldLength - 1]->_range.length += adding;
         ptr->_attributes = (__CFRunArrayItem **)realloc(ptr->_attributes, sizeof(__CFRunArrayItem *) * (ptr->_runArrayCount + adding));
@@ -717,6 +815,12 @@ void CFAttributedStringReplaceString(CFMutableAttributedStringRef aStr, CFRange 
             }
         }
         ptr->_runArrayCount += delta;
+        if (ptr->_runArrayCount == 0)
+        {
+            free(ptr->_attributes);
+            ptr->_attributes = NULL;
+            return;
+        }
 
         // Make sure attribute array is correct for length of new string
         CFIndex endNewAdd = range.location + adding;
@@ -735,21 +839,26 @@ CFMutableStringRef CFAttributedStringGetMutableString(CFMutableAttributedStringR
 
 void CFAttributedStringSetAttributes(CFMutableAttributedStringRef aStr, CFRange range, CFDictionaryRef replacement, Boolean clearOtherAttributes)
 {
+    if (replacement == NULL && !clearOtherAttributes)
+    {
+        return;
+    }
     if (clearOtherAttributes)
     {
         CF_OBJC_FUNCDISPATCHV(__kCFAttributedStringTypeID, void, (NSMutableAttributedString *)aStr, setAttributes:(NSDictionary *)replacement range:NSMakeRange(range.location, range.length));
     }
     CF_OBJC_FUNCDISPATCHV(__kCFAttributedStringTypeID, void, (NSMutableAttributedString *)aStr, addAttributes:(NSDictionary *)replacement range:NSMakeRange(range.location, range.length));
+    if (replacement == NULL)
+    {
+        CFDictionaryRef empty = CFDictionaryCreate(kCFAllocatorDefault, NULL, NULL, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+        _CFRunArrayInsert((__CFAttributedString *)aStr, empty, range, true, NULL);
+        CFRelease(empty);
+        return;
+    }
     // The dictionary can belong to a run of this string that is about to go away.
-    if (replacement != NULL)
-    {
-        CFRetain(replacement);
-    }
+    CFRetain(replacement);
     _CFRunArrayInsert((__CFAttributedString *)aStr, replacement, range, clearOtherAttributes, NULL);
-    if (replacement != NULL)
-    {
-        CFRelease(replacement);
-    }
+    CFRelease(replacement);
 }
 
 void CFAttributedStringSetAttribute(CFMutableAttributedStringRef aStr, CFRange range, CFStringRef attrName, CFTypeRef value)
@@ -764,6 +873,10 @@ void CFAttributedStringSetAttribute(CFMutableAttributedStringRef aStr, CFRange r
 void CFAttributedStringRemoveAttribute(CFMutableAttributedStringRef aStr, CFRange range, CFStringRef attrName)
 {
     CF_OBJC_FUNCDISPATCHV(__kCFAttributedStringTypeID, void, (NSAttributedString *)aStr, removeAttribute:attrName range:NSMakeRange(range.location, range.length));
+    if (attrName == NULL)
+    {
+        return;
+    }
     _CFRunArrayInsert(aStr, NULL, range, false, attrName);
 }
 
@@ -788,8 +901,12 @@ void CFAttributedStringReplaceAttributedString(CFMutableAttributedStringRef aStr
     CFIndex len = CFStringGetLength(replaceString);
     for (CFIndex next, i = 0; i < len; i = next)
     {
-        CFRange replacementRange;
+        CFRange replacementRange = CFRangeMake(0, 0);
         CFDictionaryRef attrs = CFAttributedStringGetAttributes(replacement, i, &replacementRange);
+        if (replacementRange.length <= 0)
+        {
+            break;
+        }
         _CFRunArrayInsert(aStr, attrs, CFRangeMake(i + range.location, replacementRange.length), true, NULL);
         next = i + replacementRange.length;
     }
