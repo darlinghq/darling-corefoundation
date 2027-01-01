@@ -93,19 +93,21 @@ static void testStripRemovesNarrowSpace(void)
     CFRelease(loc);
 }
 
-// The day period stands between the time and its neighbour, which must stay apart.
-static void testStripKeepsNeighboursApart(void)
+// As measured on macOS 26.7.3, the spaces on both sides of the day period go with it.
+static void testStripDropsBothSpaces(void)
 {
     static const struct { CFStringRef locale, tmplate, part; } cases[] = {
-        { CFSTR("en_US"), CFSTR("Jmmz"), CFSTR("h:mm z") },
-        { CFSTR("zh_Hans_HK"), CFSTR("yMdJmm"), CFSTR("y h:mm") },
+        { CFSTR("en_US"), CFSTR("Jmmz"), CFSTR("h:mmz") },
+        { CFSTR("en_US"), CFSTR("Jmmssz"), CFSTR("h:mm:ssz") },
+        { CFSTR("zh_Hans_HK"), CFSTR("yMdJmm"), CFSTR("yh:mm") },
+        { CFSTR("ko_KR"), CFSTR("yMdJmm"), CFSTR("d.h:mm") },
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         char name[64], tmpl[64], buf[64];
         CFLocaleRef loc = CFLocaleCreate(kCFAllocatorDefault, cases[i].locale);
         CFStringRef pattern = CFDateFormatterCreateDateFormatFromTemplate(kCFAllocatorDefault, cases[i].tmplate, 0, loc);
         CHECK(pattern && CFStringFind(pattern, cases[i].part, 0).location != kCFNotFound,
-              "%s %s keeps a space where the day period was: got \"%s\"", utf8(cases[i].locale, name, sizeof(name)),
+              "%s %s drops the spaces around the day period: got \"%s\"", utf8(cases[i].locale, name, sizeof(name)),
               utf8(cases[i].tmplate, tmpl, sizeof(tmpl)), utf8(pattern, buf, sizeof(buf)));
         if (pattern) CFRelease(pattern);
         CFRelease(loc);
@@ -228,7 +230,7 @@ int main(void)
 
     testStripKeepsQuotedLiteral();
     testStripRemovesNarrowSpace();
-    testStripKeepsNeighboursApart();
+    testStripDropsBothSpaces();
     testPreferences();
     testRegressions();
 
