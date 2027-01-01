@@ -172,7 +172,7 @@ static CFStringRef __copyErrorDebugDescription(CFErrorRef error) {
 #pragma mark Property List Validation
 
 // don't allow _CFKeyedArchiverUID here
-#define __CFAssertIsPList(cf) CFAssert2(CFGetTypeID(cf) == CFStringGetTypeID() || CFGetTypeID(cf) == CFArrayGetTypeID() || CFGetTypeID(cf) == CFBooleanGetTypeID() || CFGetTypeID(cf) == CFNumberGetTypeID() || CFGetTypeID(cf) == CFDictionaryGetTypeID() || CFGetTypeID(cf) == CFDateGetTypeID() || CFGetTypeID(cf) == CFDataGetTypeID(), __kCFLogAssertion, "%s(): %p not of a property list type", __PRETTY_FUNCTION__, cf);
+#define __CFAssertIsPList(cf) CFAssert2((cf) == NULL || CFGetTypeID(cf) == CFStringGetTypeID() || CFGetTypeID(cf) == CFArrayGetTypeID() || CFGetTypeID(cf) == CFBooleanGetTypeID() || CFGetTypeID(cf) == CFNumberGetTypeID() || CFGetTypeID(cf) == CFDictionaryGetTypeID() || CFGetTypeID(cf) == CFDateGetTypeID() || CFGetTypeID(cf) == CFDataGetTypeID(), __kCFLogAssertion, "%s(): %p not of a property list type", __PRETTY_FUNCTION__, cf);
 
 struct context {
     bool answer;
@@ -197,7 +197,7 @@ static void __CFPropertyListIsDictPlistAux(const void *key, const void *value, v
     if (!ctx->answer) return;
     if (!key && !*(ctx->error)) *(ctx->error) = (CFStringRef)CFRetain(CFSTR("property list dictionaries cannot contain NULL keys"));
     if (!value && !*(ctx->error)) *(ctx->error) = (CFStringRef)CFRetain(CFSTR("property list dictionaries cannot contain NULL values"));
-    if (stringtype != CFGetTypeID(key) && !*(ctx->error)) {
+    if (key && stringtype != CFGetTypeID(key) && !*(ctx->error)) {
 	CFStringRef desc = CFCopyTypeIDDescription(CFGetTypeID(key));
 	*(ctx->error) = CFStringCreateWithFormat(kCFAllocatorSystemDefault, NULL, CFSTR("property list dictionaries may only have keys which are CFStrings, not '%@'"), desc);
 	CFRelease(desc);
@@ -2780,6 +2780,9 @@ CFPropertyListRef CFPropertyListCreateFromXMLData(CFAllocatorRef allocator, CFDa
     return result;
 }
 
+// macOS 26.7.3 reports an invalid property list with the code of a write stream error
+enum { _kCFPropertyListWriteInvalidError = 3851 };
+
 CFDataRef CFPropertyListCreateData(CFAllocatorRef allocator, CFPropertyListRef propertyList, CFPropertyListFormat format, CFOptionFlags options, CFErrorRef *error) {
     initStatics();
     CFAssert1(format != kCFPropertyListOpenStepFormat, __kCFLogAssertion, "%s(): kCFPropertyListOpenStepFormat not supported for writing", __PRETTY_FUNCTION__);
@@ -2793,23 +2796,41 @@ CFDataRef CFPropertyListCreateData(CFAllocatorRef allocator, CFPropertyListRef p
     CFStringRef validErr = NULL;
     if (!_CFPropertyListIsValidWithErrorString(propertyList, format, &validErr)) {
         CFLog(kCFLogLevelError, CFSTR("Property list invalid for format: %d (%@)"), format, validErr);
+        if (error) {
+            *error = __CFPropertyListCreateError(_kCFPropertyListWriteInvalidError, CFSTR("Property list invalid for format: %d (%@)"), (int)format, validErr ? validErr : CFSTR("unknown"));
+        }
 	if (validErr) CFRelease(validErr);
         return NULL;
     }
     
     if (format == kCFPropertyListOpenStepFormat) {
         CFLog(kCFLogLevelError, CFSTR("Property list format kCFPropertyListOpenStepFormat not supported for writing"));
+        if (error) {
+            *error = __CFPropertyListCreateError(_kCFPropertyListWriteInvalidError, CFSTR("Property list format kCFPropertyListOpenStepFormat not supported for writing"));
+        }
         return NULL;
     } else if (format == kCFPropertyListXMLFormat_v1_0) {
         data = _CFPropertyListCreateXMLData(allocator, propertyList, true);
+        if (!data && error) {
+            *error = __CFPropertyListCreateError(_kCFPropertyListWriteInvalidError, CFSTR("Property list format kCFPropertyListXMLFormat_v1_0 specified but was not a valid property list type"));
+        }
     } else if (format == kCFPropertyListBinaryFormat_v1_0) {
 #if DEPLOYMENT_TARGET_MACOSX || DEPLOYMENT_TARGET_EMBEDDED || DEPLOYMENT_TARGET_WINDOWS
         // TODO: Is it more efficient to create a stream here or just use a mutable data?
         CFWriteStreamRef stream = CFWriteStreamCreateWithAllocatedBuffers(kCFAllocatorSystemDefault, allocator);
-        CFWriteStreamOpen(stream);
+        if (!stream || !CFWriteStreamOpen(stream)) {
+            if (stream) CFRelease(stream);
+            if (error) {
+                *error = __CFPropertyListCreateError(kCFPropertyListWriteStreamError, CFSTR("Property list writing could not be completed because the output stream could not be opened."));
+            }
+            return NULL;
+        }
         CFIndex len = CFPropertyListWrite(propertyList, stream, format, options, error);
         if (0 < len) {
             data = (CFDataRef)CFWriteStreamCopyProperty(stream, kCFStreamPropertyDataWritten);
+            if (!data && error) {
+                *error = __CFPropertyListCreateError(kCFPropertyListWriteStreamError, CFSTR("Property list writing could not be completed because the serialized data could not be retrieved."));
+            }
         }
         CFWriteStreamClose(stream);
 	CFRelease(stream);
@@ -2820,6 +2841,9 @@ CFDataRef CFPropertyListCreateData(CFAllocatorRef allocator, CFPropertyListRef p
 #endif
     } else {
 	CFLog(kCFLogLevelError, CFSTR("Unknown format option"));
+        if (error) {
+            *error = __CFPropertyListCreateError(_kCFPropertyListWriteInvalidError, CFSTR("Unknown format option"));
+        }
     }
     
     return data;
@@ -2834,23 +2858,38 @@ CFIndex CFPropertyListWrite(CFPropertyListRef propertyList, CFWriteStreamRef str
     CFAssert2(format == kCFPropertyListXMLFormat_v1_0 || format == kCFPropertyListBinaryFormat_v1_0, __kCFLogAssertion, "%s(): Unrecognized option %d", __PRETTY_FUNCTION__, format);
     CFAssert1(propertyList != NULL, __kCFLogAssertion, "%s(): Cannot be called with a NULL property list", __PRETTY_FUNCTION__);
     __CFAssertIsPList(propertyList);
-    CFAssert1(CFWriteStreamGetTypeID() == CFGetTypeID(stream), __kCFLogAssertion, "%s(): stream argument is not a write stream", __PRETTY_FUNCTION__);
-    CFAssert1(kCFStreamStatusOpen == CFWriteStreamGetStatus(stream) || kCFStreamStatusWriting == CFWriteStreamGetStatus(stream), __kCFLogAssertion, "%s():  stream is not open", __PRETTY_FUNCTION__);
+    CFAssert1(stream == NULL || CFWriteStreamGetTypeID() == CFGetTypeID(stream), __kCFLogAssertion, "%s(): stream argument is not a write stream", __PRETTY_FUNCTION__);
+    CFAssert1(stream == NULL || kCFStreamStatusOpen == CFWriteStreamGetStatus(stream) || kCFStreamStatusWriting == CFWriteStreamGetStatus(stream), __kCFLogAssertion, "%s():  stream is not open", __PRETTY_FUNCTION__);
     
+    if (stream == NULL) {
+        if (error) {
+            *error = __CFPropertyListCreateError(kCFPropertyListWriteStreamError, CFSTR("Property list writing could not be completed because stream is NULL."));
+        }
+        return 0;
+    }
     CFStringRef validErr = NULL;
     if (!_CFPropertyListIsValidWithErrorString(propertyList, format, &validErr)) {
         CFLog(kCFLogLevelError, CFSTR("Property list invalid for format: %d (%@)"), format, validErr);
+        if (error) {
+            *error = __CFPropertyListCreateError(_kCFPropertyListWriteInvalidError, CFSTR("Property list invalid for format: %d (%@)"), (int)format, validErr ? validErr : CFSTR("unknown"));
+        }
 	if (validErr) CFRelease(validErr);
         return 0;
     }
     if (format == kCFPropertyListOpenStepFormat) {
         CFLog(kCFLogLevelError, CFSTR("Property list format kCFPropertyListOpenStepFormat not supported for writing"));
+        if (error) {
+            *error = __CFPropertyListCreateError(_kCFPropertyListWriteInvalidError, CFSTR("Property list format kCFPropertyListOpenStepFormat not supported for writing"));
+        }
         return 0;
     }
     if (format == kCFPropertyListXMLFormat_v1_0) {
         CFDataRef data = _CFPropertyListCreateXMLData(kCFAllocatorSystemDefault, propertyList, true);
         if (!data) {
             CFLog(kCFLogLevelError, CFSTR("Property list format kCFPropertyListXMLFormat_v1_0 specified but was not a valid property list type"));
+            if (error) {
+                *error = __CFPropertyListCreateError(_kCFPropertyListWriteInvalidError, CFSTR("Property list format kCFPropertyListXMLFormat_v1_0 specified but was not a valid property list type"));
+            }
             return 0;
         }
         CFIndex len = CFDataGetLength(data);
@@ -2864,15 +2903,16 @@ CFIndex CFPropertyListWrite(CFPropertyListRef propertyList, CFWriteStreamRef str
 	    }
 	    if (ret < 0) {
 		CFErrorRef underlyingError = CFWriteStreamCopyError(stream);
-                if (underlyingError) {
-                    if (error) {
-                        // Wrap the error from CFWriteStreamCopy in a new error
-                        CFMutableDictionaryRef userInfo = CFDictionaryCreateMutable(kCFAllocatorSystemDefault, 0, &kCFCopyStringDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks); 
-                        CFDictionarySetValue(userInfo, kCFErrorDebugDescriptionKey, CFSTR("Property list writing could not be completed because the stream had an unknown error."));
+                if (error) {
+                    CFMutableDictionaryRef userInfo = CFDictionaryCreateMutable(kCFAllocatorSystemDefault, 0, &kCFCopyStringDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+                    CFDictionarySetValue(userInfo, kCFErrorDebugDescriptionKey, CFSTR("Property list writing could not be completed because the stream had an unknown error."));
+                    if (underlyingError) {
                         CFDictionarySetValue(userInfo, kCFErrorUnderlyingErrorKey, underlyingError);
-                        *error = CFErrorCreate(kCFAllocatorSystemDefault, kCFErrorDomainCocoa, kCFPropertyListWriteStreamError, userInfo);
-                        CFRelease(userInfo);
                     }
+                    *error = CFErrorCreate(kCFAllocatorSystemDefault, kCFErrorDomainCocoa, kCFPropertyListWriteStreamError, userInfo);
+                    CFRelease(userInfo);
+                }
+                if (underlyingError) {
                     CFRelease(underlyingError);
                 }
 		CFRelease(data);
@@ -2890,6 +2930,9 @@ CFIndex CFPropertyListWrite(CFPropertyListRef propertyList, CFWriteStreamRef str
         return len;
     }
     CFLog(kCFLogLevelError, CFSTR("Unknown format option"));
+    if (error) {
+        *error = __CFPropertyListCreateError(_kCFPropertyListWriteInvalidError, CFSTR("Unknown format option"));
+    }
     return 0;
 }
 
@@ -2969,10 +3012,16 @@ CFPropertyListRef CFPropertyListCreateWithStream(CFAllocatorRef allocator, CFRea
     initStatics();
     
     CFAssert1(stream != NULL, __kCFLogAssertion, "%s(): NULL stream not allowed", __PRETTY_FUNCTION__);
-    CFAssert1(CFReadStreamGetTypeID() == CFGetTypeID(stream), __kCFLogAssertion, "%s(): stream argument is not a read stream", __PRETTY_FUNCTION__);
-    CFAssert1(kCFStreamStatusOpen == CFReadStreamGetStatus(stream) || kCFStreamStatusReading == CFReadStreamGetStatus(stream), __kCFLogAssertion, "%s():  stream is not open", __PRETTY_FUNCTION__);
+    CFAssert1(stream == NULL || CFReadStreamGetTypeID() == CFGetTypeID(stream), __kCFLogAssertion, "%s(): stream argument is not a read stream", __PRETTY_FUNCTION__);
+    CFAssert1(stream == NULL || kCFStreamStatusOpen == CFReadStreamGetStatus(stream) || kCFStreamStatusReading == CFReadStreamGetStatus(stream), __kCFLogAssertion, "%s():  stream is not open", __PRETTY_FUNCTION__);
     CFAssert2(mutabilityOption == kCFPropertyListImmutable || mutabilityOption == kCFPropertyListMutableContainers || mutabilityOption == kCFPropertyListMutableContainersAndLeaves, __kCFLogAssertion, "%s(): Unrecognized option %d", __PRETTY_FUNCTION__, mutabilityOption);
     
+    if (stream == NULL) {
+        if (error) {
+            *error = __CFPropertyListCreateError(kCFPropertyListReadStreamError, CFSTR("Property list reading could not be completed because stream is NULL."));
+        }
+        return NULL;
+    }
     if (0 == streamLength) streamLength = LONG_MAX;
     CFErrorRef underlyingError = NULL;
     CFIndex buflen = 0;
