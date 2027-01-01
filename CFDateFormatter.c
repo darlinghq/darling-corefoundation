@@ -385,6 +385,39 @@ static void __CFDateFormatterReleaseCustomProperties(CFDateFormatterRef formatte
 #undef RELEASE_CUSTOM
 }
 
+// The first len characters of str, copied to stackBuf or, past its size, to *heapBuf when str has no UTF-16 storage.
+static const UChar *__CFDateFormatterGetCharacters(CFStringRef str, CFIndex len, UChar stackBuf[BUFFER_SIZE], UChar **heapBuf) {
+    const UChar *chars = (const UChar *)CFStringGetCharactersPtr(str);
+    if (chars) return chars;
+    UChar *buf = stackBuf;
+    if (len > BUFFER_SIZE) buf = *heapBuf = (UChar *)CFAllocatorAllocate(kCFAllocatorSystemDefault, sizeof(UChar) * len, 0);
+    if (buf) CFStringGetCharacters(str, CFRangeMake(0, len), (UniChar *)buf);
+    return buf;
+}
+
+static Boolean __CFDateFormatterApplyPatternString(UDateFormat *icudf, CFStringRef pattern) {
+    CFIndex cnt = CFStringGetLength(pattern);
+    UChar stackBuf[BUFFER_SIZE], *heapBuf = NULL;
+    const UChar *ustr = __CFDateFormatterGetCharacters(pattern, cnt, stackBuf, &heapBuf);
+    if (NULL == ustr) return false;
+    __cficu_udat_applyPattern(icudf, false, ustr, (int32_t)cnt);
+    if (heapBuf) CFAllocatorDeallocate(kCFAllocatorSystemDefault, heapBuf);
+    return true;
+}
+
+static void __CFDateFormatterSetSymbol(UDateFormat *icudf, UDateFormatSymbolType type, CFIndex index, CFStringRef str) {
+    UChar buf[BUFFER_SIZE];
+    CFIndex len = CFStringGetLength(str);
+    const UChar *ustr = (const UChar *)CFStringGetCharactersPtr(str);
+    if (NULL == ustr) {
+        len = __CFMin(BUFFER_SIZE, len);
+        CFStringGetCharacters(str, CFRangeMake(0, len), (UniChar *)buf);
+        ustr = buf;
+    }
+    UErrorCode status = U_ZERO_ERROR;
+    __cficu_udat_setSymbols(icudf, type, (int32_t)index, ustr, (int32_t)len, &status);
+}
+
 static void __CFDateFormatterDeallocate(CFTypeRef cf) {
     CFDateFormatterRef formatter = (CFDateFormatterRef)cf;
     if (formatter->_df) __cficu_udat_close(formatter->_df);
@@ -574,16 +607,7 @@ static void __ApplyUDateFormatSymbol(CFDateFormatterRef formatter) {
     for (CFIndex i = 0; i < 2; i++) {
         CFStringRef sym = ampm[i];
         if (sym != NULL) {
-            CFIndex item_cnt = CFStringGetLength(sym);
-            STACK_BUFFER_DECL(UChar, item_buffer, __CFMin(BUFFER_SIZE, item_cnt));
-            UChar *item_ustr = (UChar *)CFStringGetCharactersPtr(sym);
-            if (NULL == item_ustr) {
-                item_cnt = __CFMin(BUFFER_SIZE, item_cnt);
-                CFStringGetCharacters(sym, CFRangeMake(0, item_cnt), (UniChar *)item_buffer);
-                item_ustr = item_buffer;
-            }
-            UErrorCode status = U_ZERO_ERROR;
-            __cficu_udat_setSymbols(formatter->_df, UDAT_AM_PMS, i, item_ustr, item_cnt, &status);
+            __CFDateFormatterSetSymbol(formatter->_df, UDAT_AM_PMS, i, sym);
         }
     }
 }
@@ -728,15 +752,8 @@ static void __ResetUDateFormat(CFDateFormatterRef df, Boolean goingToHaveCustomF
             __cficu_udat_applyPattern(icudf, false, NULL, 0);
         }
     }
-    if (!wantRelative && df->_property._HasCustomFormat == kCFBooleanTrue) {
-        CFIndex cnt = CFStringGetLength(df->_format);
-        STACK_BUFFER_DECL(UChar, ubuffer, cnt);
-        const UChar *ustr = (UChar *)CFStringGetCharactersPtr((CFStringRef)df->_format);
-        if (NULL == ustr) {
-            CFStringGetCharacters(df->_format, CFRangeMake(0, cnt), (UniChar *)ubuffer);
-            ustr = ubuffer;
-        }
-        __cficu_udat_applyPattern(icudf, false, ustr, cnt);
+    if (!wantRelative && df->_property._HasCustomFormat == kCFBooleanTrue && df->_format != NULL) {
+        __CFDateFormatterApplyPatternString(icudf, df->_format);
     }
     
     CFStringRef calident = (CFStringRef)CFLocaleGetValue(df->_locale, kCFLocaleCalendarIdentifierKey);
@@ -800,16 +817,7 @@ static void __ResetUDateFormat(CFDateFormatterRef df, Boolean goingToHaveCustomF
             CFIndex cnt = CFStringGetLength(formatString);
             CFAssert1(cnt <= 1024, __kCFLogAssertion, "%s(): format string too long", __PRETTY_FUNCTION__);
             if (df->_format != formatString && cnt <= 1024) {
-                STACK_BUFFER_DECL(UChar, ubuffer, cnt);
-                const UChar *ustr = (UChar *)CFStringGetCharactersPtr((CFStringRef)formatString);
-                if (NULL == ustr) {
-                    CFStringGetCharacters(formatString, CFRangeMake(0, cnt), (UniChar *)ubuffer);
-                    ustr = ubuffer;
-                }
-                UErrorCode status = U_ZERO_ERROR;
-//            __cficu_udat_applyPattern(df->_df, false, ustr, cnt, &status);
-                __cficu_udat_applyPattern(df->_df, false, ustr, cnt);
-                if (U_SUCCESS(status)) {
+                if (__CFDateFormatterApplyPatternString(df->_df, formatString)) {
                     if (df->_format) CFRelease(df->_format);
                     df->_format = (CFStringRef)CFStringCreateCopy(CFGetAllocator(df), formatString);
                 }
@@ -1110,16 +1118,7 @@ static void __substituteFormatStringFromPrefsDF(CFDateFormatterRef formatter, bo
                         CFRange result;
                         if (CFStringFindWithOptions(formatString, dateString, CFRangeMake(0, formatter_len), 0, &result)) {
                             CFStringReplace(formatString, result, pref);
-                            int32_t new_len = CFStringGetLength(formatString);
-                            STACK_BUFFER_DECL(UChar, new_buffer, new_len);
-                            const UChar *new_ustr = (UChar *)CFStringGetCharactersPtr(formatString);
-                            if (NULL == new_ustr) {
-                                CFStringGetCharacters(formatString, CFRangeMake(0, new_len), (UniChar *)new_buffer);
-                                new_ustr = new_buffer;
-                                }
-                            status = U_ZERO_ERROR;
-//                            __cficu_udat_applyPattern(formatter->_df, false, new_ustr, new_len, &status);
-                            __cficu_udat_applyPattern(formatter->_df, false, new_ustr, new_len);
+                            __CFDateFormatterApplyPatternString(formatter->_df, formatString);
                         }
                         CFRelease(formatString);
                     }
@@ -1283,27 +1282,27 @@ static CFStringRef __CFDateFormatterCreateForcedString(CFDateFormatterRef format
     __block int32_t newPatternLen = 0;
     Boolean success = useTemplatePatternGenerator(formatter->_locale, ^(UDateTimePatternGenerator *ptg) {
         CFIndex cnt = CFStringGetLength(inString);
-        STACK_BUFFER_DECL(UChar, ubuffer, cnt);
-        const UChar *ustr = (UChar *)CFStringGetCharactersPtr(inString);
-        if (NULL == ustr) {
-            CFStringGetCharacters(inString, CFRangeMake(0, cnt), (UniChar *)ubuffer);
-            ustr = ubuffer;
-        }
+        UChar ubuffer[BUFFER_SIZE], *heapBuf = NULL;
+        const UChar *ustr = __CFDateFormatterGetCharacters(inString, cnt, ubuffer, &heapBuf);
+        if (NULL == ustr) return;
         STACK_BUFFER_DECL(UChar, outBuffer, 256);
         
         UErrorCode err = U_ZERO_ERROR;
-        newPatternLen = uadatpg_remapPatternWithOptions(ptg, ustr, cnt, options, outBuffer, 256, &err);
+        newPatternLen = uadatpg_remapPatternWithOptions(ptg, ustr, (int32_t)cnt, options, outBuffer, 256, &err);
         if (U_SUCCESS(err)) {
             result = CFStringCreateWithCharacters(kCFAllocatorSystemDefault, outBuffer, newPatternLen);
-        } else if (err == U_BUFFER_OVERFLOW_ERROR) {
+        } else if (err == U_BUFFER_OVERFLOW_ERROR && newPatternLen > 0) {
             err = U_ZERO_ERROR;
-            UChar *largerBuffer = calloc(newPatternLen + 1, sizeof(UChar));
-            newPatternLen = uadatpg_remapPatternWithOptions(ptg, ustr, cnt, options, largerBuffer, newPatternLen + 1, &err);
-            if (U_SUCCESS(err)) {
-                result = CFStringCreateWithCharacters(kCFAllocatorSystemDefault, largerBuffer, newPatternLen);
+            UChar *largerBuffer = calloc((size_t)newPatternLen + 1, sizeof(UChar));
+            if (largerBuffer != NULL) {
+                newPatternLen = uadatpg_remapPatternWithOptions(ptg, ustr, (int32_t)cnt, options, largerBuffer, newPatternLen + 1, &err);
+                if (U_SUCCESS(err)) {
+                    result = CFStringCreateWithCharacters(kCFAllocatorSystemDefault, largerBuffer, newPatternLen);
+                }
+                free(largerBuffer);
             }
-            free(largerBuffer);
         }
+        if (heapBuf) CFAllocatorDeallocate(kCFAllocatorSystemDefault, heapBuf);
     });
     return success && result && newPatternLen > 0 ? result : CFRetain(inString);
 }
@@ -1348,16 +1347,7 @@ void CFDateFormatterSetFormat(CFDateFormatterRef formatter, CFStringRef formatSt
             __ResetUDateFormat(formatter, true);
             // the "true" results in: if you set a custom format string, you don't get relative date formatting
         }
-        STACK_BUFFER_DECL(UChar, ubuffer, cnt);
-        const UChar *ustr = (UChar *)CFStringGetCharactersPtr((CFStringRef)formatString);
-        if (NULL == ustr) {
-            CFStringGetCharacters(formatString, CFRangeMake(0, cnt), (UniChar *)ubuffer);
-            ustr = ubuffer;
-        }
-        UErrorCode status = U_ZERO_ERROR;
-//        __cficu_udat_applyPattern(formatter->_df, false, ustr, cnt, &status);
-        __cficu_udat_applyPattern(formatter->_df, false, ustr, cnt);
-        if (U_SUCCESS(status)) {
+        if (__CFDateFormatterApplyPatternString(formatter->_df, formatString)) {
             if (formatter->_format) CFRelease(formatter->_format);
             formatter->_format = (CFStringRef)CFStringCreateCopy(CFGetAllocator(formatter), formatString);
             formatter->_property._HasCustomFormat = kCFBooleanTrue;
@@ -1752,23 +1742,13 @@ Boolean CFDateFormatterGetAbsoluteTimeFromString(CFDateFormatterRef formatter, C
 }
 
 static void __CFDateFormatterSetSymbolsArray(UDateFormat *icudf, int32_t icucode, int index_base, CFTypeRef value) {
-    UErrorCode status = U_ZERO_ERROR;
     __CFGenericValidateType(value, CFArrayGetTypeID());
     CFArrayRef array = (CFArrayRef)value;
     CFIndex idx, cnt = CFArrayGetCount(array);
     for (idx = 0; idx < cnt; idx++) {
 	CFStringRef item = (CFStringRef)CFArrayGetValueAtIndex(array, idx);
 	__CFGenericValidateType(item, CFStringGetTypeID());
-	CFIndex item_cnt = CFStringGetLength(item);
-	STACK_BUFFER_DECL(UChar, item_buffer, __CFMin(BUFFER_SIZE, item_cnt));
-	UChar *item_ustr = (UChar *)CFStringGetCharactersPtr(item);
-	if (NULL == item_ustr) {
-	    item_cnt = __CFMin(BUFFER_SIZE, item_cnt);
-	    CFStringGetCharacters(item, CFRangeMake(0, item_cnt), (UniChar *)item_buffer);
-	    item_ustr = item_buffer;
-	}
-	status = U_ZERO_ERROR;
-	__cficu_udat_setSymbols(icudf, (UDateFormatSymbolType)icucode, idx + index_base, item_ustr, item_cnt, &status);
+	__CFDateFormatterSetSymbol(icudf, (UDateFormatSymbolType)icucode, idx + index_base, item);
     }
 }
 
@@ -1782,8 +1762,8 @@ static CFArrayRef __CFDateFormatterGetSymbolsArray(UDateFormat *icudf, int32_t i
         UChar ubuffer[BUFFER_SIZE];
 	CFStringRef str = NULL;
 	status = U_ZERO_ERROR;
-	CFIndex ucnt = __cficu_udat_getSymbols(icudf, (UDateFormatSymbolType)icucode, idx + index_base, ubuffer, BUFFER_SIZE, &status);
-	if (U_SUCCESS(status) && cnt <= BUFFER_SIZE) {
+	CFIndex ucnt = __cficu_udat_getSymbols(icudf, (UDateFormatSymbolType)icucode, (int32_t)(idx + index_base), ubuffer, BUFFER_SIZE, &status);
+	if (U_SUCCESS(status) && ucnt >= 0 && ucnt <= BUFFER_SIZE) {
 	    str = CFStringCreateWithCharacters(kCFAllocatorSystemDefault, (const UniChar *)ubuffer, ucnt);
 	}
 	strings[idx] = !str ? (CFStringRef)CFRetain(CFSTR("<error>")) : str;
@@ -1965,15 +1945,7 @@ static void __CFDateFormatterSetProperty(CFDateFormatterRef formatter, CFStringR
             formatter->_property. _AMSymbol = NULL;
 	}
         __CFGenericValidateType(value, CFStringGetTypeID());
-        CFIndex item_cnt = CFStringGetLength((CFStringRef)value);
-        STACK_BUFFER_DECL(UChar, item_buffer, __CFMin(BUFFER_SIZE, item_cnt));
-        UChar *item_ustr = (UChar *)CFStringGetCharactersPtr((CFStringRef)value);
-        if (NULL == item_ustr) {
-            item_cnt = __CFMin(BUFFER_SIZE, item_cnt);
-            CFStringGetCharacters((CFStringRef)value, CFRangeMake(0, item_cnt), (UniChar *)item_buffer);
-            item_ustr = item_buffer;
-        }
-        __cficu_udat_setSymbols(formatter->_df, UDAT_AM_PMS, 0, item_ustr, item_cnt, &status);
+        __CFDateFormatterSetSymbol(formatter->_df, UDAT_AM_PMS, 0, (CFStringRef)value);
 	if (!directToICU) {
             formatter->_property. _AMSymbol = value ? (CFStringRef)CFStringCreateCopy(NULL, value) : NULL;
 	}
@@ -1983,15 +1955,7 @@ static void __CFDateFormatterSetProperty(CFDateFormatterRef formatter, CFStringR
             formatter->_property. _PMSymbol = NULL;
 	}
         __CFGenericValidateType(value, CFStringGetTypeID());
-        CFIndex item_cnt = CFStringGetLength((CFStringRef)value);
-        STACK_BUFFER_DECL(UChar, item_buffer, __CFMin(BUFFER_SIZE, item_cnt));
-        UChar *item_ustr = (UChar *)CFStringGetCharactersPtr((CFStringRef)value);
-        if (NULL == item_ustr) {
-            item_cnt = __CFMin(BUFFER_SIZE, item_cnt);
-            CFStringGetCharacters((CFStringRef)value, CFRangeMake(0, item_cnt), (UniChar *)item_buffer);
-            item_ustr = item_buffer;
-        }
-        __cficu_udat_setSymbols(formatter->_df, UDAT_AM_PMS, 1, item_ustr, item_cnt, &status);
+        __CFDateFormatterSetSymbol(formatter->_df, UDAT_AM_PMS, 1, (CFStringRef)value);
 	if (!directToICU) {
             formatter->_property. _PMSymbol = value ? (CFStringRef)CFStringCreateCopy(NULL, value) : NULL;
 	}
@@ -2121,7 +2085,7 @@ CFTypeRef CFDateFormatterCopyProperty(CFDateFormatterRef formatter, CFStringRef 
         CFIndex cnt = __cficu_udat_countSymbols(formatter->_df, UDAT_AM_PMS);
         if (2 <= cnt) {
             CFIndex ucnt = __cficu_udat_getSymbols(formatter->_df, UDAT_AM_PMS, 0, ubuffer, BUFFER_SIZE, &status);
-            if (U_SUCCESS(status) && cnt <= BUFFER_SIZE) {
+            if (U_SUCCESS(status) && ucnt >= 0 && ucnt <= BUFFER_SIZE) {
                 return CFStringCreateWithCharacters(CFGetAllocator(formatter), (UniChar *)ubuffer, ucnt);
             }
         }
@@ -2130,7 +2094,7 @@ CFTypeRef CFDateFormatterCopyProperty(CFDateFormatterRef formatter, CFStringRef 
         CFIndex cnt = __cficu_udat_countSymbols(formatter->_df, UDAT_AM_PMS);
         if (2 <= cnt) {
             CFIndex ucnt = __cficu_udat_getSymbols(formatter->_df, UDAT_AM_PMS, 1, ubuffer, BUFFER_SIZE, &status);
-            if (U_SUCCESS(status) && cnt <= BUFFER_SIZE) {
+            if (U_SUCCESS(status) && ucnt >= 0 && ucnt <= BUFFER_SIZE) {
                 return CFStringCreateWithCharacters(CFGetAllocator(formatter), (UniChar *)ubuffer, ucnt);
             }
         }
