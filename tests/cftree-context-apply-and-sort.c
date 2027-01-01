@@ -159,6 +159,7 @@ typedef struct {
     int count;
 } StepApplyCtx;
 
+#if defined(__DARLING__) || defined(DARLING)
 // Removes the child after the first one, and appends one while at the last.
 static void removeNextAndAppend(const void *val, void *ctx) {
     StepApplyCtx *step = (StepApplyCtx *)ctx;
@@ -170,6 +171,7 @@ static void removeNextAndAppend(const void *val, void *ctx) {
     if (value == 0) CFTreeRemove(CFTreeGetNextSibling(child));
     if (value == 3) CFTreeAppendChild(step->root, step->extra);
 }
+#endif
 
 int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
