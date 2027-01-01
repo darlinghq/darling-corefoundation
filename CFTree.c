@@ -364,8 +364,23 @@ void CFTreeApplyFunctionToChildren(CFTreeRef tree, CFTreeApplierFunction applier
     CFTreeRef child = tree->_child;
     while (NULL != child) {
 	CFTreeRef next = child->_sibling;
+	// The applier may remove either of them from the tree.
+	if (!kCFUseCollectableAllocator) {
+	    CFRetain(child);
+	    if (NULL != next) CFRetain(next);
+	}
 	applier(child, context);
-	child = next;
+	CFTreeRef following = NULL;
+	if (child->_parent == tree) {
+	    following = child->_sibling;
+	} else if (NULL != next && next->_parent == tree) {
+	    following = next;
+	}
+	if (!kCFUseCollectableAllocator) {
+	    CFRelease(child);
+	    if (NULL != next) CFRelease(next);
+	}
+	child = following;
     }
 }
 
@@ -487,9 +502,14 @@ void CFTreeSortChildren(CFTreeRef tree, CFComparatorFunction comparator, void *c
         if (children <= 128) {
             list = buffer;
         } else {
-            if ((size_t)children > (size_t)LONG_MAX / sizeof(CFTreeRef)) return;
-            list = (CFTreeRef *)CFAllocatorAllocate(kCFAllocatorSystemDefault, (CFIndex)((size_t)children * sizeof(CFTreeRef)), 0); // XXX_PCB GC OK
-            if (NULL == list) return;
+            list = NULL;
+            if ((size_t)children <= (size_t)LONG_MAX / sizeof(CFTreeRef)) {
+                list = (CFTreeRef *)CFAllocatorAllocate(kCFAllocatorSystemDefault, (CFIndex)((size_t)children * sizeof(CFTreeRef)), 0); // XXX_PCB GC OK
+            }
+            if (NULL == list) {
+                CFLog(kCFLogLevelCritical, CFSTR("CFTreeSortChildren: cannot allocate a list of %ld children"), (long)children);
+                HALT;
+            }
         }
 	if (__CFOASafe && list != buffer) __CFSetLastAllocationEventName(list, "CFTree (temp)");
         nextChild = tree->_child;

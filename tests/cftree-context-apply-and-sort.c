@@ -152,6 +152,25 @@ static void failingDealloc(void *ptr, void *info) {
     free(ptr);
 }
 
+typedef struct {
+    CFTreeRef root;
+    CFTreeRef extra;
+    int seen[8];
+    int count;
+} StepApplyCtx;
+
+// Removes the child after the first one, and appends one while at the last.
+static void removeNextAndAppend(const void *val, void *ctx) {
+    StepApplyCtx *step = (StepApplyCtx *)ctx;
+    CFTreeRef child = (CFTreeRef)val;
+    CFTreeContext context = { 0, NULL, NULL, NULL, NULL };
+    CFTreeGetContext(child, &context);
+    int value = ((NodeBox *)context.info)->value;
+    if (step->count < 8) step->seen[step->count++] = value;
+    if (value == 0) CFTreeRemove(CFTreeGetNextSibling(child));
+    if (value == 3) CFTreeAppendChild(step->root, step->extra);
+}
+
 int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
 
@@ -350,6 +369,32 @@ int main(void) {
         for (int i = 0; i < kChildren; i++) {
             int exp = ((i % 2) == 0) ? 1 : 2;
             EXPECTF(boxes[i].refcount == exp, "box[%d] refcount expected %d got %d", i, exp, boxes[i].refcount);
+        }
+
+        // The applier removes the next child, and appends one.
+        CFTreeRef parent = CFTreeCreate(kCFAllocatorDefault, &emptyCtx);
+        NodeBox stepBoxes[5];
+        StepApplyCtx step = { parent, NULL, { 0 }, 0 };
+        for (int i = 0; i < 5; i++) {
+            stepBoxes[i].refcount = 1;
+            stepBoxes[i].value = i;
+            CFTreeContext cc = { 0, &stepBoxes[i], boxRetain, boxRelease, NULL };
+            CFTreeRef child = CFTreeCreate(kCFAllocatorDefault, &cc);
+            if (i < 4) {
+                CFTreeAppendChild(parent, child);
+                CFRelease(child);
+            } else {
+                step.extra = child;
+            }
+        }
+        CFTreeApplyFunctionToChildren(parent, removeNextAndAppend, &step);
+        EXPECTF(step.count == 4 && step.seen[0] == 0 && step.seen[1] == 2 && step.seen[2] == 3 && step.seen[3] == 4,
+                "expected to visit 0 2 3 4 (got %d: %d %d %d %d)", step.count, step.seen[0], step.seen[1],
+                step.seen[2], step.seen[3]);
+        CFRelease(step.extra);
+        CFRelease(parent);
+        for (int i = 0; i < 5; i++) {
+            EXPECTF(stepBoxes[i].refcount == 1, "stepBoxes[%d] refcount expected 1 got %d", i, stepBoxes[i].refcount);
         }
 
         // CFTreeInsertSibling on root and with already-parented sibling.
