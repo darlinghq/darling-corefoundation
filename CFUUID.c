@@ -27,6 +27,7 @@
 */
 
 #include <CoreFoundation/CFUUID.h>
+#include <CoreFoundation/CFPriv.h>
 #include "CFInternal.h"
 
 #if (DEPLOYMENT_TARGET_MACOSX || DEPLOYMENT_TARGET_EMBEDDED || DEPLOYMENT_TARGET_WINDOWS) && !DARLING_NO_LIBDISPATCH
@@ -180,21 +181,31 @@ static void grow_has_lock() {
 
 /***** end of weak set */
 
+CF_INLINE Boolean __CFUUIDIsConstant(CFUUIDRef uuid) {
+    return (__atomic_load_n(&((const CFRuntimeBase *)uuid)->_cfinfo[CF_INFO_BITS], __ATOMIC_ACQUIRE) & 0x1u) != 0;
+}
+
+CF_INLINE void __CFUUIDSetConstant(CFUUIDRef uuid) {
+    __atomic_fetch_or(&((CFRuntimeBase *)uuid)->_cfinfo[CF_INFO_BITS], (uint8_t)0x1u, __ATOMIC_RELEASE);
+}
+
 static void __CFUUIDAddUniqueUUIDHasLock(CFUUIDRef uuid) {
-    CFDictionaryKeyCallBacks __CFUUIDBytesDictionaryKeyCallBacks = {0, NULL, NULL, NULL, __CFisEqualUUIDBytes, __CFhashUUIDBytes};
-    CFDictionaryValueCallBacks __CFnonRetainedUUIDDictionaryValueCallBacks = {0, NULL, NULL, CFCopyDescription, CFEqual};
+    static const CFDictionaryKeyCallBacks __CFUUIDBytesDictionaryKeyCallBacks = {0, NULL, NULL, NULL, __CFisEqualUUIDBytes, __CFhashUUIDBytes};
+    static const CFDictionaryValueCallBacks __CFnonRetainedUUIDDictionaryValueCallBacks = {0, NULL, NULL, CFCopyDescription, CFEqual};
 
     if (kCFUseCollectableAllocator) {
         enter_has_lock((__CFUUID_t *)uuid);
         if (_UUIDWeakSet.count > (3 * _UUIDWeakSet.size / 4)) grow_has_lock();
     } else {
         if (!_uniquedUUIDs) _uniquedUUIDs = CFDictionaryCreateMutable(kCFAllocatorSystemDefault, 0, &__CFUUIDBytesDictionaryKeyCallBacks, &__CFnonRetainedUUIDDictionaryValueCallBacks);
-        CFDictionarySetValue(_uniquedUUIDs, &(uuid->_bytes), uuid);
+        if (_uniquedUUIDs) CFDictionarySetValue(_uniquedUUIDs, &(uuid->_bytes), uuid);
     }
 }
 
 static void __CFUUIDRemoveUniqueUUIDHasLock(CFUUIDRef uuid) {
-    if (_uniquedUUIDs) CFDictionaryRemoveValue(_uniquedUUIDs, &(uuid->_bytes));
+    if (_uniquedUUIDs && CFDictionaryGetValue(_uniquedUUIDs, &(uuid->_bytes)) == uuid) {
+        CFDictionaryRemoveValue(_uniquedUUIDs, &(uuid->_bytes));
+    }
 }
 
 static CFUUIDRef __CFUUIDGetUniquedUUIDHasLock(const CFUUIDBytes *bytes) {
@@ -224,6 +235,7 @@ static void __CFUUIDDeallocate(CFTypeRef cf) {
 
 static CFStringRef __CFUUIDCopyDescription(CFTypeRef cf) {
     CFStringRef uuidStr = CFUUIDCreateString(CFGetAllocator(cf), (CFUUIDRef)cf);
+    if (NULL == uuidStr) return NULL;
     CFStringRef desc = CFStringCreateWithFormat(kCFAllocatorSystemDefault, NULL, CFSTR("<CFUUID %p> %@"), cf, uuidStr);
     CFRelease(uuidStr);
     return desc;
@@ -253,44 +265,60 @@ CFTypeID CFUUIDGetTypeID(void) {
     return __kCFUUIDTypeID;
 }
 
+static CFUUIDRef __CFUUIDCreateWithBytesHasLock(CFAllocatorRef allocator, CFUUIDBytes bytes, Boolean isConst) {
+    __CFUUID_t *uuid = (__CFUUID_t *)__CFUUIDGetUniquedUUIDHasLock(&bytes);
+    if (uuid) {
+        if (kCFUseCollectableAllocator) {
+            if (!isConst) {
+                CFRetain(uuid);
+            } else if (!__CFUUIDIsConstant((CFUUIDRef)uuid)) {
+                CFRetain(uuid);
+                __CFUUIDSetConstant((CFUUIDRef)uuid);
+            }
+            return (CFUUIDRef)uuid;
+        }
+        if (!isConst) {
+            if (_CFTryRetain(uuid)) {
+                return (CFUUIDRef)uuid;
+            }
+            uuid = NULL;
+        } else if (!__CFUUIDIsConstant((CFUUIDRef)uuid)) {
+            if (_CFTryRetain(uuid)) {
+                __CFUUIDSetConstant((CFUUIDRef)uuid);
+                return (CFUUIDRef)uuid;
+            }
+            uuid = NULL;
+        } else if (_CFIsDeallocating(uuid)) {
+            uuid = NULL;
+        } else {
+            return (CFUUIDRef)uuid;
+        }
+    }
+
+    size_t size = sizeof(__CFUUID_t) - sizeof(CFRuntimeBase);
+    uuid = (__CFUUID_t *)_CFRuntimeCreateInstance(kCFUseCollectableAllocator ? kCFAllocatorSystemDefault : allocator, CFUUIDGetTypeID(), size, NULL);
+    if (!uuid) return NULL;
+    uuid->_bytes = bytes;
+    if (isConst) {
+        __CFUUIDSetConstant((CFUUIDRef)uuid);
+    }
+    __CFUUIDAddUniqueUUIDHasLock((CFUUIDRef)uuid);
+    return (CFUUIDRef)uuid;
+}
+
 static CFUUIDRef __CFUUIDCreateWithBytesPrimitive(CFAllocatorRef allocator, CFUUIDBytes bytes, Boolean isConst) {
 #if __BLOCKS__
-    __block __CFUUID_t *uuid = NULL;
+    __block CFUUIDRef uuid = NULL;
     LOCKED(^{
-        uuid = (__CFUUID_t *)__CFUUIDGetUniquedUUIDHasLock(&bytes);
-        if (!uuid) {
-            size_t size;
-            size = sizeof(__CFUUID_t) - sizeof(CFRuntimeBase);
-            uuid = (__CFUUID_t *)_CFRuntimeCreateInstance(kCFUseCollectableAllocator ? kCFAllocatorSystemDefault : allocator, CFUUIDGetTypeID(), size, NULL);
-            
-            if (!uuid) return;
-            
-            uuid->_bytes = bytes;
-            __CFUUIDAddUniqueUUIDHasLock(uuid);
-        } else if (!isConst) {
-            CFRetain(uuid);
-        }
+        uuid = __CFUUIDCreateWithBytesHasLock(allocator, bytes, isConst);
     });
-
+    return uuid;
 #else
-    __CFUUID_t *uuid = NULL;
     LOCK_UUIDS();
-    uuid = (__CFUUID_t *)__CFUUIDGetUniquedUUIDHasLock(&bytes);
-    if (!uuid) {
-        size_t size;
-        size = sizeof(__CFUUID_t) - sizeof(CFRuntimeBase);
-        uuid = (__CFUUID_t *)_CFRuntimeCreateInstance(kCFUseCollectableAllocator ? kCFAllocatorSystemDefault : allocator, CFUUIDGetTypeID(), size, NULL);
-        if (uuid) {
-            uuid->_bytes = bytes;
-            __CFUUIDAddUniqueUUIDHasLock(uuid);
-        }
-    } else if (!isConst) {
-        CFRetain(uuid);
-    }
+    CFUUIDRef uuid = __CFUUIDCreateWithBytesHasLock(allocator, bytes, isConst);
     UNLOCK_UUIDS();
-
+    return uuid;
 #endif
-    return (CFUUIDRef)uuid;
 }
 
 #if DEPLOYMENT_TARGET_WINDOWS
@@ -447,7 +475,7 @@ CFUUIDRef CFUUIDCreateFromString(CFAllocatorRef alloc, CFStringRef uuidStr) {
     memset((void *)&bytes, 0, sizeof(bytes));
 
     /* Skip initial random stuff */
-    while (!_isHexChar(chars[i]) && i < len) i++;
+    while (i < len && !_isHexChar(chars[i])) i++;
 
     READ_A_BYTE(bytes.byte0);
     READ_A_BYTE(bytes.byte1);
@@ -479,6 +507,7 @@ CFUUIDRef CFUUIDCreateFromString(CFAllocatorRef alloc, CFStringRef uuidStr) {
 
 CFStringRef CFUUIDCreateString(CFAllocatorRef alloc, CFUUIDRef uuid) {
     CFMutableStringRef str = CFStringCreateMutable(alloc, 0);
+    if (NULL == str) return NULL;
     UniChar buff[12];
 
     // First segment (4 bytes, 8 digits + 1 dash)
