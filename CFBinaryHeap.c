@@ -209,7 +209,8 @@ static void __CFBinaryHeapDeallocate(CFTypeRef cf) {
 	}
 	heap->_buckets = NULL;
     }
-    if (NULL != heap->_context.release && NULL != heap->_context.info) {
+    // Only what was retained at creation: a context with a release callback alone belongs to the caller.
+    if (NULL != heap->_context.retain && NULL != heap->_context.release && NULL != heap->_context.info) {
 	heap->_context.release(heap->_context.info);
 	heap->_context.info = NULL;
     }

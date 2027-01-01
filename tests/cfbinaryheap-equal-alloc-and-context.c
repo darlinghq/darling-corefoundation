@@ -296,6 +296,20 @@ int main(void) {
         CFBinaryHeapRef hNull = CFBinaryHeapCreate(kCFAllocatorDefault, 0, &kCFStringBinaryHeapCallBacks, &nullInfoCtx);
         EXPECT(hNull != NULL, "heap with NULL context info and CFRetain/CFRelease must succeed");
         if (hNull) CFRelease(hNull);
+
+        // No retain callback: nothing was retained, so nothing is released.
+        void *info = malloc(16);
+        CFBinaryHeapCompareContext freeCtx = { 0, info, NULL, (void (*)(const void *))free, NULL };
+        CFBinaryHeapRef hFree = CFBinaryHeapCreate(kCFAllocatorDefault, 0, &cb, &freeCtx);
+        CFBinaryHeapRef hFreeCopy = CFBinaryHeapCreateCopy(kCFAllocatorDefault, 0, hFree);
+        CFRelease(hFreeCopy);
+        CFRelease(hFree);
+        free(info);
+
+        CtxBox unretained = { 1, 1 };
+        CFBinaryHeapCompareContext releaseOnlyCtx = { 0, &unretained, NULL, ctxRelease, NULL };
+        CFRelease(CFBinaryHeapCreate(kCFAllocatorDefault, 0, &cb, &releaseOnlyCtx));
+        EXPECTF(unretained.refcount == 1, "a context without retain must not be released (got %d)", unretained.refcount);
     }
 
     // 4. NULL callbacks (pointer ordering & equality, count, contains, getValues).
