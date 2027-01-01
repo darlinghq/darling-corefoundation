@@ -52,21 +52,21 @@ static int testNullTemplate(void)
     return s == NULL;
 }
 
-static int testOutOfBoundsRange(void)
+// The buffer goes on past the string's end, so an unchecked range parses a whole date.
+static void testOutOfBoundsRange(void)
 {
+    static const UniChar chars[] = { '2', '0', '2', '5', '-', '0', '1', '-', '1', '5' };
+    CFStringRef string = CFStringCreateWithCharactersNoCopy(kCFAllocatorDefault, chars, 5, kCFAllocatorNull);
     CFLocaleRef loc = CFLocaleCreate(kCFAllocatorDefault, CFSTR("en_US_POSIX"));
     CFDateFormatterRef fmt = CFDateFormatterCreate(kCFAllocatorDefault, loc, kCFDateFormatterNoStyle, kCFDateFormatterNoStyle);
     CFDateFormatterSetFormat(fmt, CFSTR("yyyy-MM-dd"));
-    const CFRange ranges[] = { {100, 10}, {-1, 4}, {0, -1}, {5, 20} };
-    int ok = 1;
-    for (size_t i = 0; i < sizeof(ranges) / sizeof(ranges[0]); i++) {
-        CFRange range = ranges[i];
-        CFAbsoluteTime at = 0.0;
-        if (CFDateFormatterGetAbsoluteTimeFromString(fmt, CFSTR("2025-01-15"), &range, &at)) ok = 0;
-    }
+    CFRange range = CFRangeMake(0, 10);
+    CFAbsoluteTime at = 0.0;
+    Boolean parsed = CFDateFormatterGetAbsoluteTimeFromString(fmt, string, &range, &at);
+    CHECK(!parsed, "hardening: an out-of-range rangep gives false (parsed=%d)", parsed);
     CFRelease(fmt);
     CFRelease(loc);
-    return ok;
+    CFRelease(string);
 }
 
 // ICU's ee pattern is "a 'ga' h:mm": a leading day period and a literal containing 'a'.
@@ -205,8 +205,7 @@ int main(void)
     // Darling hardening, not documented macOS behaviour: NULL template and out-of-range rangep.
     int rc = runGuarded(testNullTemplate, 10000);
     CHECK(rc == 1, "hardening: a NULL template gives NULL (rc=%d)", rc);
-    rc = runGuarded(testOutOfBoundsRange, 10000);
-    CHECK(rc == 1, "hardening: an out-of-range rangep gives false (rc=%d)", rc);
+    testOutOfBoundsRange();
 
     testStripKeepsQuotedLiteral();
     testStripRemovesNarrowSpace();
