@@ -1745,13 +1745,14 @@ static void _AppendKeyValueString(char inLocaleString[], int locStringMaxLen, ch
 		if ( uenum != NULL ) {
 			const char *	keyword;
 			int32_t			length;
-			char			value[ULOC_KEYWORDS_CAPACITY];	// use as max for keyword value
+			char			value[ULOC_KEYWORDS_CAPACITY + 1];	// use as max for keyword value
+			value[ULOC_KEYWORDS_CAPACITY] = 0;	// ICU leaves a value of that length unterminated
 			while ( U_SUCCESS(uerr) ) {
 				keyword = uenum_next(uenum, &length, &uerr);
 				if ( keyword == NULL ) {
 					break;
 				}
-				length = uloc_getKeywordValue( keyValueString, keyword, value, sizeof(value), &uerr );
+				length = uloc_getKeywordValue( keyValueString, keyword, value, ULOC_KEYWORDS_CAPACITY, &uerr );
 				length = uloc_setKeywordValue( keyword, value, inLocaleString, locStringMaxLen, &uerr );
 			}
 			uenum_close(uenum);
@@ -1991,7 +1992,8 @@ Boolean CFLocaleGetLanguageRegionEncodingForLocaleIdentifier(CFStringRef localeI
 				LocaleToLegacyCodes			searchEntry = { (const char *)searchString, 0, 0, 0 };
 				const LocaleToLegacyCodes *	foundEntryPtr;
 				int32_t						componentLength;
-				char						componentString[ULOC_FULLNAME_CAPACITY];
+				char						componentString[ULOC_FULLNAME_CAPACITY + 1];
+				componentString[ULOC_FULLNAME_CAPACITY] = 0;	// ICU leaves a variant of that length unterminated
 				
 				languagelength = strlen(searchString);	// in case it got truncated
 				icuStatus = U_ZERO_ERROR;
@@ -2001,7 +2003,7 @@ Boolean CFLocaleGetLanguageRegionEncodingForLocaleIdentifier(CFStringRef localeI
 					componentLength = uloc_getCountry( localeCString, componentString, sizeof(componentString), &icuStatus );
 					if ( U_FAILURE(icuStatus) || componentLength == 0 ) {
 						icuStatus = U_ZERO_ERROR;
-						componentLength = uloc_getVariant( localeCString, componentString, sizeof(componentString), &icuStatus );
+						componentLength = uloc_getVariant( localeCString, componentString, ULOC_FULLNAME_CAPACITY, &icuStatus );
 						if ( U_FAILURE(icuStatus) ) {
 							componentLength = 0;
 						}
@@ -2120,10 +2122,11 @@ CFDictionaryRef CFLocaleCreateComponentsFromLocaleIdentifier(CFAllocatorRef allo
     int32_t locKeyLen = 0;
     while ((locKey = uenum_next(iter, &locKeyLen, &icuStatus)) && U_SUCCESS(icuStatus))
     {
-        char locValue[ULOC_KEYWORD_AND_VALUES_CAPACITY];
+        char locValue[ULOC_KEYWORD_AND_VALUES_CAPACITY + 1];
+        locValue[ULOC_KEYWORD_AND_VALUES_CAPACITY] = 0; // ICU leaves a value of that length unterminated
     
         // Get the value for this keyword
-        if (uloc_getKeywordValue(cLocaleID, locKey, locValue, sizeof(locValue)/sizeof(char), &icuStatus) > 0
+        if (uloc_getKeywordValue(cLocaleID, locKey, locValue, ULOC_KEYWORD_AND_VALUES_CAPACITY, &icuStatus) > 0
             && U_SUCCESS(icuStatus))
         {
             CFStringRef key = CFStringCreateWithBytes(allocator, (UInt8 *)locKey, strlen(locKey), kCFStringEncodingASCII, true);

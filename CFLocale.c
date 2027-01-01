@@ -949,9 +949,10 @@ static bool __CFLocaleCopyICUKeyword(CFLocaleRef locale, bool user, CFTypeRef *c
     char localeID[ULOC_FULLNAME_CAPACITY+ULOC_KEYWORD_AND_VALUES_CAPACITY];
     if (CFStringGetCString(locale->_identifier, localeID, sizeof(localeID)/sizeof(char), kCFStringEncodingASCII))
     {
-        char value[ULOC_KEYWORD_AND_VALUES_CAPACITY];
+        char value[ULOC_KEYWORD_AND_VALUES_CAPACITY + 1];
+        value[ULOC_KEYWORD_AND_VALUES_CAPACITY] = 0; // ICU leaves a value of that length unterminated
         UErrorCode icuStatus = U_ZERO_ERROR;
-        if (uloc_getKeywordValue(localeID, keyword, value, sizeof(value)/sizeof(char), &icuStatus) > 0 && U_SUCCESS(icuStatus))
+        if (uloc_getKeywordValue(localeID, keyword, value, ULOC_KEYWORD_AND_VALUES_CAPACITY, &icuStatus) > 0 && U_SUCCESS(icuStatus))
         {
             *cf = (CFTypeRef) CFStringCreateWithCString(kCFAllocatorSystemDefault, value, kCFStringEncodingASCII);
             return true;
