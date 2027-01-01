@@ -2,7 +2,7 @@
 //
 // Regression test for NSPropertyListSerialization / CFPropertyList error
 // ownership (autoreleased NSError out-params, no CFErrorRef leak), invalid-write
-// error reporting (3852 / kCFPropertyListWriteInvalidError), NULL stream guards,
+// error reporting (3851 / kCFPropertyListWriteInvalidError), NULL stream guards,
 // and dataFromPropertyList: returning nil on write failure.
 // No ARC; ppc-GCC compatible.
 #import <CoreFoundation/CoreFoundation.h>
@@ -48,8 +48,8 @@ static void testWriteInvalidErrorsAndAutorelease(void)
                                                             format:NSPropertyListXMLFormat_v1_0
                                                            options:0
                                                              error:&err1];
-    expect("dataWithPropertyList: invalid object returns nil with autoreleased 3852 error",
-           d1 == nil && checkAutoreleasedError(err1, p1, 3852));
+    expect("dataWithPropertyList: invalid object returns nil with autoreleased 3851 error",
+           d1 == nil && checkAutoreleasedError(err1, p1, 3851));
 
     // 2. dataWithPropertyList: with unsupported OpenStep format
     NSAutoreleasePool *p2 = [[NSAutoreleasePool alloc] init];
@@ -58,8 +58,8 @@ static void testWriteInvalidErrorsAndAutorelease(void)
                                                             format:NSPropertyListOpenStepFormat
                                                            options:0
                                                              error:&err2];
-    expect("dataWithPropertyList: OpenStep format returns nil with autoreleased 3852 error",
-           d2 == nil && checkAutoreleasedError(err2, p2, 3852));
+    expect("dataWithPropertyList: OpenStep format returns nil with autoreleased 3851 error",
+           d2 == nil && checkAutoreleasedError(err2, p2, 3851));
 
     // 2b. dataWithPropertyList: unknown format, nil plist, and error:NULL on failure
     NSAutoreleasePool *p2b = [[NSAutoreleasePool alloc] init];
@@ -68,8 +68,8 @@ static void testWriteInvalidErrorsAndAutorelease(void)
                                                              format:(NSPropertyListFormat)999
                                                             options:0
                                                               error:&err2b];
-    expect("dataWithPropertyList: unknown format returns nil with autoreleased 3852 error",
-           d2b == nil && checkAutoreleasedError(err2b, p2b, 3852));
+    expect("dataWithPropertyList: unknown format returns nil with autoreleased 3851 error",
+           d2b == nil && checkAutoreleasedError(err2b, p2b, 3851));
 
     NSAutoreleasePool *p2c = [[NSAutoreleasePool alloc] init];
     NSError *err2c = nil;
@@ -77,8 +77,8 @@ static void testWriteInvalidErrorsAndAutorelease(void)
                                                              format:NSPropertyListXMLFormat_v1_0
                                                             options:0
                                                               error:&err2c];
-    expect("dataWithPropertyList: nil plist returns nil with autoreleased 3852 error",
-           d2c == nil && checkAutoreleasedError(err2c, p2c, 3852));
+    expect("dataWithPropertyList: nil plist returns nil with autoreleased 3851 error",
+           d2c == nil && checkAutoreleasedError(err2c, p2c, 3851));
 
     NSData *dNullErr = [NSPropertyListSerialization dataWithPropertyList:invalidDict
                                                                   format:NSPropertyListXMLFormat_v1_0
@@ -97,8 +97,8 @@ static void testWriteInvalidErrorsAndAutorelease(void)
                                                            format:NSPropertyListBinaryFormat_v1_0
                                                           options:0
                                                             error:&err3];
-    expect("writePropertyList: invalid object returns 0 with autoreleased 3852 error",
-           w3 == 0 && checkAutoreleasedError(err3, p3, 3852));
+    expect("writePropertyList: invalid object returns 0 with autoreleased 3851 error",
+           w3 == 0 && checkAutoreleasedError(err3, p3, 3851));
 
     NSAutoreleasePool *p3b = [[NSAutoreleasePool alloc] init];
     NSError *err3b = nil;
@@ -107,8 +107,8 @@ static void testWriteInvalidErrorsAndAutorelease(void)
                                                             format:NSPropertyListOpenStepFormat
                                                            options:0
                                                              error:&err3b];
-    expect("writePropertyList: OpenStep format returns 0 with autoreleased 3852 error",
-           w3b == 0 && checkAutoreleasedError(err3b, p3b, 3852));
+    expect("writePropertyList: OpenStep format returns 0 with autoreleased 3851 error",
+           w3b == 0 && checkAutoreleasedError(err3b, p3b, 3851));
 
     NSAutoreleasePool *p3c = [[NSAutoreleasePool alloc] init];
     NSError *err3c = nil;
@@ -117,8 +117,8 @@ static void testWriteInvalidErrorsAndAutorelease(void)
                                                             format:(NSPropertyListFormat)999
                                                            options:0
                                                              error:&err3c];
-    expect("writePropertyList: unknown format returns 0 with autoreleased 3852 error",
-           w3c == 0 && checkAutoreleasedError(err3c, p3c, 3852));
+    expect("writePropertyList: unknown format returns 0 with autoreleased 3851 error",
+           w3c == 0 && checkAutoreleasedError(err3c, p3c, 3851));
     [os close];
 
     // 4. writePropertyList:toStream: with nil stream

@@ -2780,7 +2780,8 @@ CFPropertyListRef CFPropertyListCreateFromXMLData(CFAllocatorRef allocator, CFDa
     return result;
 }
 
-enum { _kCFPropertyListWriteInvalidError = 3852 };
+// macOS 26.7.3 reports an invalid property list with the code of a write stream error
+enum { _kCFPropertyListWriteInvalidError = 3851 };
 
 CFDataRef CFPropertyListCreateData(CFAllocatorRef allocator, CFPropertyListRef propertyList, CFPropertyListFormat format, CFOptionFlags options, CFErrorRef *error) {
     initStatics();
