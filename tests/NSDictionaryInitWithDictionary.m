@@ -1,6 +1,7 @@
 // Build: clang -framework Foundation -fno-objc-arc -Wall -Wextra -Werror NSDictionaryInitWithDictionary.m
 // Verifies that -[NSDictionary initWithDictionary:] delegates to -initWithDictionary:copyItems:NO,
-// +[NSDictionary dictionaryWithDictionary:] delegates to -initWithDictionary:, and
+// +[NSDictionary dictionaryWithDictionary:] goes straight to -initWithDictionary:copyItems:NO (both as measured on
+// macOS 26.7.3), an argument that is not a dictionary raises (measured too), and
 // -initWithDictionary:copyItems: cleans up copied values and self on exceptions.
 #import <Foundation/Foundation.h>
 #include <stdio.h>
@@ -23,7 +24,9 @@ static void expect(int cond, const char *desc)
     NSDictionary *_backing;
     BOOL _sawCopyItems;
     BOOL _copyFlag;
+    BOOL _sawInitWithDict;
 }
+@property (readonly) BOOL sawInitWithDict;
 @property (readonly) BOOL sawCopyItems;
 @property (readonly) BOOL copyFlag;
 @end
@@ -32,6 +35,13 @@ static void expect(int cond, const char *desc)
 
 @synthesize sawCopyItems = _sawCopyItems;
 @synthesize copyFlag = _copyFlag;
+@synthesize sawInitWithDict = _sawInitWithDict;
+
+- (instancetype)initWithDictionary:(NSDictionary *)otherDictionary
+{
+    _sawInitWithDict = YES;
+    return [super initWithDictionary:otherDictionary];
+}
 
 // Intentionally does NOT override -initWithObjects:forKeys:count:.
 - (instancetype)initWithDictionary:(NSDictionary *)otherDictionary copyItems:(BOOL)flag
@@ -41,40 +51,6 @@ static void expect(int cond, const char *desc)
         _sawCopyItems = YES;
         _copyFlag = flag;
         _backing = [[NSDictionary alloc] initWithDictionary:otherDictionary copyItems:flag];
-    }
-    return self;
-}
-
-- (void)dealloc
-{
-    [_backing release];
-    [super dealloc];
-}
-
-- (NSUInteger)count { return [_backing count]; }
-- (id)objectForKey:(id)aKey { return [_backing objectForKey:aKey]; }
-- (NSEnumerator *)keyEnumerator { return [_backing keyEnumerator]; }
-
-@end
-
-@interface InitDictOnlySubclass : NSDictionary {
-    NSDictionary *_backing;
-    BOOL _sawInitWithDict;
-}
-@property (readonly) BOOL sawInitWithDict;
-@end
-
-@implementation InitDictOnlySubclass
-
-@synthesize sawInitWithDict = _sawInitWithDict;
-
-// Intentionally does NOT override -initWithObjects:forKeys:count: or -initWithDictionary:copyItems:.
-- (instancetype)initWithDictionary:(NSDictionary *)otherDictionary
-{
-    self = [self init];
-    if (self) {
-        _sawInitWithDict = YES;
-        _backing = [[NSDictionary alloc] initWithDictionary:otherDictionary copyItems:NO];
     }
     return self;
 }
@@ -243,6 +219,7 @@ int main(void)
         expect(d1 != nil, "CopyItemsOnlyDict -initWithDictionary: succeeds without overriding primitive init");
         expect(d1.sawCopyItems && d1.copyFlag == NO, "-[NSDictionary initWithDictionary:] delegates to -initWithDictionary:copyItems:NO");
         expect([d1 count] == 1 && [d1 objectForKey:@"k"] == val, "CopyItemsOnlyDict preserves entry without copying value");
+        expect(d1.sawInitWithDict, "the override of -initWithDictionary: is reached by an instance init");
         [d1 release];
 
         // 2. +dictionaryWithDictionary: on subclass overriding only -initWithDictionary:copyItems:
@@ -251,11 +228,30 @@ int main(void)
         expect(d2.sawCopyItems && d2.copyFlag == NO, "+dictionaryWithDictionary: reaches -initWithDictionary:copyItems:NO");
         expect([[d2 objectForKey:@"k"] isEqualToString:@"hello"], "+dictionaryWithDictionary: populates subclass entries");
 
-        // 3. +dictionaryWithDictionary: on subclass overriding only -initWithDictionary:
-        InitDictOnlySubclass *d3 = [InitDictOnlySubclass dictionaryWithDictionary:src];
-        expect([d3 isKindOfClass:[InitDictOnlySubclass class]], "+dictionaryWithDictionary: returns InitDictOnlySubclass instance");
-        expect(d3.sawInitWithDict, "+dictionaryWithDictionary: delegates through -initWithDictionary:");
-        expect([d3 count] == 1 && [d3 objectForKey:@"k"] == val, "InitDictOnlySubclass preserves entry");
+        // 3. +dictionaryWithDictionary: does not pass through -initWithDictionary:
+        expect(!d2.sawInitWithDict, "+dictionaryWithDictionary: does not call -initWithDictionary:");
+
+        // An argument that is not a dictionary raises, in both forms.
+        id others[] = { [NSArray array], [NSArray arrayWithObject:@"a"], [NSNumber numberWithInt:1] };
+        const char *otherNames[] = { "an empty array", "an array", "a number" };
+        for (int i = 0; i < 3; i++) {
+            for (int factory = 0; factory < 2; factory++) {
+                BOOL raised = NO;
+                @try {
+                    if (factory) {
+                        (void)[NSDictionary dictionaryWithDictionary:others[i]];
+                    } else {
+                        [[[NSDictionary alloc] initWithDictionary:others[i]] release];
+                    }
+                } @catch (NSException *ex) {
+                    raised = [[ex name] isEqualToString:NSInvalidArgumentException];
+                }
+                char desc[96];
+                snprintf(desc, sizeof(desc), "%s raises invalid argument for %s",
+                         factory ? "+dictionaryWithDictionary:" : "-initWithDictionary:", otherNames[i]);
+                expect(raised, desc);
+            }
+        }
 
         // 4. nil and empty dictionary inputs
         CopyItemsOnlyDict *dNil = [[CopyItemsOnlyDict alloc] initWithDictionary:nilDict];

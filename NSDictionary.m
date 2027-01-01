@@ -660,7 +660,7 @@ SINGLETON_RR()
 
 + (id)dictionaryWithDictionary:(NSDictionary *)dict
 {
-    return [[[self alloc] initWithDictionary:dict] autorelease];
+    return [[[self alloc] initWithDictionary:dict copyItems:NO] autorelease];
 }
 
 + (id)dictionaryWithObjects:(NSArray *)objectArray forKeys:(NSArray *)keyArray
@@ -756,6 +756,12 @@ SINGLETON_RR()
 
 - (id)initWithDictionary:(NSDictionary *)otherDictionary copyItems:(BOOL)flag
 {
+    if (otherDictionary != nil && ![otherDictionary isNSDictionary__])
+    {
+        [self release];
+        [NSException raise:NSInvalidArgumentException format:@"-[NSDictionary initWithDictionary:copyItems:]: argument is not a dictionary"];
+    }
+
     NSUInteger count = [otherDictionary count];
     id *objects = NULL;
     id *keys = NULL;
