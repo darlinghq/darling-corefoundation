@@ -164,8 +164,8 @@ static void testDelegatesAndRunLoopGuards(void)
     NSData *data = [NSData dataWithBytes:"abc" length:3];
     NSInputStream *is = [NSInputStream inputStreamWithData:data];
     NSOutputStream *os = [NSOutputStream outputStreamToMemory];
-    expect("NSInputStream default delegate is self", [is delegate] == (id)is);
-    expect("NSOutputStream default delegate is self", [os delegate] == (id)os);
+    expect("NSInputStream default delegate is nil", [is delegate] == nil);
+    expect("NSOutputStream default delegate is nil", [os delegate] == nil);
 
     RecordingStreamDelegate *rec = [[RecordingStreamDelegate alloc] init];
     [is setDelegate:rec];
@@ -175,8 +175,8 @@ static void testDelegatesAndRunLoopGuards(void)
 
     [is setDelegate:nil];
     [os setDelegate:nil];
-    expect("setDelegate:nil restores self as delegate on input and output streams",
-           [is delegate] == (id)is && [os delegate] == (id)os);
+    expect("setDelegate:nil leaves input and output streams without a delegate",
+           [is delegate] == nil && [os delegate] == nil);
 
     // After setDelegate:nil, old delegate must not receive events
     [is scheduleInRunLoop:[NSRunLoop currentRunLoop] forMode:NSDefaultRunLoopMode];
@@ -237,8 +237,8 @@ static void testNilCreators(void)
     } @catch (NSException *ex) {
         threw = YES;
     }
-    expect("inputStreamWithFileAtPath:nil and outputStreamToFileAtPath:nil return nil without throwing",
-           !threw && isPath == nil && osPath == nil);
+    expect("inputStreamWithFileAtPath:nil and outputStreamToFileAtPath:nil raise",
+           threw && isPath == nil && osPath == nil);
 
     CFReadStreamRef cfNull = CFReadStreamCreateWithData(kCFAllocatorDefault, NULL);
     NSInputStream *nsNull = [NSInputStream inputStreamWithData:nil];

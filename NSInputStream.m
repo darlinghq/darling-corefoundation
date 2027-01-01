@@ -217,8 +217,7 @@
 
 - (id <NSStreamDelegate>)delegate
 {
-    id <NSStreamDelegate> d = _CFReadStreamGetClient((CFReadStreamRef)self);
-    return d != nil ? d : (id <NSStreamDelegate>)self;
+    return _CFReadStreamGetClient((CFReadStreamRef)self);
 }
 
 static void __NSCFInputStreamCallback(CFReadStreamRef stream, CFStreamEventType type, void *clientCallBackInfo)
@@ -234,10 +233,6 @@ static void __NSCFInputStreamCallback(CFReadStreamRef stream, CFStreamEventType 
 - (void)setDelegate:(id <NSStreamDelegate>)delegate
 {
     if (delegate == nil)
-    {
-        delegate = (id <NSStreamDelegate>)self;
-    }
-    if (delegate == (id <NSStreamDelegate>)self && ![delegate respondsToSelector:@selector(stream:handleEvent:)])
     {
         [self _setCFClientFlags:kCFStreamEventNone callback:NULL context:NULL];
         return;
@@ -270,10 +265,6 @@ static void __NSCFInputStreamCallback(CFReadStreamRef stream, CFStreamEventType 
 
 - (id)initWithFileAtPath:(NSString *)path
 {
-    if (path == nil)
-    {
-        return nil;
-    }
     NSURL *url = [[NSURL alloc] initFileURLWithPath:path];
     id stream = [self initWithURL:url];
     [url release];
