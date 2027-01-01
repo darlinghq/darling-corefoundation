@@ -107,17 +107,16 @@ static void enter_has_lock(__CFUUID_t *candidate) {
     if (!candidate) return;
     _UUIDWeakSet_t *table = &_UUIDWeakSet;
     if (!table->size) grow_has_lock();
-    if (!table->size || !table->weakPtrs) return;
-    unsigned long int hashValue = HASH(&candidate->_bytes) & (table->size - 1);
-    for (unsigned long probes = 0; probes < table->size; ++probes) {
-        __CFUUID_t *result = table->weakPtrs[hashValue];
+    unsigned long int hashValue = HASH(&candidate->_bytes) & (table->size-1);
+    __CFUUID_t *result = table->weakPtrs[hashValue];
+    while (1) {
         if (result == (void *)0x1 || result == NULL) {
             table->weakPtrs[hashValue] = NULL;  // so that we don't try to unregister 0x1
             WRITEWEAK(&table->weakPtrs[hashValue], (void *)candidate);
             ++table->count;
             break;
         }
-        result = (__CFUUID_t *)READWEAK(&table->weakPtrs[hashValue]);
+        if (result) result = (__CFUUID_t *)READWEAK(&table->weakPtrs[hashValue]);
         if (result) {
             // see if it is equal to candidate
             if (__CFisEqualUUIDBytes(&result->_bytes, &candidate->_bytes)) {
@@ -128,23 +127,21 @@ static void enter_has_lock(__CFUUID_t *candidate) {
             }
         } else {
             // was zeroed by collector.  Use this slot.
-            table->weakPtrs[hashValue] = NULL;
-            WRITEWEAK(&table->weakPtrs[hashValue], (void *)candidate);
-            ++table->count;
-            break;
+            continue;
         }
         // move on
         if (++hashValue >= table->size) hashValue = 0;
+        result = table->weakPtrs[hashValue];
     }
 }
 
 static void *find_has_lock(const CFUUIDBytes *bytes) {
     if (!bytes) return NULL;
     _UUIDWeakSet_t *table = &_UUIDWeakSet;
-    if (!table->size || !table->weakPtrs) return NULL;  // no entries
-    unsigned long int hashValue = HASH(bytes) & (table->size - 1);
-    for (unsigned long probes = 0; probes < table->size; ++probes) {
-        __CFUUID_t *result = table->weakPtrs[hashValue];
+    if (!table->size) return NULL;  // no entries
+    unsigned long int hashValue = HASH(bytes) & (table->size-1);
+    __CFUUID_t *result = table->weakPtrs[hashValue];
+    while (1) {
         if (result == (void *)0x1) break;
         if (result) result = (__CFUUID_t *)READWEAK(&table->weakPtrs[hashValue]);
         if (result) {
@@ -153,33 +150,27 @@ static void *find_has_lock(const CFUUIDBytes *bytes) {
         }
         // move on
         if (++hashValue >= table->size) hashValue = 0;
+        result = table->weakPtrs[hashValue];
     }
     return NULL;
 }
 
 
-static void grow_has_lock(void) {
+static void grow_has_lock() {
     _UUIDWeakSet_t *table = &_UUIDWeakSet;
     if (table->size == 0) {
-        __CFUUID_t **ptrs = (__CFUUID_t **)MALLOC(sizeof(__CFUUID_t *) * 16);
-        if (!ptrs) return;
         table->size = 16;
-        table->weakPtrs = ptrs;
-        for (unsigned long i = 0; i < table->size; ++i) table->weakPtrs[i] = (__CFUUID_t *)0x1;
+        table->weakPtrs = (__CFUUID_t **)MALLOC(sizeof(__CFUUID_t *)*table->size);
+        for (int i = 0; i < table->size; ++i) table->weakPtrs[i] = (__CFUUID_t *)0x1;
         table->count = 0;
         return;
     }
-    if (table->size > (unsigned long)(LONG_MAX / (2 * sizeof(__CFUUID_t *)))) return;
-    unsigned long oldSize = table->size;
-    unsigned long newSize = oldSize * 2;
-    __CFUUID_t **newPtrs = (__CFUUID_t **)MALLOC(sizeof(__CFUUID_t *) * newSize);
-    if (!newPtrs) return;
-    __CFUUID_t **oldPtrs = table->weakPtrs;
     table->count = 0;
-    table->size = newSize;
-    table->weakPtrs = newPtrs;
-    for (unsigned long i = 0; i < newSize; ++i) table->weakPtrs[i] = (__CFUUID_t *)0x1;
-    for (unsigned long i = 0; i < oldSize; ++i) {
+    table->size = table->size*2;
+    __CFUUID_t **oldPtrs = table->weakPtrs;
+    table->weakPtrs = (__CFUUID_t **)MALLOC(sizeof(__CFUUID_t *)*table->size);
+    for (int i = 0; i < table->size; ++i) table->weakPtrs[i] = (__CFUUID_t *)0x1;
+    for (int i = 0; i < table->size / 2; ++i) {
         if (oldPtrs[i] == (__CFUUID_t *)0x1) continue; // available field, ignore
         if (oldPtrs[i] == NULL) continue;  // zero'ed by collector, ignore
         enter_has_lock((__CFUUID_t *)READWEAK(&oldPtrs[i]));  // read, then enter (but enter must check for NULL)
@@ -204,7 +195,7 @@ static void __CFUUIDAddUniqueUUIDHasLock(CFUUIDRef uuid) {
 
     if (kCFUseCollectableAllocator) {
         enter_has_lock((__CFUUID_t *)uuid);
-        if (_UUIDWeakSet.size > 0 && _UUIDWeakSet.count > (3 * _UUIDWeakSet.size / 4)) grow_has_lock();
+        if (_UUIDWeakSet.count > (3 * _UUIDWeakSet.size / 4)) grow_has_lock();
     } else {
         if (!_uniquedUUIDs) _uniquedUUIDs = CFDictionaryCreateMutable(kCFAllocatorSystemDefault, 0, &__CFUUIDBytesDictionaryKeyCallBacks, &__CFnonRetainedUUIDDictionaryValueCallBacks);
         if (_uniquedUUIDs) CFDictionarySetValue(_uniquedUUIDs, &(uuid->_bytes), uuid);
@@ -460,20 +451,10 @@ CF_INLINE Boolean _isHexChar(UniChar c) {
     return ((((c >= (UniChar)'0') && (c <= (UniChar)'9')) || ((c >= (UniChar)'a') && (c <= (UniChar)'f')) || ((c >= (UniChar)'A') && (c <= (UniChar)'F'))) ? true : false);
 }
 
-CF_INLINE Boolean _isUUIDWhitespace(UniChar c) {
-    return c == ' ' || c == '\t' || c == '\n' || c == '\r';
-}
-
-#define READ_A_BYTE(into) do { \
-    if (i + 1 >= len || !_isHexChar(chars[i]) || !_isHexChar(chars[i + 1])) return NULL; \
+#define READ_A_BYTE(into) if (i+1 < len) { \
     (into) = _byteFromHexChars(&(chars[i])); \
-    i += 2; \
-} while (0)
-
-#define EXPECT_DASH() do { \
-    if (i >= len || chars[i] != (UniChar)'-') return NULL; \
-    i++; \
-} while (0)
+        i+=2; \
+}
 
 CFUUIDRef CFUUIDCreateFromString(CFAllocatorRef alloc, CFStringRef uuidStr) {
     /* Parse the string into a bytes struct and then call the primitive. */
@@ -481,40 +462,38 @@ CFUUIDRef CFUUIDCreateFromString(CFAllocatorRef alloc, CFStringRef uuidStr) {
     UniChar chars[100];
     CFIndex len;
     CFIndex i = 0;
-    Boolean hasBrace = false;
     
     if (uuidStr == NULL) return NULL;
 
     len = CFStringGetLength(uuidStr);
-    if (len < 36 || len > 100) {
+    if (len > 100) {
+        len = 100;
+    } else if (len == 0) {
         return NULL;
     }
     CFStringGetCharacters(uuidStr, CFRangeMake(0, len), chars);
     memset((void *)&bytes, 0, sizeof(bytes));
 
-    while (i < len && _isUUIDWhitespace(chars[i])) i++;
-    if (i < len && chars[i] == (UniChar)'{') {
-        hasBrace = true;
-        i++;
-    }
+    /* Skip initial random stuff */
+    while (i < len && !_isHexChar(chars[i])) i++;
 
     READ_A_BYTE(bytes.byte0);
     READ_A_BYTE(bytes.byte1);
     READ_A_BYTE(bytes.byte2);
     READ_A_BYTE(bytes.byte3);
-    EXPECT_DASH();
+    i++;
 
     READ_A_BYTE(bytes.byte4);
     READ_A_BYTE(bytes.byte5);
-    EXPECT_DASH();
+    i++;
 
     READ_A_BYTE(bytes.byte6);
     READ_A_BYTE(bytes.byte7);
-    EXPECT_DASH();
+    i++;
 
     READ_A_BYTE(bytes.byte8);
     READ_A_BYTE(bytes.byte9);
-    EXPECT_DASH();
+    i++;
 
     READ_A_BYTE(bytes.byte10);
     READ_A_BYTE(bytes.byte11);
@@ -522,13 +501,6 @@ CFUUIDRef CFUUIDCreateFromString(CFAllocatorRef alloc, CFStringRef uuidStr) {
     READ_A_BYTE(bytes.byte13);
     READ_A_BYTE(bytes.byte14);
     READ_A_BYTE(bytes.byte15);
-
-    if (hasBrace) {
-        if (i >= len || chars[i] != (UniChar)'}') return NULL;
-        i++;
-    }
-    while (i < len && _isUUIDWhitespace(chars[i])) i++;
-    if (i != len) return NULL;
 
     return __CFUUIDCreateWithBytesPrimitive(alloc, bytes, false);
 }
@@ -601,10 +573,6 @@ CFUUIDRef CFUUIDGetConstantUUIDWithBytes(CFAllocatorRef alloc, uint8_t byte0, ui
 }
 
 CFUUIDBytes CFUUIDGetUUIDBytes(CFUUIDRef uuid) {
-    if (NULL == uuid) {
-        CFUUIDBytes zero = {0};
-        return zero;
-    }
     return uuid->_bytes;
 }
 
@@ -613,5 +581,4 @@ CF_EXPORT CFUUIDRef CFUUIDCreateFromUUIDBytes(CFAllocatorRef alloc, CFUUIDBytes 
 }
 
 #undef READ_A_BYTE
-#undef EXPECT_DASH
 
