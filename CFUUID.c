@@ -506,7 +506,6 @@ CFUUIDRef CFUUIDCreateFromString(CFAllocatorRef alloc, CFStringRef uuidStr) {
 }
 
 CFStringRef CFUUIDCreateString(CFAllocatorRef alloc, CFUUIDRef uuid) {
-    if (NULL == uuid) return NULL;
     CFMutableStringRef str = CFStringCreateMutable(alloc, 0);
     if (NULL == str) return NULL;
     UniChar buff[12];

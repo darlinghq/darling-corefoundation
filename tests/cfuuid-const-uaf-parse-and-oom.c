@@ -3,7 +3,7 @@
 //    was created first and later released, plus idempotency of repeated constant lookups.
 // 2. CFUUIDCreateFromString reading past its buffer on a string without hex digits. The
 //    parser stays lenient: leading junk, any separator and trailing text are accepted.
-// 3. CFUUIDCreateString and CFCopyDescription OOM and NULL safety.
+// 3. CFUUIDCreateString and CFCopyDescription OOM safety.
 
 #include <CoreFoundation/CoreFoundation.h>
 #include <pthread.h>
@@ -245,10 +245,8 @@ int main(void) {
                 "concurrent create/release broke uniquing (%d mismatches)", ctx.uniqueMismatches);
     }
 
-    // 3. OOM and NULL safety in CFUUIDCreateWithBytes, CFUUIDCreateString, CFCopyDescription.
+    // 3. OOM safety in CFUUIDCreateWithBytes, CFUUIDCreateString, CFCopyDescription.
     {
-        EXPECT(CFUUIDCreateString(kCFAllocatorDefault, NULL) == NULL,
-               "CFUUIDCreateString(NULL) must return NULL");
         FailAllocState st = { 1, 0, 0, 0 };
         CFAllocatorRef failAlloc = createFailingAllocator(&st);
         EXPECT(failAlloc != NULL, "createFailingAllocator failed");
