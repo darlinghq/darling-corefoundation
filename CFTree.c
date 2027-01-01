@@ -363,23 +363,11 @@ void CFTreeApplyFunctionToChildren(CFTreeRef tree, CFTreeApplierFunction applier
     if (NULL == applier) return;
     CFTreeRef child = tree->_child;
     while (NULL != child) {
-	CFTreeRef next = child->_sibling;
-	// The applier may remove either of them from the tree.
-	if (!kCFUseCollectableAllocator) {
-	    CFRetain(child);
-	    if (NULL != next) CFRetain(next);
-	}
+	// The applier may remove the child it is given; the iteration then ends, as on macOS.
+	if (!kCFUseCollectableAllocator) CFRetain(child);
 	applier(child, context);
-	CFTreeRef following = NULL;
-	if (child->_parent == tree) {
-	    following = child->_sibling;
-	} else if (NULL != next && next->_parent == tree) {
-	    following = next;
-	}
-	if (!kCFUseCollectableAllocator) {
-	    CFRelease(child);
-	    if (NULL != next) CFRelease(next);
-	}
+	CFTreeRef following = (child->_parent == tree) ? child->_sibling : NULL;
+	if (!kCFUseCollectableAllocator) CFRelease(child);
 	child = following;
     }
 }
@@ -423,14 +411,14 @@ void CFTreeInsertSibling(CFTreeRef tree, CFTreeRef newSibling) {
     CFAssert1(NULL != tree->_parent, __kCFLogAssertion, "%s(): tree must have a parent", __PRETTY_FUNCTION__);
     CFAssert1(NULL == newSibling->_parent, __kCFLogAssertion, "%s(): must remove newSibling from previous parent first", __PRETTY_FUNCTION__);
     CFAssert1(NULL == newSibling->_sibling, __kCFLogAssertion, "%s(): must remove newSibling from previous parent first", __PRETTY_FUNCTION__);
-    if (NULL == tree->_parent || NULL != newSibling->_parent || NULL != newSibling->_sibling) {
+    if (NULL != newSibling->_parent || NULL != newSibling->_sibling) {
         return;
     }
     if (!kCFUseCollectableAllocator) CFRetain(newSibling);
     __CFAssignWithWriteBarrier((void **)&newSibling->_parent, tree->_parent);
     __CFAssignWithWriteBarrier((void **)&newSibling->_sibling, tree->_sibling);
     __CFAssignWithWriteBarrier((void **)&tree->_sibling, newSibling);
-    if (tree->_parent->_rightmostChild == tree) {
+    if (tree->_parent && tree->_parent->_rightmostChild == tree) {
         __CFAssignWithWriteBarrier((void **)&tree->_parent->_rightmostChild, newSibling);
     }
 }

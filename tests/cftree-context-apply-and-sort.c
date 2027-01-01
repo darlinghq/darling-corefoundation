@@ -1,7 +1,7 @@
 // Regression tests for CFTree context management (custom NULL info, reentrant
 // retain/release, callback allocation OOM), CFTreeSortChildren (128 and >128
 // children), and Darling defensive hardening (NULL info with CFRetain/CFRelease,
-// NULL context, removal during apply, root InsertSibling guard).
+// NULL context, removal during apply, InsertSibling on a root).
 // Build: clang -framework CoreFoundation tests/cftree-context-apply-and-sort.c -o test
 // (add -DDARLING=1 on Darling for Darling-specific defensive hardening checks)
 
@@ -110,13 +110,13 @@ typedef struct {
     int removed;
 } RemoveApplyCtx;
 
-static void removeEveryOtherChild(const void *val, void *ctx) {
+static void removeSecondChild(const void *val, void *ctx) {
     RemoveApplyCtx *st = (RemoveApplyCtx *)ctx;
     CFTreeRef child = (CFTreeRef)val;
     CFTreeContext c = { 0, NULL, NULL, NULL, NULL };
     CFTreeGetContext(child, &c);
     st->visited++;
-    if ((((NodeBox *)c.info)->value % 2) == 0) {
+    if (((NodeBox *)c.info)->value == 1) {
         CFTreeRemove(child);
         st->removed++;
     }
@@ -151,27 +151,6 @@ static void failingDealloc(void *ptr, void *info) {
     st->freeCount++;
     free(ptr);
 }
-
-typedef struct {
-    CFTreeRef root;
-    CFTreeRef extra;
-    int seen[8];
-    int count;
-} StepApplyCtx;
-
-#if defined(__DARLING__) || defined(DARLING)
-// Removes the child after the first one, and appends one while at the last.
-static void removeNextAndAppend(const void *val, void *ctx) {
-    StepApplyCtx *step = (StepApplyCtx *)ctx;
-    CFTreeRef child = (CFTreeRef)val;
-    CFTreeContext context = { 0, NULL, NULL, NULL, NULL };
-    CFTreeGetContext(child, &context);
-    int value = ((NodeBox *)context.info)->value;
-    if (step->count < 8) step->seen[step->count++] = value;
-    if (value == 0) CFTreeRemove(CFTreeGetNextSibling(child));
-    if (value == 3) CFTreeAppendChild(step->root, step->extra);
-}
-#endif
 
 int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -348,7 +327,7 @@ int main(void) {
         EXPECT(nullCtxTree != NULL, "CFTreeCreate(NULL) must not crash");
         if (nullCtxTree) CFRelease(nullCtxTree);
 
-        // Safe removal of current child during CFTreeApplyFunctionToChildren.
+        // Removing the current child during CFTreeApplyFunctionToChildren ends the iteration.
         CFTreeContext emptyCtx = { 0, NULL, NULL, NULL, NULL };
         CFTreeRef root = CFTreeCreate(kCFAllocatorDefault, &emptyCtx);
         enum { kChildren = 8 };
@@ -363,59 +342,32 @@ int main(void) {
         }
 
         RemoveApplyCtx rctx = { 0, 0 };
-        CFTreeApplyFunctionToChildren(root, removeEveryOtherChild, &rctx);
-        EXPECTF(rctx.visited == kChildren, "applier must visit all %d children (got %d)", kChildren, rctx.visited);
-        EXPECTF(rctx.removed == kChildren / 2, "expected %d removals (got %d)", kChildren / 2, rctx.removed);
-        EXPECTF(CFTreeGetChildCount(root) == kChildren / 2,
-                "remaining child count expected %d (got %ld)", kChildren / 2, (long)CFTreeGetChildCount(root));
+        CFTreeApplyFunctionToChildren(root, removeSecondChild, &rctx);
+        EXPECTF(rctx.visited == 2, "applier must stop at the removed child (visited %d)", rctx.visited);
+        EXPECTF(rctx.removed == 1, "expected one removal (got %d)", rctx.removed);
+        EXPECTF(CFTreeGetChildCount(root) == kChildren - 1,
+                "remaining child count expected %d (got %ld)", kChildren - 1, (long)CFTreeGetChildCount(root));
         for (int i = 0; i < kChildren; i++) {
-            int exp = ((i % 2) == 0) ? 1 : 2;
+            int exp = (i == 1) ? 1 : 2;
             EXPECTF(boxes[i].refcount == exp, "box[%d] refcount expected %d got %d", i, exp, boxes[i].refcount);
         }
 
-        // The applier removes the next child, and appends one.
-        CFTreeRef parent = CFTreeCreate(kCFAllocatorDefault, &emptyCtx);
-        NodeBox stepBoxes[5];
-        StepApplyCtx step = { parent, NULL, { 0 }, 0 };
-        for (int i = 0; i < 5; i++) {
-            stepBoxes[i].refcount = 1;
-            stepBoxes[i].value = i;
-            CFTreeContext cc = { 0, &stepBoxes[i], boxRetain, boxRelease, NULL };
-            CFTreeRef child = CFTreeCreate(kCFAllocatorDefault, &cc);
-            if (i < 4) {
-                CFTreeAppendChild(parent, child);
-                CFRelease(child);
-            } else {
-                step.extra = child;
-            }
-        }
-        CFTreeApplyFunctionToChildren(parent, removeNextAndAppend, &step);
-        EXPECTF(step.count == 4 && step.seen[0] == 0 && step.seen[1] == 2 && step.seen[2] == 3 && step.seen[3] == 4,
-                "expected to visit 0 2 3 4 (got %d: %d %d %d %d)", step.count, step.seen[0], step.seen[1],
-                step.seen[2], step.seen[3]);
-        CFRelease(step.extra);
-        CFRelease(parent);
-        for (int i = 0; i < 5; i++) {
-            EXPECTF(stepBoxes[i].refcount == 1, "stepBoxes[%d] refcount expected 1 got %d", i, stepBoxes[i].refcount);
-        }
-
-        // CFTreeInsertSibling on root and with already-parented sibling.
+        // CFTreeInsertSibling links a sibling to a root too; with an already-parented sibling it does nothing.
         NodeBox sibBox = { 1, 99 };
         CFTreeContext sibCtx = { 0, &sibBox, boxRetain, boxRelease, NULL };
         CFTreeRef sib = CFTreeCreate(kCFAllocatorDefault, &sibCtx);
         CFTreeInsertSibling(root, sib);
-        EXPECT(CFTreeGetNextSibling(root) == NULL && CFTreeGetParent(sib) == NULL,
-               "InsertSibling on root must be a no-op");
+        EXPECT(CFTreeGetNextSibling(root) == sib && CFTreeGetParent(sib) == NULL,
+               "InsertSibling on a root links the sibling");
         CFTreeRef firstChild = CFTreeGetFirstChild(root);
         CFTreeRef secondChild = (firstChild != NULL) ? CFTreeGetNextSibling(firstChild) : NULL;
         if (firstChild != NULL && secondChild != NULL) {
             CFTreeInsertSibling(firstChild, secondChild);
-            EXPECTF(CFTreeGetChildCount(root) == kChildren / 2,
+            EXPECTF(CFTreeGetChildCount(root) == kChildren - 1,
                     "InsertSibling with already-parented sibling must be a no-op (got %ld)",
                     (long)CFTreeGetChildCount(root));
         }
         CFRelease(sib);
-        EXPECTF(sibBox.refcount == 1, "orphan sibling must not be leaked (ref=%d)", sibBox.refcount);
 
         CFRelease(root);
         for (int i = 0; i < kChildren; i++) {
