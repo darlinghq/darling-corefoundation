@@ -99,6 +99,7 @@ extern Class class_getSuperclass(Class cls);
 - (void)dealloc;
 - (Class)class;
 - (BOOL)isKindOfClass:(Class)cls;
+- (BOOL)isMemberOfClass:(Class)cls;
 - (BOOL)respondsToSelector:(SEL)sel;
 - (BOOL)isEqual:(id)other;
 - (NSUInteger)hash;
@@ -172,6 +173,7 @@ static CFCharacterSetRef CFCharacterSetCreateWithCharactersInRange(CFAllocatorRe
 static CFCharacterSetRef CFCharacterSetCreateWithCharactersInString(CFAllocatorRef alloc, CFStringRef s);
 static CFCharacterSetRef CFCharacterSetCreateWithBitmapRepresentation(CFAllocatorRef alloc, CFDataRef d);
 static CFCharacterSetRef CFCharacterSetCreateInvertedSet(CFAllocatorRef alloc, CFCharacterSetRef s);
+static CFMutableCharacterSetRef CFCharacterSetCreateMutable(CFAllocatorRef alloc);
 static CFCharacterSetRef CFCharacterSetCreateCopy(CFAllocatorRef alloc, CFCharacterSetRef s);
 static CFMutableCharacterSetRef CFCharacterSetCreateMutableCopy(CFAllocatorRef alloc, CFCharacterSetRef s);
 static CFDataRef CFCharacterSetCreateBitmapRepresentation(CFAllocatorRef alloc, CFCharacterSetRef s);

@@ -198,16 +198,21 @@ CF_PRIVATE
     return [self characterSetWithBitmapRepresentation:data];
 }
 
-// self is a plain placeholder instance: [[NSMutableCharacterSet alloc] init] is an empty set that can be changed
+// Only replace plain placeholder instances of NSCharacterSet/NSMutableCharacterSet;
+// custom subclasses keep their own instance and ivars via [super init].
 - (id)init
 {
-    BOOL wantsMutable = [self isKindOfClass:[NSMutableCharacterSet class]];
-    [self release];
-    if (wantsMutable)
+    if ([self isMemberOfClass:[NSCharacterSet class]])
     {
+        [self release];
+        return (id)CFCharacterSetCreateWithCharactersInRange(kCFAllocatorDefault, CFRangeMake(0, 0));
+    }
+    if ([self isMemberOfClass:[NSMutableCharacterSet class]])
+    {
+        [self release];
         return (id)CFCharacterSetCreateMutable(kCFAllocatorDefault);
     }
-    return (id)CFCharacterSetCreateWithCharactersInRange(kCFAllocatorDefault, CFRangeMake(0, 0));
+    return [super init];
 }
 
 - (BOOL)characterIsMember:(unichar)character
@@ -413,6 +418,16 @@ static CFCharacterSetRef CreateCharacterSetFromArchive(NSCoder *coder)
 - (CFCharacterSetRef)_expandedCFCharacterSet
 {
     return NULL;
+}
+
+- (NSData *)_retainedBitmapRepresentation
+{
+    return [[self bitmapRepresentation] retain];
+}
+
+- (NSCharacterSet *)_retainedInvertedSet
+{
+    return [[self invertedSet] retain];
 }
 
 @end
