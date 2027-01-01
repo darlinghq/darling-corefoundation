@@ -1136,7 +1136,27 @@ CFLog(kCFLogLevelWarning, CFSTR("+++ Create old number '%@'"), __CFNumberCopyDes
     return result;
 }
 
+// QUIRK: the CFNumber functions take a CFBoolean as the number 0 or 1 of the type kCFNumberCharType. The documentation
+// names NSNumber as what both types are bridged to, but does not describe this. Evidence: black-box observation on
+// macOS 10.14.4 (x86_64, i386) and 26.7.3 (tier 2). Test: cfnumber_boolean in the darling repository.
+CF_INLINE Boolean isBoolean(CFNumberRef number) {
+    return number == (CFNumberRef)kCFBooleanTrue || number == (CFNumberRef)kCFBooleanFalse;
+}
+
+// The CFNumber of the same value for a CFBoolean, which stays allocated
+static CFNumberRef numberOfBoolean(CFNumberRef boolean) {
+    static CFNumberRef numbers[2];
+    int value = boolean == (CFNumberRef)kCFBooleanTrue;
+    if (numbers[value] == NULL) {
+        CFNumberRef number = CFNumberCreate(kCFAllocatorSystemDefault, kCFNumberIntType, &value);
+        if (!OSAtomicCompareAndSwapPtrBarrier(NULL, (void *)number, (void *volatile *)&numbers[value]))
+            CFRelease(number);
+    }
+    return numbers[value];
+}
+
 CFNumberType CFNumberGetType(CFNumberRef number) {
+    if (isBoolean(number)) return kCFNumberCharType;
 //printf("+ [%p] CFNumberGetType(%p)\n", pthread_self(), number);
     CF_OBJC_FUNCDISPATCHV(CFNumberGetTypeID(), CFNumberType, (NSNumber *)number, _cfNumberType);
     __CFAssertIsNumber(number);
@@ -1163,6 +1183,7 @@ CF_EXPORT CFNumberType _CFNumberGetType2(CFNumberRef number) {
 }
 
 CFIndex CFNumberGetByteSize(CFNumberRef number) {
+    if (isBoolean(number)) return sizeof(char);
 //printf("+ [%p] CFNumberGetByteSize(%p)\n", pthread_self(), number);
     __CFAssertIsNumber(number);
     CFIndex r = 1 << __CFNumberTypeTable[CFNumberGetType(number)].lgByteSize;
@@ -1181,6 +1202,7 @@ CFLog(kCFLogLevelWarning, CFSTR("*** TEST FAIL in CFNumberGetByteSize: '%d' '%d'
 }
 
 Boolean CFNumberIsFloatType(CFNumberRef number) {
+    if (isBoolean(number)) return false;
 //printf("+ [%p] CFNumberIsFloatType(%p)\n", pthread_self(), number);
     __CFAssertIsNumber(number);
     Boolean r = __CFNumberTypeTable[CFNumberGetType(number)].floatBit;
@@ -1199,6 +1221,7 @@ CFLog(kCFLogLevelWarning, CFSTR("*** TEST FAIL in CFNumberIsFloatType: '%d' '%d'
 }
 
 Boolean CFNumberGetValue(CFNumberRef number, CFNumberType type, void *valuePtr) {
+    if (isBoolean(number)) number = numberOfBoolean(number);
 //printf("+ [%p] CFNumberGetValue(%p, %d, %p)\n", pthread_self(), number, type, valuePtr);
 
     CF_OBJC_FUNCDISPATCHV(CFNumberGetTypeID(), Boolean, (NSNumber *)number, _getValue:(void *)valuePtr forType:(CFNumberType)__CFNumberTypeTable[type].canonicalType);
@@ -1308,6 +1331,8 @@ static CFComparisonResult CFNumberCompare_new(CFNumberRef number1, CFNumberRef n
 }
 
 CFComparisonResult CFNumberCompare(CFNumberRef number1, CFNumberRef number2, void *context) {
+    if (isBoolean(number1)) number1 = numberOfBoolean(number1);
+    if (isBoolean(number2)) number2 = numberOfBoolean(number2);
 //printf("+ [%p] CFNumberCompare(%p, %p, %p)\n", pthread_self(), number1, number2, context);
     CFComparisonResult r = CFNumberCompare_new(number1, number2, context);
 //printf("  => %d\n", r);
