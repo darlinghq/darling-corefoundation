@@ -121,6 +121,7 @@ static inline Boolean __CFDateFormatterIsSpace(UniChar c) {
  1) Scan the string for an AM/PM indicator
  2) Back up past any spaces in front of the AM/PM indicator
  3) As long as the current character is whitespace, or an 'a', remove it and shift everything past it down
+ 4) Between text on both sides keep one of those spaces, the one after the indicator if there is one
  */
 static void _CFDateFormatterStripAMPMIndicators(UniChar *buf, int32_t *bpatlen) {
     CFIndex len = *bpatlen;
@@ -138,6 +139,13 @@ static void _CFDateFormatterStripAMPMIndicators(UniChar *buf, int32_t *bpatlen) 
             CFIndex end = idx + 1;
             while (end < len && (__CFDateFormatterIsSpace(buf[end]) || buf[end] == 'a')) {
                 end++;
+            }
+            if (start > 0 && end < len) {
+                if (__CFDateFormatterIsSpace(buf[end - 1])) {
+                    buf[start++] = buf[end - 1];
+                } else if (start < idx) {
+                    buf[start++] = buf[idx - 1];
+                }
             }
             memmove(buf + start, buf + end, (size_t)(len - end) * sizeof(UniChar));
             len -= (end - start);
