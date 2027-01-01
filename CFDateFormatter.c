@@ -354,6 +354,37 @@ static CFStringRef __CFDateFormatterCopyDescription(CFTypeRef cf) {
     return CFStringCreateWithFormat(CFGetAllocator(formatter), NULL, CFSTR("<CFDateFormatter %p [%p]>"), cf, CFGetAllocator(formatter));
 }
 
+static void __CFDateFormatterReleaseCustomProperties(CFDateFormatterRef formatter) {
+#define RELEASE_CUSTOM(field) do { if (formatter->_property.field) { CFRelease(formatter->_property.field); formatter->_property.field = NULL; } } while (0)
+    RELEASE_CUSTOM(_CustomEraSymbols);
+    RELEASE_CUSTOM(_CustomMonthSymbols);
+    RELEASE_CUSTOM(_CustomShortMonthSymbols);
+    RELEASE_CUSTOM(_CustomWeekdaySymbols);
+    RELEASE_CUSTOM(_CustomShortWeekdaySymbols);
+    RELEASE_CUSTOM(_CustomLongEraSymbols);
+    RELEASE_CUSTOM(_CustomVeryShortMonthSymbols);
+    RELEASE_CUSTOM(_CustomVeryShortWeekdaySymbols);
+    RELEASE_CUSTOM(_CustomStandaloneMonthSymbols);
+    RELEASE_CUSTOM(_CustomShortStandaloneMonthSymbols);
+    RELEASE_CUSTOM(_CustomVeryShortStandaloneMonthSymbols);
+    RELEASE_CUSTOM(_CustomStandaloneWeekdaySymbols);
+    RELEASE_CUSTOM(_CustomShortStandaloneWeekdaySymbols);
+    RELEASE_CUSTOM(_CustomVeryShortStandaloneWeekdaySymbols);
+    RELEASE_CUSTOM(_CustomQuarterSymbols);
+    RELEASE_CUSTOM(_CustomShortQuarterSymbols);
+    RELEASE_CUSTOM(_CustomStandaloneQuarterSymbols);
+    RELEASE_CUSTOM(_CustomShortStandaloneQuarterSymbols);
+    RELEASE_CUSTOM(_CustomDateFormat);
+    RELEASE_CUSTOM(_CustomTimeFormat);
+    RELEASE_CUSTOM(_Custom24Hour);
+    RELEASE_CUSTOM(_Custom12Hour);
+    RELEASE_CUSTOM(_CustomAMSymbol);
+    RELEASE_CUSTOM(_CustomPMSymbol);
+    RELEASE_CUSTOM(_CustomFirstWeekday);
+    RELEASE_CUSTOM(_CustomMinDaysInFirstWeek);
+#undef RELEASE_CUSTOM
+}
+
 static void __CFDateFormatterDeallocate(CFTypeRef cf) {
     CFDateFormatterRef formatter = (CFDateFormatterRef)cf;
     if (formatter->_df) __cficu_udat_close(formatter->_df);
@@ -391,31 +422,7 @@ static void __CFDateFormatterDeallocate(CFTypeRef cf) {
     CFReleaseIfNotNull(formatter->_property._AmbiguousYearStrategy);
     CFReleaseIfNotNull(formatter->_property._UsesCharacterDirection);
     CFReleaseIfNotNull(formatter->_property._FormattingContext);
-    CFReleaseIfNotNull(formatter->_property._CustomEraSymbols);
-    CFReleaseIfNotNull(formatter->_property._CustomMonthSymbols);
-    CFReleaseIfNotNull(formatter->_property._CustomShortMonthSymbols);
-    CFReleaseIfNotNull(formatter->_property._CustomWeekdaySymbols);
-    CFReleaseIfNotNull(formatter->_property._CustomShortWeekdaySymbols);
-    CFReleaseIfNotNull(formatter->_property._CustomLongEraSymbols);
-    CFReleaseIfNotNull(formatter->_property._CustomVeryShortMonthSymbols);
-    CFReleaseIfNotNull(formatter->_property._CustomVeryShortWeekdaySymbols);
-    CFReleaseIfNotNull(formatter->_property._CustomStandaloneMonthSymbols);
-    CFReleaseIfNotNull(formatter->_property._CustomShortStandaloneMonthSymbols);
-    CFReleaseIfNotNull(formatter->_property._CustomVeryShortStandaloneMonthSymbols);
-    CFReleaseIfNotNull(formatter->_property._CustomStandaloneWeekdaySymbols);
-    CFReleaseIfNotNull(formatter->_property._CustomShortStandaloneWeekdaySymbols);
-    CFReleaseIfNotNull(formatter->_property._CustomVeryShortStandaloneWeekdaySymbols);
-    CFReleaseIfNotNull(formatter->_property._CustomQuarterSymbols);
-    CFReleaseIfNotNull(formatter->_property._CustomShortQuarterSymbols);
-    CFReleaseIfNotNull(formatter->_property._CustomShortStandaloneQuarterSymbols);
-    CFReleaseIfNotNull(formatter->_property._CustomDateFormat);
-    CFReleaseIfNotNull(formatter->_property._CustomTimeFormat);
-    CFReleaseIfNotNull(formatter->_property._Custom24Hour);
-    CFReleaseIfNotNull(formatter->_property._Custom12Hour);
-    CFReleaseIfNotNull(formatter->_property._CustomAMSymbol);
-    CFReleaseIfNotNull(formatter->_property._CustomPMSymbol);
-    CFReleaseIfNotNull(formatter->_property._CustomFirstWeekday);
-    CFReleaseIfNotNull(formatter->_property._CustomMinDaysInFirstWeek);
+    __CFDateFormatterReleaseCustomProperties(formatter);
 }
 
 static CFStringRef __CFDateFormatterCreateForcedString(CFDateFormatterRef formatter, CFStringRef inString);
@@ -429,6 +436,8 @@ static void __CFDateFormatterSetSymbolsArray(UDateFormat *icudf, int32_t icucode
     
 static void __ReadCustomUDateFormatProperty(CFDateFormatterRef formatter) {
     CFDictionaryRef prefs = __CFLocaleGetPrefs(formatter->_locale);
+    // The calendar setters replace the locale with one without preferences; keep those already read.
+    if (prefs) __CFDateFormatterReleaseCustomProperties(formatter);
     CFPropertyListRef metapref = prefs ? CFDictionaryGetValue(prefs, CFSTR("AppleICUDateTimeSymbols")) : NULL;
     if (NULL != metapref && CFGetTypeID(metapref) == CFDictionaryGetTypeID()) {
         CFDictionaryApplyFunction((CFDictionaryRef)metapref, __CFDateFormatterStoreSymbolPrefs, formatter);
