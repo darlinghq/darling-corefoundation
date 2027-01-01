@@ -380,7 +380,6 @@ CF_INLINE bool __CFArrayImmutableCountFits(CFIndex extraHeader, CFIndex count) {
 static CFArrayRef __CFArrayInit(CFAllocatorRef allocator, UInt32 flags, CFIndex capacity, const CFArrayCallBacks *callBacks) {
     struct __CFArray *memory;
     CFIndex size;
-    if (capacity < 0) return NULL;
     __CFBitfieldSetValue(flags, 31, 2, 0);
     if (CF_IS_COLLECTABLE_ALLOCATOR(allocator)) {
 	if (!callBacks || (callBacks->retain == NULL && callBacks->release == NULL)) {
@@ -1087,9 +1086,9 @@ CF_PRIVATE void _CFArraySortValues(CFMutableArrayRef array, CFComparatorFunction
     if (range.length <= 256) {
         values = (const void **)buffer;
     } else {
-        if ((size_t)range.length > (size_t)LONG_MAX / sizeof(void *)) return;
+        if ((size_t)range.length > (size_t)LONG_MAX / sizeof(void *)) __CFArrayHandleOutOfMemory(array, LONG_MAX);
         values = (const void **)CFAllocatorAllocate(kCFAllocatorSystemDefault, range.length * (CFIndex)sizeof(void *), 0); // GC OK
-        if (NULL == values) return;
+        if (NULL == values) __CFArrayHandleOutOfMemory(array, range.length * (CFIndex)sizeof(void *));
     }
     CFArrayGetValues(array, range, values);
     struct _acompareContext ctx;
@@ -1130,9 +1129,9 @@ void CFArraySortValues(CFMutableArrayRef array, CFRange range, CFComparatorFunct
     if (range.length <= 256) {
         values = (const void **)buffer;
     } else {
-        if ((size_t)range.length > (size_t)LONG_MAX / sizeof(void *)) return;
+        if ((size_t)range.length > (size_t)LONG_MAX / sizeof(void *)) __CFArrayHandleOutOfMemory(array, LONG_MAX);
         values = (const void **)CFAllocatorAllocate(kCFAllocatorSystemDefault, range.length * (CFIndex)sizeof(void *), 0); // GC OK
-        if (NULL == values) return;
+        if (NULL == values) __CFArrayHandleOutOfMemory(array, range.length * (CFIndex)sizeof(void *));
     }
     CFArrayGetValues(array, range, values);
     struct _acompareContext ctx;

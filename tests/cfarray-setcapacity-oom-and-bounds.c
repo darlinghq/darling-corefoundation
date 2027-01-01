@@ -240,8 +240,14 @@ int main(void) {
             EXPECTF(recSt.lastRequestedSize > (CFIndex)UINT32_MAX,
                     "64-bit size must not truncate to 32-bit (got %ld)", (long)recSt.lastRequestedSize);
         }
-        EXPECT(CFArrayCreateMutable(kCFAllocatorDefault, -1, NULL) == NULL,
-               "negative capacity must return NULL");
+        // The capacity of a mutable array is a hint: a negative one is ignored.
+        CFMutableArrayRef negative = CFArrayCreateMutable(kCFAllocatorDefault, -1, NULL);
+        EXPECT(negative != NULL, "a negative capacity of a mutable array must be ignored");
+        if (negative != NULL) {
+            CFArrayAppendValue(negative, v);
+            EXPECT(CFArrayGetCount(negative) == 1, "append to that array failed");
+            CFRelease(negative);
+        }
         CFRelease(recAlloc);
     }
 
