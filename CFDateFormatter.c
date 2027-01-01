@@ -703,7 +703,11 @@ static void __ResetUDateFormat(CFDateFormatterRef df, Boolean goingToHaveCustomF
     UChar tz_buffer[BUFFER_SIZE];
     tz_buffer[0] = 0;
     CFStringRef tmpTZName = df->_property._TimeZone ? CFTimeZoneGetName(df->_property._TimeZone) : CFSTR("GMT");
-    CFStringGetCharacters(tmpTZName, CFRangeMake(0, CFStringGetLength(tmpTZName)), (UniChar *)tz_buffer);
+    CFIndex tzLen = CFStringGetLength(tmpTZName);
+    if (tzLen > BUFFER_SIZE) tzLen = BUFFER_SIZE;
+    if (tzLen > 0) {
+        CFStringGetCharacters(tmpTZName, CFRangeMake(0, tzLen), (UniChar *)tz_buffer);
+    }
 
     int32_t udstyle = 0, utstyle = 0; // effectively this makes UDAT_FULL the default for unknown dateStyle/timeStyle values
     switch (df->_dateStyle) {
@@ -727,7 +731,7 @@ static void __ResetUDateFormat(CFDateFormatterRef df, Boolean goingToHaveCustomF
     }
 
     UErrorCode status = U_ZERO_ERROR;
-    UDateFormat *icudf = __cficu_udat_open((UDateFormatStyle)utstyle, (UDateFormatStyle)udstyle, loc_buffer, tz_buffer, CFStringGetLength(tmpTZName), NULL, 0, &status);
+    UDateFormat *icudf = __cficu_udat_open((UDateFormatStyle)utstyle, (UDateFormatStyle)udstyle, loc_buffer, tz_buffer, (int32_t)tzLen, NULL, 0, &status);
 
     if (NULL == icudf || U_FAILURE(status)) {
         return;
@@ -1372,12 +1376,20 @@ CFStringRef CFDateFormatterCreateStringWithAbsoluteTime(CFAllocatorRef allocator
     UErrorCode status = U_ZERO_ERROR;
     CFIndex used, cnt = BUFFER_SIZE;
     UDate ud = (at + kCFAbsoluteTimeIntervalSince1970) * 1000.0 + 0.5;
-    used = __cficu_udat_format(formatter->_df, ud, ubuffer + 1, cnt, NULL, &status);
+    used = __cficu_udat_format(formatter->_df, ud, ubuffer + 1, (int32_t)cnt, NULL, &status);
     if (status == U_BUFFER_OVERFLOW_ERROR || cnt < used) {
-        cnt = used + 1 + 1; // leave room for RTL marker if needed
-        ustr = (UChar *)CFAllocatorAllocate(kCFAllocatorSystemDefault, sizeof(UChar) * cnt, 0);
-        status = U_ZERO_ERROR;
-        used = __cficu_udat_format(formatter->_df, ud, ustr + 1, cnt, NULL, &status);
+        if (used < 0 || used > (INT32_MAX / (int32_t)sizeof(UChar)) - 2) {
+            status = U_MEMORY_ALLOCATION_ERROR;
+        } else {
+            cnt = used + 1; // capacity of ustr + 1
+            ustr = (UChar *)CFAllocatorAllocate(kCFAllocatorSystemDefault, sizeof(UChar) * (cnt + 1), 0); // +1 for RTL marker at ustr[0]
+            if (NULL == ustr) {
+                status = U_MEMORY_ALLOCATION_ERROR;
+            } else {
+                status = U_ZERO_ERROR;
+                used = __cficu_udat_format(formatter->_df, ud, ustr + 1, (int32_t)cnt, NULL, &status);
+            }
+        }
     }
     CFStringRef string = NULL;
     if (U_SUCCESS(status)) {
@@ -1602,29 +1614,34 @@ static Boolean __CFDateFormatterHandleAmbiguousYear(CFDateFormatterRef formatter
         if (parsedYear >= 12000 && parsedYear <= 12099) { // most likely that the parsed string had a 2-digits year
             if (formatter->_property._TwoDigitStartDate != NULL) {
                 UCalendar *tempCal = __cficu_ucal_clone(cal, status);
-                __cficu_ucal_clear(tempCal);
-                CFAbsoluteTime twoDigitAt = CFDateGetAbsoluteTime(formatter->_property._TwoDigitStartDate);
-                UDate targetUdate = (twoDigitAt + kCFAbsoluteTimeIntervalSince1970) * 1000.0;
-                __cficu_ucal_setMillis(tempCal, targetUdate, status);
-                int targetYear = __cficu_ucal_get(tempCal, UCAL_YEAR, status);
-                parsedYear -= 12000;
-                int targetYearM100 = targetYear % 100;
-                if (targetYearM100 < parsedYear) {
-                    parsedYear = ((targetYear / 100) * 100) + parsedYear;
-                } else if (parsedYear < targetYearM100) {
-                    parsedYear = ((targetYear / 100) * 100) + 100 + parsedYear;
-                } else {
-                    __cficu_ucal_set(cal, UCAL_YEAR, targetYear);
-                    UDate parseUdate = __cficu_ucal_getMillis(cal, status);
-                    if (parseUdate >= targetUdate) {
-                        parsedYear = targetYear;
+                if (tempCal != NULL && U_SUCCESS(*status)) {
+                    __cficu_ucal_clear(tempCal);
+                    CFAbsoluteTime twoDigitAt = CFDateGetAbsoluteTime(formatter->_property._TwoDigitStartDate);
+                    UDate targetUdate = (twoDigitAt + kCFAbsoluteTimeIntervalSince1970) * 1000.0;
+                    __cficu_ucal_setMillis(tempCal, targetUdate, status);
+                    int targetYear = __cficu_ucal_get(tempCal, UCAL_YEAR, status);
+                    parsedYear -= 12000;
+                    int targetYearM100 = targetYear % 100;
+                    if (targetYearM100 < parsedYear) {
+                        parsedYear = ((targetYear / 100) * 100) + parsedYear;
+                    } else if (parsedYear < targetYearM100) {
+                        parsedYear = ((targetYear / 100) * 100) + 100 + parsedYear;
                     } else {
-                        parsedYear = targetYear + 100;
+                        __cficu_ucal_set(cal, UCAL_YEAR, targetYear);
+                        UDate parseUdate = __cficu_ucal_getMillis(cal, status);
+                        if (parseUdate >= targetUdate) {
+                            parsedYear = targetYear;
+                        } else {
+                            parsedYear = targetYear + 100;
+                        }
                     }
+                    __cficu_ucal_close(tempCal);
+                    __cficu_ucal_set(cal, UCAL_YEAR, parsedYear);
+                    *at = __cficu_ucal_getMillis(cal, status);
+                } else {
+                    if (tempCal != NULL) __cficu_ucal_close(tempCal);
+                    success = false;
                 }
-                __cficu_ucal_close(tempCal);
-                __cficu_ucal_set(cal, UCAL_YEAR, parsedYear);
-                *at = __cficu_ucal_getMillis(cal, status);
             } else {
                 switch (ambigStrat) {
                     case kCFDateFormatterAmbiguousYearFailToParse:
@@ -1683,17 +1700,23 @@ CFDateRef CFDateFormatterCreateDateFromString(CFAllocatorRef allocator, CFDateFo
 Boolean CFDateFormatterGetAbsoluteTimeFromString(CFDateFormatterRef formatter, CFStringRef string, CFRange *rangep, CFAbsoluteTime *atp) {
     __CFGenericValidateType(formatter, CFDateFormatterGetTypeID());
     __CFGenericValidateType(string, CFStringGetTypeID());
+    CFIndex strLen = CFStringGetLength(string);
     CFRange range = {0, 0};
     if (rangep) {
-       range = *rangep;
+        if (rangep->location < 0 || rangep->length < 0 || rangep->location > strLen || rangep->length > strLen - rangep->location) {
+            return false;
+        }
+        range = *rangep;
     } else {
-        range.length = CFStringGetLength(string);
+        range.length = strLen;
     }
     if (1024 < range.length) range.length = 1024;
     const UChar *ustr = (UChar *)CFStringGetCharactersPtr(string);
-    STACK_BUFFER_DECL(UChar, ubuffer, (NULL == ustr) ? range.length : 1);
+    STACK_BUFFER_DECL(UChar, ubuffer, (NULL == ustr && range.length > 0) ? range.length : 1);
     if (NULL == ustr) {
-        CFStringGetCharacters(string, range, (UniChar *)ubuffer);
+        if (range.length > 0) {
+            CFStringGetCharacters(string, range, (UniChar *)ubuffer);
+        }
         ustr = ubuffer;
     } else {
         ustr += range.location;
@@ -1702,8 +1725,17 @@ Boolean CFDateFormatterGetAbsoluteTimeFromString(CFDateFormatterRef formatter, C
     int32_t dpos = 0;
     UErrorCode status = U_ZERO_ERROR;
     UDateFormat *df2 = __cficu_udat_clone(formatter->_df, &status);
+    if (NULL == df2 || U_FAILURE(status)) {
+        if (df2) __cficu_udat_close(df2);
+        return false;
+    }
     const UCalendar *ucal2 = __cficu_udat_getCalendar(df2);
-    UCalendar *cal2 = __cficu_ucal_clone(ucal2, &status);
+    UCalendar *cal2 = ucal2 ? __cficu_ucal_clone(ucal2, &status) : NULL;
+    if (NULL == cal2 || U_FAILURE(status)) {
+        if (cal2) __cficu_ucal_close(cal2);
+        __cficu_udat_close(df2);
+        return false;
+    }
     CFStringRef calendar_id = (CFStringRef) CFDateFormatterCopyProperty(formatter, kCFDateFormatterCalendarIdentifierKey);
     if (calendar_id != kCFCalendarIdentifierChinese && calendar_id != kCFCalendarIdentifierJapanese) {
         __cficu_ucal_clear(cal2);
@@ -1724,7 +1756,7 @@ Boolean CFDateFormatterGetAbsoluteTimeFromString(CFDateFormatterRef formatter, C
         udate = (at + kCFAbsoluteTimeIntervalSince1970) * 1000.0;
         __cficu_ucal_setMillis(cal2, udate, &status);
     }
-    __cficu_udat_parseCalendar(df2, cal2, ustr, range.length, &dpos, &status);
+    __cficu_udat_parseCalendar(df2, cal2, ustr, (int32_t)range.length, &dpos, &status);
     udate = __cficu_ucal_getMillis(cal2, &status);
     if (rangep) rangep->length = dpos;
     Boolean success = false;
@@ -1735,7 +1767,7 @@ Boolean CFDateFormatterGetAbsoluteTimeFromString(CFDateFormatterRef formatter, C
         }
         success = true;
     }
-    CFRelease(calendar_id);
+    if (calendar_id) CFRelease(calendar_id);
     __cficu_udat_close(df2);
     __cficu_ucal_close(cal2);
     return success;
