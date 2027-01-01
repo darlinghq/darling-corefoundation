@@ -223,6 +223,10 @@ int main(void) {
         if (desc) CFRelease(desc);
         CFRelease(e1);
         CFRelease(e2);
+
+        CFMutableBitVectorRef neg = CFBitVectorCreateMutable(NULL, -1);
+        EXPECT(neg != NULL, "a negative capacity is still accepted");
+        if (neg) CFRelease(neg);
     }
 
     if (gFailures != 0) {
