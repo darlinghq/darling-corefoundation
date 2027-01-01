@@ -216,14 +216,11 @@ void removeObserver(CFNotificationObserver *observer, struct __CFNotificationRem
 }
 
 CF_EXPORT void CFNotificationCenterRemoveObserver(CFNotificationCenterRef center, const void *observer, CFStringRef name, const void *object) {
-    if (observer == NULL) {
-        return;
-    }
     // INFERRED: Remove must find what Add stored, so it maps the sentinels like Add (Mac probe X21 only removed with NULL).
     name = NAME_OR_NULL(name);
     object = OBJECT_OR_NULL(object);
     if (center->distributed) {
-        _CFDistributedRemoveObserver(observer, name, (CFStringRef)object);
+        if (observer != NULL) _CFDistributedRemoveObserver(observer, name, (CFStringRef)object);
         return;
     }
     OSSpinLockLock(&center->lock);
@@ -255,13 +252,7 @@ CF_EXPORT void CFNotificationCenterRemoveObserver(CFNotificationCenterRef center
 }
 
 CF_EXPORT void CFNotificationCenterRemoveEveryObserver(CFNotificationCenterRef center, const void *observer) {
-    if (center->distributed) {
-        if (observer != NULL) _CFDistributedRemoveObserver(observer, NULL, NULL);
-        return;
-    }
-    OSSpinLockLock(&center->lock);
-    CFArrayRemoveAllValues(center->observers);
-    OSSpinLockUnlock(&center->lock);
+    CFNotificationCenterRemoveObserver(center, observer, NULL, NULL);
 }
 
 CF_EXPORT void CFNotificationCenterPostNotification(CFNotificationCenterRef center, CFStringRef name, const void *object, CFDictionaryRef userInfo, Boolean deliverImmediately) {
