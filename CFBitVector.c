@@ -239,7 +239,7 @@ static CFMutableBitVectorRef __CFBitVectorInit(CFAllocatorRef allocator, CFOptio
     CFIndex size;
     CFAssert2(0 <= capacity, __kCFLogAssertion, "%s(): capacity (%d) cannot be less than zero", __PRETTY_FUNCTION__, capacity);
     CFAssert2(0 <= numBits, __kCFLogAssertion, "%s(): numValues (%d) cannot be less than zero", __PRETTY_FUNCTION__, numBits);
-    if (capacity < 0 || numBits < 0 || capacity > LONG_MAX - 63 || numBits > LONG_MAX - 63) return NULL;
+    if (numBits < 0 || numBits > LONG_MAX - 63) return NULL;
     size = sizeof(struct __CFBitVector) - sizeof(CFRuntimeBase);
     memory = (CFMutableBitVectorRef)_CFRuntimeCreateInstance(allocator, CFBitVectorGetTypeID(), size, NULL);
     if (NULL == memory) {
@@ -247,7 +247,7 @@ static CFMutableBitVectorRef __CFBitVectorInit(CFAllocatorRef allocator, CFOptio
     }
     memory->_buckets = NULL;
     __CFBitVectorSetCount(memory, 0);
-    CFIndex roundedCap = __CFBitVectorRoundUpCapacity(capacity > numBits ? capacity : numBits);
+    CFIndex roundedCap = __CFBitVectorRoundUpCapacity(numBits);
     __CFBitVectorSetCapacity(memory, roundedCap);
     __CFBitVectorSetNumBuckets(memory, __CFBitVectorNumBucketsForCapacity(roundedCap));
     CFIndex numBuckets = __CFBitVectorNumBuckets(memory);
@@ -439,7 +439,7 @@ static void __CFBitVectorGrow(CFMutableBitVectorRef bv, CFIndex numNewValues) {
     if (numNewValues < 0 || oldCount > (LONG_MAX - 63) - numNewValues) HALT;
     CFIndex oldNumBuckets = __CFBitVectorNumBuckets(bv);
     CFIndex capacity = __CFBitVectorRoundUpCapacity(oldCount + numNewValues);
-    CFIndex numBuckets = capacity / __CF_BITS_PER_BUCKET + 1;
+    CFIndex numBuckets = __CFBitVectorNumBucketsForCapacity(capacity);
     CFAllocatorRef allocator = CFGetAllocator(bv);
     __CFBitVectorBucket *buckets = (__CFBitVectorBucket *)CFAllocatorReallocate(allocator, bv->_buckets, (CFIndex)((size_t)numBuckets * sizeof(__CFBitVectorBucket)), 0);
     if (NULL == buckets) HALT;
