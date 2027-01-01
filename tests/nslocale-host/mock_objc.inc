@@ -274,3 +274,8 @@ static Boolean CFEqual(CFTypeRef a, CFTypeRef b) {
     }
     return false;
 }
+
+static int32_t uloc_getScript(const char *id, char *out, int32_t cap, UErrorCode *status) { mock_die("uloc_getScript"); return 0; }
+static int32_t uloc_addLikelySubtags(const char *id, char *out, int32_t cap, UErrorCode *status) { mock_die("uloc_addLikelySubtags"); return 0; }
+static Boolean CFStringGetCString(CFStringRef s, char *out, CFIndex cap, uint32_t encoding) { mock_die("CFStringGetCString"); return false; }
+static CFStringRef CFStringCreateWithCString(CFAllocatorRef alloc, const char *s, uint32_t encoding) { mock_die("CFStringCreateWithCString"); return NULL; }

@@ -165,6 +165,18 @@ static CFStringRef CFLocaleCreateCanonicalLocaleIdentifierFromString(CFAllocator
 static CFStringRef CFLocaleCreateLocaleIdentifierFromComponents(CFAllocatorRef alloc, CFDictionaryRef dict);
 static CFDictionaryRef CFLocaleCreateComponentsFromLocaleIdentifier(CFAllocatorRef alloc, CFStringRef s);
 static CFArrayRef CFLocaleCopyPreferredLanguages(void);
+// +scriptCodeFromLanguage: is tested in the guest (tests/nslocale-script-code.m); these only let it compile here.
+typedef int UErrorCode;
+#define U_ZERO_ERROR 0
+#define U_STRING_NOT_TERMINATED_WARNING (-124)
+#define U_FAILURE(s) ((s) > U_ZERO_ERROR)
+#define ULOC_FULLNAME_CAPACITY 157
+#define ULOC_SCRIPT_CAPACITY 6
+#define kCFStringEncodingASCII 0x0600
+static int32_t uloc_getScript(const char *id, char *out, int32_t cap, UErrorCode *status);
+static int32_t uloc_addLikelySubtags(const char *id, char *out, int32_t cap, UErrorCode *status);
+static Boolean CFStringGetCString(CFStringRef s, char *out, CFIndex cap, uint32_t encoding);
+static CFStringRef CFStringCreateWithCString(CFAllocatorRef alloc, const char *s, uint32_t encoding);
 static CFArrayRef CFLocaleCopyCommonISOCurrencyCodes(void);
 static CFArrayRef CFLocaleCopyISOCurrencyCodes(void);
 static CFArrayRef CFLocaleCopyISOCountryCodes(void);
