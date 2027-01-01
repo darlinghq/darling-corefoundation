@@ -118,31 +118,33 @@ static Boolean useTemplatePatternGenerator(CFLocaleRef locale, void(^work)(UDate
  2) Back up past any spaces in front of the AM/PM indicator
  3) As long as the current character is whitespace, or an 'a', remove it and shift everything past it down
  */
-static void _CFDateFormatterStripAMPMIndicators(UniChar **bpat, int32_t *bpatlen, CFIndex bufferSize) {
-
-    //scan
-    for (CFIndex idx = 0; idx < *bpatlen; idx++) {
-        if ((*bpat)[idx] == 'a') {
-            
-            //back up
-            while ((*bpat)[idx - 1] == ' ') {
-                idx--;
+static void _CFDateFormatterStripAMPMIndicators(UniChar *buf, int32_t *bpatlen) {
+    CFIndex len = *bpatlen;
+    Boolean inQuote = false;
+    for (CFIndex idx = 0; idx < len; idx++) {
+        if (buf[idx] == '\'') {
+            inQuote = !inQuote;
+            continue;
+        }
+        if (!inQuote && buf[idx] == 'a') {
+            CFIndex start = idx;
+            while (start > 0 && buf[start - 1] == ' ') {
+                start--;
             }
-            
-            //shift
-            for (; (*bpat)[idx] == ' ' || (*bpat)[idx] == 'a'; idx++) {
-                for (CFIndex shiftIdx = idx; shiftIdx < *bpatlen && shiftIdx + 1 < bufferSize; shiftIdx++) {
-                    (*bpat)[shiftIdx] = (*bpat)[shiftIdx + 1];
-                }
-                //compensate for the character we just removed
-                (*bpatlen)--;
-                idx--;
+            CFIndex end = idx + 1;
+            while (end < len && (buf[end] == ' ' || buf[end] == 'a')) {
+                end++;
             }
+            memmove(buf + start, buf + end, (size_t)(len - end) * sizeof(UniChar));
+            len -= (end - start);
+            idx = start - 1;
         }
     }
+    *bpatlen = (int32_t)len;
 }
 
 CFStringRef CFDateFormatterCreateDateFormatFromTemplate(CFAllocatorRef allocator, CFStringRef tmplate, CFOptionFlags options, CFLocaleRef locale) {
+    if (NULL == tmplate) return NULL;
     if (allocator) __CFGenericValidateType(allocator, CFAllocatorGetTypeID());
     if (locale) __CFGenericValidateType(locale, CFLocaleGetTypeID());
     Boolean tmplateIsString = (CFStringGetTypeID() == CFGetTypeID(tmplate));
@@ -151,6 +153,7 @@ CFStringRef CFDateFormatterCreateDateFormatFromTemplate(CFAllocatorRef allocator
     }
     
     __block CFTypeRef result = tmplateIsString ? NULL : (CFTypeRef)CFArrayCreateMutable(allocator, 0, &kCFTypeArrayCallBacks);
+    if (!tmplateIsString && NULL == result) return NULL;
 
     Boolean success = useTemplatePatternGenerator(locale, ^(UDateTimePatternGenerator *ptg) {
         
@@ -180,23 +183,21 @@ CFStringRef CFDateFormatterCreateDateFormatFromTemplate(CFAllocatorRef allocator
             CFStringGetCharacters(tmplateString, CFRangeMake(0, tmpltLen), (UniChar *)pattern);
             CFRelease(tmplateString);
             
-            int32_t patlen = tmpltLen;
+            int32_t patlen = (int32_t)tmpltLen;
             UErrorCode status = U_ZERO_ERROR;
             int32_t skellen = __cficu_udatpg_getSkeleton(ptg, pattern, patlen, skel, sizeof(skel) / sizeof(skel[0]), &status);
-            if (!U_FAILURE(status)) {
-                if ((0 < jCount) && (skellen + jCount < (sizeof(skel) / sizeof(skel[0])))) {
+            if (!U_FAILURE(status) && skellen >= 0 && skellen <= BUFFER_SIZE) {
+                if ((0 < jCount) && (skellen + jCount <= BUFFER_SIZE)) {
                     
                     skel[skellen++] = 'j'; //adjacentJs[0];
                     if (1 < jCount) skel[skellen++] = 'j'; //adjacentJs[1];
-                    //stripAMPM = false; //'J' will take care of it. We only need to do it manually if we stripped the Js out ourselves while forcing 12/24 hour time
                 }
                 
                 status = U_ZERO_ERROR;
                 int32_t bpatlen = __cficu_udatpg_getBestPattern(ptg, skel, skellen, bpat, sizeof(bpat) / sizeof(bpat[0]), &status);
-                if (!U_FAILURE(status)) {
+                if (!U_FAILURE(status) && bpatlen >= 0 && bpatlen <= BUFFER_SIZE) {
                     if (stripAMPM) {
-                        UniChar *bpatptr = (UniChar *)bpat;
-                        _CFDateFormatterStripAMPMIndicators(&bpatptr, &bpatlen, BUFFER_SIZE);
+                        _CFDateFormatterStripAMPMIndicators((UniChar *)bpat, &bpatlen);
                     }
                     resultString = CFStringCreateWithCharacters(allocator, (const UniChar *)bpat, bpatlen);
                 }
