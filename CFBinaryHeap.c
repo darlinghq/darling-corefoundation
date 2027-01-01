@@ -209,11 +209,6 @@ static void __CFBinaryHeapDeallocate(CFTypeRef cf) {
 	}
 	heap->_buckets = NULL;
     }
-    // Only what was retained at creation: a context with a release callback alone belongs to the caller.
-    if (NULL != heap->_context.retain && NULL != heap->_context.release && NULL != heap->_context.info) {
-	heap->_context.release(heap->_context.info);
-	heap->_context.info = NULL;
-    }
 }
 
 static CFTypeID __kCFBinaryHeapTypeID = _kCFRuntimeNotATypeID;
@@ -269,9 +264,6 @@ static CFBinaryHeapRef __CFBinaryHeapInit(CFAllocatorRef allocator, UInt32 flags
     }
     if (compareContext) {
 	memcpy(&memory->_context, compareContext, sizeof(CFBinaryHeapCompareContext));
-	if (NULL != memory->_context.retain && NULL != memory->_context.info) {
-	    memory->_context.info = (void *)memory->_context.retain(memory->_context.info);
-	}
     }
     __CFBinaryHeapSetMutableVariety(memory, kCFBinaryHeapMutable);
     CFIndex initCap = __CFBinaryHeapRoundUpCapacity(1);

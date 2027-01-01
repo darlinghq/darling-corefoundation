@@ -1,5 +1,5 @@
 // Regression tests for CFBinaryHeap equality, custom allocator safety,
-// OOM handling, compareContext info retain/release, NULL callbacks, and
+// OOM handling, compareContext info left alone, NULL callbacks, and
 // CFBinaryHeapApplyFunction value lifetime.
 // Build: clang -framework CoreFoundation tests/cfbinaryheap-equal-alloc-and-context.c -o test
 
@@ -268,14 +268,14 @@ int main(void) {
         CFRelease(customAlloc);
     }
 
-    // 3. CFBinaryHeapCompareContext retain/release lifecycle (including copy + NULL info).
+    // 3. The compareContext info is neither retained nor released, as on macOS 26.7.3.
     {
         CtxBox box = { 1, 1 };
         CFBinaryHeapCompareContext cctx = { 0, &box, ctxRetain, ctxRelease, NULL };
         CFBinaryHeapCallBacks cb = { 0, NULL, NULL, NULL, intPtrCompare };
 
         CFBinaryHeapRef h = CFBinaryHeapCreate(kCFAllocatorDefault, 0, &cb, &cctx);
-        EXPECTF(box.refcount == 2, "CFBinaryHeapCreate must retain compareContext.info (got %d)", box.refcount);
+        EXPECTF(box.refcount == 1, "CFBinaryHeapCreate must not retain compareContext.info (got %d)", box.refcount);
 
         int a = 10, b = 30, c = 20;
         CFBinaryHeapAddValue(h, &a);
@@ -284,13 +284,13 @@ int main(void) {
         EXPECT(*(const int *)CFBinaryHeapGetMinimum(h) == 30, "reverse context must put 30 first");
 
         CFBinaryHeapRef copy = CFBinaryHeapCreateCopy(kCFAllocatorDefault, 0, h);
-        EXPECTF(box.refcount == 3, "CFBinaryHeapCreateCopy must retain compareContext.info (got %d)", box.refcount);
+        EXPECTF(box.refcount == 1, "CFBinaryHeapCreateCopy must not retain compareContext.info (got %d)", box.refcount);
 
         CFRelease(copy);
-        EXPECTF(box.refcount == 2, "releasing copy must release compareContext.info (got %d)", box.refcount);
+        EXPECTF(box.refcount == 1, "releasing the copy must not release compareContext.info (got %d)", box.refcount);
 
         CFRelease(h);
-        EXPECTF(box.refcount == 1, "releasing heap must release compareContext.info (got %d)", box.refcount);
+        EXPECTF(box.refcount == 1, "releasing the heap must not release compareContext.info (got %d)", box.refcount);
 
         CFBinaryHeapCompareContext nullInfoCtx = { 0, NULL, CFRetain, CFRelease, NULL };
         CFBinaryHeapRef hNull = CFBinaryHeapCreate(kCFAllocatorDefault, 0, &kCFStringBinaryHeapCallBacks, &nullInfoCtx);
