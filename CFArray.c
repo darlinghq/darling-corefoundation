@@ -39,20 +39,24 @@ struct __CFArrayBucket {
     const void *_item;
 };
 
-enum {
-    __CF_MAX_BUCKETS_PER_DEQUE = LONG_MAX
-};
-
-CF_INLINE CFIndex __CFArrayDequeRoundUpCapacity(CFIndex capacity) {
-    if (capacity < 4) return 4;
-    return __CFMin((1 << flsl(capacity)), __CF_MAX_BUCKETS_PER_DEQUE);
-}
-
 struct __CFArrayDeque {
     uintptr_t _leftIdx;
     uintptr_t _capacity;
     /* struct __CFArrayBucket buckets follow here */
 };
+
+enum {
+    __CF_MAX_BUCKETS_PER_DEQUE = (LONG_MAX - (CFIndex)sizeof(struct __CFArrayDeque)) / (CFIndex)sizeof(struct __CFArrayBucket)
+};
+
+CF_INLINE CFIndex __CFArrayDequeRoundUpCapacity(CFIndex capacity) {
+    if (capacity < 4) return 4;
+    if (capacity >= __CF_MAX_BUCKETS_PER_DEQUE) return __CF_MAX_BUCKETS_PER_DEQUE;
+    int shift = flsl(capacity);
+    if (shift >= (int)(sizeof(uintptr_t) * 8 - 1)) return __CF_MAX_BUCKETS_PER_DEQUE;
+    uintptr_t rounded = (uintptr_t)1 << shift;
+    return (rounded > (uintptr_t)__CF_MAX_BUCKETS_PER_DEQUE) ? __CF_MAX_BUCKETS_PER_DEQUE : (CFIndex)rounded;
+}
 
 struct __CFArray {
     CFRuntimeBase _base;
@@ -290,6 +294,7 @@ static CFStringRef __CFArrayCopyDescription(CFTypeRef cf) {
     cnt = __CFArrayGetCount(array);
     allocator = CFGetAllocator(array);
     result = CFStringCreateMutable(allocator, 0);
+    if (NULL == result) return NULL;
     switch (__CFArrayGetType(array)) {
     case __kCFArrayImmutable:
 	CFStringAppendFormat(result, NULL, CFSTR("<CFArray %p [%p]>{type = immutable, count = %lu, values = (%s"), cf, allocator, (unsigned long)cnt, cnt ? "\n" : "");
@@ -366,9 +371,15 @@ CFTypeID CFArrayGetTypeID(void) {
     return __kCFArrayTypeID;
 }
 
+CF_INLINE bool __CFArrayImmutableCountFits(CFIndex extraHeader, CFIndex count) {
+    const size_t overhead = sizeof(CFRuntimeBase) + sizeof(CFAllocatorRef) + 0xF + (size_t)extraHeader;
+    return count >= 0 && overhead < (size_t)LONG_MAX &&
+        (size_t)count <= ((size_t)LONG_MAX - overhead) / sizeof(struct __CFArrayBucket);
+}
+
 static CFArrayRef __CFArrayInit(CFAllocatorRef allocator, UInt32 flags, CFIndex capacity, const CFArrayCallBacks *callBacks) {
     struct __CFArray *memory;
-    UInt32 size;
+    CFIndex size;
     __CFBitfieldSetValue(flags, 31, 2, 0);
     if (CF_IS_COLLECTABLE_ALLOCATOR(allocator)) {
 	if (!callBacks || (callBacks->retain == NULL && callBacks->release == NULL)) {
@@ -385,7 +396,10 @@ static CFArrayRef __CFArrayInit(CFAllocatorRef allocator, UInt32 flags, CFIndex 
     size = __CFArrayGetSizeOfType(flags) - sizeof(CFRuntimeBase);
     switch (__CFBitfieldGetValue(flags, 1, 0)) {
     case __kCFArrayImmutable:
-	size += capacity * sizeof(struct __CFArrayBucket);
+	if (!__CFArrayImmutableCountFits(size, capacity)) {
+	    return NULL;
+	}
+	size += capacity * (CFIndex)sizeof(struct __CFArrayBucket);
 	break;
     case __kCFArrayDeque:
 	break;
@@ -423,18 +437,24 @@ static CFArrayRef __CFArrayInit(CFAllocatorRef allocator, UInt32 flags, CFIndex 
 
 CF_PRIVATE CFArrayRef __CFArrayCreateTransfer(CFAllocatorRef allocator, const void **values, CFIndex numValues) {
     CFAssert2(0 <= numValues, __kCFLogAssertion, "%s(): numValues (%d) cannot be less than zero", __PRETTY_FUNCTION__, numValues);
+    if (numValues < 0 || (numValues > 0 && NULL == values)) return NULL;
     UInt32 flags = __kCFArrayImmutable;
     __CFBitfieldSetValue(flags, 31, 2, 0);
     __CFBitfieldSetValue(flags, 3, 2, __kCFArrayHasCFTypeCallBacks);
-    UInt32 size = __CFArrayGetSizeOfType(flags) - sizeof(CFRuntimeBase);
-    size += numValues * sizeof(struct __CFArrayBucket);
+    CFIndex size = __CFArrayGetSizeOfType(flags) - sizeof(CFRuntimeBase);
+    if (!__CFArrayImmutableCountFits(size, numValues)) {
+	return NULL;
+    }
+    size += numValues * (CFIndex)sizeof(struct __CFArrayBucket);
     struct __CFArray *memory = (struct __CFArray*)_CFRuntimeCreateInstance(allocator, CFArrayGetTypeID(), size, NULL);
     if (NULL == memory) {
 	return NULL;
     }
     __CFBitfieldSetValue(memory->_base._cfinfo[CF_INFO_BITS], 6, 0, flags);
     __CFArraySetCount(memory, numValues);
-    memmove(__CFArrayGetBucketsPtr(memory), values, sizeof(void *) * numValues);
+    if (0 < numValues) {
+	memmove(__CFArrayGetBucketsPtr(memory), values, sizeof(void *) * numValues);
+    }
     if (__CFOASafe) __CFSetLastAllocationEventName(memory, "CFArray (immutable)");
     return (CFArrayRef)memory;
 }
@@ -447,7 +467,9 @@ CF_PRIVATE CFArrayRef __CFArrayCreate0(CFAllocatorRef allocator, const void **va
     void* bucketsBase;
     CFIndex idx;
     CFAssert2(0 <= numValues, __kCFLogAssertion, "%s(): numValues (%d) cannot be less than zero", __PRETTY_FUNCTION__, numValues);
+    if (numValues < 0 || (numValues > 0 && NULL == values)) return NULL;
     result = __CFArrayInit(allocator, __kCFArrayImmutable, numValues, callBacks);
+    if (NULL == result) return NULL;
     cb = __CFArrayGetCallBacks(result);
     buckets = __CFArrayGetBucketsPtr(result);
     bucketsAllocator = isStrongMemory(result) ? allocator : kCFAllocatorNull;
@@ -490,6 +512,7 @@ CF_PRIVATE CFArrayRef __CFArrayCreateCopy0(CFAllocatorRef allocator, CFArrayRef 
 	cb = __CFArrayGetCallBacks(array);
 	    }
     result = __CFArrayInit(allocator, __kCFArrayImmutable, numValues, cb);
+    if (NULL == result) return NULL;
     cb = __CFArrayGetCallBacks(result); // GC: use the new array's callbacks so we don't leak.
     buckets = __CFArrayGetBucketsPtr(result);
     bucketsAllocator = isStrongMemory(result) ? allocator : kCFAllocatorNull;
@@ -519,7 +542,8 @@ CF_PRIVATE CFMutableArrayRef __CFArrayCreateMutableCopy0(CFAllocatorRef allocato
     }
     flags = __kCFArrayDeque;
     result = (CFMutableArrayRef)__CFArrayInit(allocator, flags, capacity, cb);
-    if (0 == capacity) _CFArraySetCapacity(result, numValues);
+    if (NULL == result) return NULL;
+    if (0 == capacity && 0 < numValues) _CFArraySetCapacity(result, numValues);
     for (idx = 0; idx < numValues; idx++) {
 	const void *value = CFArrayGetValueAtIndex(array, idx);
 	CFArrayAppendValue(result, value);
@@ -709,12 +733,16 @@ void CFArraySetValueAtIndex(CFMutableArrayRef array, CFIndex idx, const void *va
 	const void *old_value;
 	const CFArrayCallBacks *cb = __CFArrayGetCallBacks(array);
 	CFAllocatorRef allocator = __CFGetAllocator(array);
-	struct __CFArrayBucket *bucket = __CFArrayGetBucketAtIndex(array, idx);
 	if (NULL != cb->retain && !hasBeenFinalized(array)) {
 	    value = (void *)INVOKE_CALLBACK2(cb->retain, allocator, value);
 	}
-	old_value = bucket->_item;
-	__CFAssignWithWriteBarrier((void **)&bucket->_item, (void *)value); // GC: handles deque/CFStorage cases.
+	if (0 <= idx && idx < __CFArrayGetCount(array)) {
+	    struct __CFArrayBucket *bucket = __CFArrayGetBucketAtIndex(array, idx);
+	    old_value = bucket->_item;
+	    __CFAssignWithWriteBarrier((void **)&bucket->_item, (void *)value); // GC: handles deque/CFStorage cases.
+	} else {
+	    old_value = value;
+	}
 	if (NULL != cb->release && !hasBeenFinalized(array)) {
 	    INVOKE_CALLBACK2(cb->release, allocator, old_value);
 	}
@@ -775,6 +803,8 @@ void CFArrayRemoveAllValues(CFMutableArrayRef array) {
     END_MUTATION(array);
 }
 
+static void __CFArrayHandleOutOfMemory(CFTypeRef obj, CFIndex numBytes);
+
 // may move deque storage, as it may need to grow deque
 static void __CFArrayRepositionDequeRegions(CFMutableArrayRef array, CFRange range, CFIndex newCount) {
     // newCount elements are going to replace the range, and the result will fit in the deque
@@ -796,13 +826,16 @@ static void __CFArrayRepositionDequeRegions(CFMutableArrayRef array, CFRange ran
 
     CFIndex wiggle = deque->_capacity >> 17;
     if (wiggle < 4) wiggle = 4;
-    if (deque->_capacity < (uint32_t)futureCnt || (cnt < futureCnt && L + R < wiggle)) {
+    if (deque->_capacity < (uintptr_t)futureCnt || (cnt < futureCnt && L + R < wiggle)) {
 	// must be inserting or space is tight, reallocate and re-center everything
-	CFIndex capacity = __CFArrayDequeRoundUpCapacity(futureCnt + wiggle);
+	if (futureCnt > __CF_MAX_BUCKETS_PER_DEQUE) __CFArrayHandleOutOfMemory(array, LONG_MAX);
+	CFIndex target = (wiggle > __CF_MAX_BUCKETS_PER_DEQUE - futureCnt) ? __CF_MAX_BUCKETS_PER_DEQUE : (futureCnt + wiggle);
+	CFIndex capacity = __CFArrayDequeRoundUpCapacity(target);
 	CFIndex size = sizeof(struct __CFArrayDeque) + capacity * sizeof(struct __CFArrayBucket);
 	CFAllocatorRef allocator = __CFGetAllocator(array);
         Boolean collectableMemory = CF_IS_COLLECTABLE_ALLOCATOR(allocator);
 	struct __CFArrayDeque *newDeque = (struct __CFArrayDeque *)CFAllocatorAllocate(allocator, size, isStrongMemory(array) ? __kCFAllocatorGCScannedMemory : 0);
+	if (NULL == newDeque) __CFArrayHandleOutOfMemory(array, size);
 	if (__CFOASafe) __CFSetLastAllocationEventName(newDeque, "CFArray (store-deque)");
 	struct __CFArrayBucket *newBuckets = (struct __CFArrayBucket *)((uint8_t *)newDeque + sizeof(struct __CFArrayDeque));
 	CFIndex oldL = L;
@@ -877,6 +910,7 @@ void _CFArraySetCapacity(CFMutableArrayRef array, CFIndex cap) {
     __CFGenericValidateType(array, CFArrayGetTypeID());
     CFAssert1(__CFArrayGetType(array) != __kCFArrayImmutable, __kCFLogAssertion, "%s(): array is immutable", __PRETTY_FUNCTION__);
     CFAssert3(__CFArrayGetCount(array) <= cap, __kCFLogAssertion, "%s(): desired capacity (%d) is less than count (%d)", __PRETTY_FUNCTION__, cap, __CFArrayGetCount(array));
+    if (cap < 0 || cap < __CFArrayGetCount(array) || cap > __CF_MAX_BUCKETS_PER_DEQUE) return;
     CHECK_FOR_MUTATION(array);
     BEGIN_MUTATION(array);
     // Currently, attempting to set the capacity of an array which is the CFStorage
@@ -886,6 +920,10 @@ void _CFArraySetCapacity(CFMutableArrayRef array, CFIndex cap) {
     if (__CFArrayGetType(array) == __kCFArrayDeque) {
 	struct __CFArrayDeque *deque = (struct __CFArrayDeque *)array->_store;
 	CFIndex capacity = __CFArrayDequeRoundUpCapacity(cap);
+	if (NULL != deque && (uintptr_t)capacity <= deque->_capacity) {
+	    END_MUTATION(array);
+	    return;
+	}
 	CFIndex size = sizeof(struct __CFArrayDeque) + capacity * sizeof(struct __CFArrayBucket);
 	CFAllocatorRef allocator = __CFGetAllocator(array);
 	Boolean collectableMemory = CF_IS_COLLECTABLE_ALLOCATOR(allocator);
@@ -893,18 +931,21 @@ void _CFArraySetCapacity(CFMutableArrayRef array, CFIndex cap) {
 	    deque = (struct __CFArrayDeque *)CFAllocatorAllocate(allocator, size, isStrongMemory(array) ? __kCFAllocatorGCScannedMemory : 0);
 	    if (NULL == deque) __CFArrayHandleOutOfMemory(array, size);
 	    if (__CFOASafe) __CFSetLastAllocationEventName(deque, "CFArray (store-deque)");
-	    deque->_leftIdx = capacity / 2; 
+	    deque->_leftIdx = capacity / 2;
+	    deque->_capacity = capacity;
+	    __CFAssignWithWriteBarrier((void **)&array->_store, (void *)deque);
 	} else {
 	    struct __CFArrayDeque *olddeque = deque;
 	    CFIndex oldcap = deque->_capacity;
 	    deque = (struct __CFArrayDeque *)CFAllocatorAllocate(allocator, size, isStrongMemory(array) ? __kCFAllocatorGCScannedMemory : 0);
 	    if (NULL == deque) __CFArrayHandleOutOfMemory(array, size);
 	    objc_memmove_collectable(deque, olddeque, sizeof(struct __CFArrayDeque) + oldcap * sizeof(struct __CFArrayBucket));
+	    memset((uint8_t *)deque + sizeof(struct __CFArrayDeque) + oldcap * sizeof(struct __CFArrayBucket), 0, (capacity - oldcap) * sizeof(struct __CFArrayBucket));
+	    deque->_capacity = capacity;
+	    __CFAssignWithWriteBarrier((void **)&array->_store, (void *)deque);
 	    if (!collectableMemory) CFAllocatorDeallocate(allocator, olddeque);
 	    if (__CFOASafe) __CFSetLastAllocationEventName(deque, "CFArray (store-deque)");
 	}
-	deque->_capacity = capacity;
-	__CFAssignWithWriteBarrier((void **)&array->_store, (void *)deque);
         if (collectableMemory) auto_zone_release(objc_collectableZone(), deque);
     }
     END_MUTATION(array);
@@ -930,6 +971,13 @@ void _CFArrayReplaceValues(CFMutableArrayRef array, CFRange range, const void **
     CFIndex idx, cnt, futureCnt;
     const void **newv, *buffer[256];
     cnt = __CFArrayGetCount(array);
+    if (newCount < 0) {
+	END_MUTATION(array);
+	return;
+    }
+    if (newCount > __CF_MAX_BUCKETS_PER_DEQUE - (cnt - range.length)) {
+	__CFArrayHandleOutOfMemory(array, LONG_MAX);
+    }
     futureCnt = cnt - range.length + newCount;
     CFAssert1(newCount <= futureCnt, __kCFLogAssertion, "%s(): internal error 1", __PRETTY_FUNCTION__);
     cb = __CFArrayGetCallBacks(array);
@@ -937,8 +985,13 @@ void _CFArrayReplaceValues(CFMutableArrayRef array, CFRange range, const void **
 
     /* Retain new values if needed, possibly allocating a temporary buffer for them */
     if (NULL != cb->retain && !hasBeenFinalized(array)) {
-	newv = (newCount <= 256) ? (const void **)buffer : (const void **)CFAllocatorAllocate(kCFAllocatorSystemDefault, newCount * sizeof(void *), 0); // GC OK
-	if (newv != buffer && __CFOASafe) __CFSetLastAllocationEventName(newv, "CFArray (temp)");
+	if (newCount <= 256) {
+	    newv = (const void **)buffer;
+	} else {
+	    newv = (const void **)CFAllocatorAllocate(kCFAllocatorSystemDefault, newCount * (CFIndex)sizeof(void *), 0); // GC OK
+	    if (NULL == newv) __CFArrayHandleOutOfMemory(array, newCount * (CFIndex)sizeof(void *));
+	    if (__CFOASafe) __CFSetLastAllocationEventName(newv, "CFArray (temp)");
+	}
 	for (idx = 0; idx < newCount; idx++) {
 	    newv[idx] = (void *)INVOKE_CALLBACK2(cb->retain, allocator, (void *)newValues[idx]);
 	}
@@ -964,11 +1017,13 @@ void _CFArrayReplaceValues(CFMutableArrayRef array, CFRange range, const void **
     if (0) {
     } else if (NULL == array->_store) {
 	if (0) {
-	} else if (0 <= futureCnt) {
+	} else if (0 < futureCnt) {
+	    if (futureCnt > __CF_MAX_BUCKETS_PER_DEQUE) __CFArrayHandleOutOfMemory(array, LONG_MAX);
 	    struct __CFArrayDeque *deque;
 	    CFIndex capacity = __CFArrayDequeRoundUpCapacity(futureCnt);
 	    CFIndex size = sizeof(struct __CFArrayDeque) + capacity * sizeof(struct __CFArrayBucket);
 	    deque = (struct __CFArrayDeque *)CFAllocatorAllocate((allocator), size, isStrongMemory(array) ? __kCFAllocatorGCScannedMemory : 0);
+	    if (NULL == deque) __CFArrayHandleOutOfMemory(array, size);
 	    if (__CFOASafe) __CFSetLastAllocationEventName(deque, "CFArray (store-deque)");
 	    deque->_leftIdx = (capacity - newCount) / 2;
 	    deque->_capacity = capacity;
@@ -1023,12 +1078,18 @@ CF_INLINE void __CFZSort(CFMutableArrayRef array, CFRange range, CFComparatorFun
 
 CF_PRIVATE void _CFArraySortValues(CFMutableArrayRef array, CFComparatorFunction comparator, void *context) {
     CFRange range = {0, CFArrayGetCount(array)};
-    if (range.length < 2) {
+    if (range.length < 2 || NULL == comparator) {
         return;
     }
     // implemented abstractly, careful!
     const void **values, *buffer[256];
-    values = (range.length <= 256) ? (const void **)buffer : (const void **)CFAllocatorAllocate(kCFAllocatorSystemDefault, range.length * sizeof(void *), 0); // GC OK
+    if (range.length <= 256) {
+        values = (const void **)buffer;
+    } else {
+        if ((size_t)range.length > (size_t)LONG_MAX / sizeof(void *)) __CFArrayHandleOutOfMemory(array, LONG_MAX);
+        values = (const void **)CFAllocatorAllocate(kCFAllocatorSystemDefault, range.length * (CFIndex)sizeof(void *), 0); // GC OK
+        if (NULL == values) __CFArrayHandleOutOfMemory(array, range.length * (CFIndex)sizeof(void *));
+    }
     CFArrayGetValues(array, range, values);
     struct _acompareContext ctx;
     ctx.func = comparator;
@@ -1042,6 +1103,9 @@ void CFArraySortValues(CFMutableArrayRef array, CFRange range, CFComparatorFunct
     FAULT_CALLBACK((void **)&(comparator));
     __CFArrayValidateRange(array, range, __PRETTY_FUNCTION__);
     CFAssert1(NULL != comparator, __kCFLogAssertion, "%s(): pointer to comparator function may not be NULL", __PRETTY_FUNCTION__);
+    if (range.length < 2 || NULL == comparator) {
+        return;
+    }
     Boolean immutable = false;
     if (CF_IS_OBJC(CFArrayGetTypeID(), array)) {
         BOOL result;
@@ -1060,12 +1124,15 @@ void CFArraySortValues(CFMutableArrayRef array, CFRange range, CFComparatorFunct
 	__CFZSort(array, range, comparator, context);
 	return;
     }
-    if (range.length < 2) {
-        return;
-    }
     // implemented abstractly, careful!
     const void **values, *buffer[256];
-    values = (range.length <= 256) ? (const void **)buffer : (const void **)CFAllocatorAllocate(kCFAllocatorSystemDefault, range.length * sizeof(void *), 0); // GC OK
+    if (range.length <= 256) {
+        values = (const void **)buffer;
+    } else {
+        if ((size_t)range.length > (size_t)LONG_MAX / sizeof(void *)) __CFArrayHandleOutOfMemory(array, LONG_MAX);
+        values = (const void **)CFAllocatorAllocate(kCFAllocatorSystemDefault, range.length * (CFIndex)sizeof(void *), 0); // GC OK
+        if (NULL == values) __CFArrayHandleOutOfMemory(array, range.length * (CFIndex)sizeof(void *));
+    }
     CFArrayGetValues(array, range, values);
     struct _acompareContext ctx;
     ctx.func = comparator;
@@ -1080,7 +1147,7 @@ CFIndex CFArrayBSearchValues(CFArrayRef array, CFRange range, const void *value,
     __CFArrayValidateRange(array, range, __PRETTY_FUNCTION__);
     CFAssert1(NULL != comparator, __kCFLogAssertion, "%s(): pointer to comparator function may not be NULL", __PRETTY_FUNCTION__);
     // implemented abstractly, careful!
-    if (range.length <= 0) return range.location;
+    if (range.length <= 0 || NULL == comparator) return range.location;
     const void *item = CFArrayGetValueAtIndex(array, range.location + range.length - 1);
     if ((CFComparisonResult)(INVOKE_CALLBACK3(comparator, item, value, context)) < 0) {
 	return range.location + range.length;
@@ -1090,13 +1157,13 @@ CFIndex CFArrayBSearchValues(CFArrayRef array, CFRange range, const void *value,
 	return range.location;
     }
     SInt32 lg = flsl(range.length) - 1;	// lg2(range.length)
-    item = CFArrayGetValueAtIndex(array, range.location + -1 + (1 << lg));
+    item = CFArrayGetValueAtIndex(array, range.location + -1 + ((CFIndex)1 << lg));
     // idx will be the current probe index into the range
-    CFIndex idx = (comparator(item, value, context) < 0) ? range.length - (1 << lg) : -1;
+    CFIndex idx = ((CFComparisonResult)(INVOKE_CALLBACK3(comparator, item, value, context)) < 0) ? range.length - ((CFIndex)1 << lg) : -1;
     while (lg--) {
-	item = CFArrayGetValueAtIndex(array, range.location + idx + (1 << lg));
-	if (comparator(item, value, context) < 0) {
-	    idx += (1 << lg);
+	item = CFArrayGetValueAtIndex(array, range.location + idx + ((CFIndex)1 << lg));
+	if ((CFComparisonResult)(INVOKE_CALLBACK3(comparator, item, value, context)) < 0) {
+	    idx += ((CFIndex)1 << lg);
 	}
     }
     idx++;
