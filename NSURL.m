@@ -1536,6 +1536,19 @@ static inline void CFURLResourceInfoRelease(CFMutableDictionaryRef info)
     pthread_mutex_unlock(&resInfoLock);
 }
 
+// The recorded value of key, retained under the lock: a writer may release the cache's reference at any time.
+static CFTypeRef CFURLCopyRecordedValue(CFMutableDictionaryRef info, CFStringRef key)
+{
+    pthread_mutex_lock(&resInfoLock);
+    CFTypeRef value = (CFTypeRef)CFDictionaryGetValue(info, key);
+    if (value != NULL)
+    {
+        CFRetain(value);
+    }
+    pthread_mutex_unlock(&resInfoLock);
+    return value;
+}
+
 // Temporary resource values belong to the URL object and are consulted only for keys that the
 // system does not provide, so they never shadow a computed value. They live in a nested
 // dictionary of the resource cache so that clearing the cache clears them too.
@@ -1640,7 +1653,9 @@ Boolean CFURLCopyResourcePropertyForKey(CFURLRef url, CFStringRef key, void *pro
     {
         return false;
     }
-    CFTypeRef value = (CFTypeRef)CFDictionaryGetValue(resourceInfo, key);
+    CFTypeRef value = CFURLCopyRecordedValue(resourceInfo, key);
+    // A hit is not written back: another thread may have cleared or replaced it since.
+    Boolean cached = value != NULL;
     Boolean fromTemporary = false;
     Boolean failed = false;
 
@@ -1667,17 +1682,13 @@ Boolean CFURLCopyResourcePropertyForKey(CFURLRef url, CFStringRef key, void *pro
             }
         }
     }
-    else
-    {
-        value = CFRetain(value);
-    }
 
     if (propertyValueTypeRefPtr != NULL)
     {
         *(CFTypeRef *)propertyValueTypeRefPtr = value;
     }
 
-    if (fromTemporary)
+    if (cached || fromTemporary)
     {
         CFURLResourceInfoRelease(resourceInfo);
     }
@@ -1736,7 +1747,8 @@ CFDictionaryRef CFURLCopyResourcePropertiesForKeys(CFURLRef url, CFArrayRef keys
     for (CFIndex idx = 0; idx < count; idx++)
     {
         CFStringRef key = CFArrayGetValueAtIndex(keys, idx);
-        CFTypeRef value = (CFTypeRef)CFDictionaryGetValue(resourceInfo, key);
+        CFTypeRef value = CFURLCopyRecordedValue(resourceInfo, key);
+        Boolean cached = value != NULL;
         Boolean fromTemporary = false;
 
         if (value == NULL)
@@ -1763,12 +1775,8 @@ CFDictionaryRef CFURLCopyResourcePropertiesForKeys(CFURLRef url, CFArrayRef keys
                 break;
             }
         }
-        else
-        {
-            value = CFRetain(value);
-        }
 
-        if (!fromTemporary)
+        if (!cached && !fromTemporary)
         {
             CFURLResourceInfoUpdate(resourceInfo, key, value);
         }
