@@ -48,7 +48,8 @@ enum {
 };
 
 CF_INLINE CFIndex __CFBitVectorRoundUpCapacity(CFIndex capacity) {
-    if (0 == capacity) capacity = 1;
+    if (capacity <= 0) capacity = 1;
+    if (capacity > LONG_MAX - 63) return LONG_MAX - (LONG_MAX % 64);
     return ((capacity + 63) / 64) * 64;
 }
 
@@ -147,14 +148,19 @@ CF_INLINE void __CFBitVectorValidateRange(CFBitVectorRef bv, CFRange range, cons
 static Boolean __CFBitVectorEqual(CFTypeRef cf1, CFTypeRef cf2) {
     CFBitVectorRef bv1 = (CFBitVectorRef)cf1;
     CFBitVectorRef bv2 = (CFBitVectorRef)cf2;
-    CFIndex idx, cnt;
-    cnt = __CFBitVectorCount(bv1);
+    CFIndex cnt = __CFBitVectorCount(bv1);
     if (cnt != __CFBitVectorCount(bv2)) return false;
     if (0 == cnt) return true;
-    for (idx = 0; idx < (cnt / __CF_BITS_PER_BUCKET) + 1; idx++) {
-	__CFBitVectorBucket val1 = bv1->_buckets[idx];
-	__CFBitVectorBucket val2 = bv2->_buckets[idx];
-	if (val1 != val2) return false;
+    CFIndex fullBuckets = cnt / __CF_BITS_PER_BUCKET;
+    if (fullBuckets > 0 && memcmp(bv1->_buckets, bv2->_buckets, (size_t)fullBuckets * sizeof(__CFBitVectorBucket)) != 0) {
+	return false;
+    }
+    CFIndex remBits = cnt & (__CF_BITS_PER_BUCKET - 1);
+    if (remBits > 0) {
+	__CFBitVectorBucket mask = (__CFBitVectorBucket)(0xFFu << (__CF_BITS_PER_BUCKET - remBits));
+	if ((bv1->_buckets[fullBuckets] & mask) != (bv2->_buckets[fullBuckets] & mask)) {
+	    return false;
+	}
     }
     return true;
 }
@@ -172,7 +178,8 @@ static CFStringRef __CFBitVectorCopyDescription(CFTypeRef cf) {
     cnt = __CFBitVectorCount(bv);
     buckets = bv->_buckets;
     result = CFStringCreateMutable(kCFAllocatorSystemDefault, 0);
-    CFStringAppendFormat(result, NULL, CFSTR("<CFBitVector %p [%p]>{count = %lu, capacity = %lu, objects = (\n"), cf, CFGetAllocator(bv), (unsigned long)cnt, __CFBitVectorCapacity(bv));
+    if (NULL == result) return NULL;
+    CFStringAppendFormat(result, NULL, CFSTR("<CFBitVector %p [%p]>{count = %lu, capacity = %lu, objects = (\n"), cf, CFGetAllocator(bv), (unsigned long)cnt, (unsigned long)__CFBitVectorCapacity(bv));
     for (idx = 0; idx < (cnt / 64); idx++) {	/* Print groups of 64 */
 	CFIndex idx2;
 	CFStringAppendFormat(result, NULL, CFSTR("\t%lu : "), (unsigned long)(idx * 64));
@@ -232,25 +239,35 @@ static CFMutableBitVectorRef __CFBitVectorInit(CFAllocatorRef allocator, CFOptio
     CFIndex size;
     CFAssert2(0 <= capacity, __kCFLogAssertion, "%s(): capacity (%d) cannot be less than zero", __PRETTY_FUNCTION__, capacity);
     CFAssert2(0 <= numBits, __kCFLogAssertion, "%s(): numValues (%d) cannot be less than zero", __PRETTY_FUNCTION__, numBits);
+    if (numBits < 0 || numBits > LONG_MAX - 63) return NULL;
     size = sizeof(struct __CFBitVector) - sizeof(CFRuntimeBase);
     memory = (CFMutableBitVectorRef)_CFRuntimeCreateInstance(allocator, CFBitVectorGetTypeID(), size, NULL);
     if (NULL == memory) {
 	return NULL;
     }
-    __CFBitVectorSetCapacity(memory, __CFBitVectorRoundUpCapacity(numBits));
-    __CFBitVectorSetNumBuckets(memory, __CFBitVectorNumBucketsForCapacity(__CFBitVectorRoundUpCapacity(numBits)));
-    __CFAssignWithWriteBarrier((void **)&memory->_buckets, _CFAllocatorAllocateGC(allocator, __CFBitVectorNumBuckets(memory) * sizeof(__CFBitVectorBucket), 0));
-    if (__CFOASafe) __CFSetLastAllocationEventName(memory->_buckets, "CFBitVector (store)");
+    memory->_buckets = NULL;
+    __CFBitVectorSetCount(memory, 0);
+    CFIndex roundedCap = __CFBitVectorRoundUpCapacity(numBits);
+    __CFBitVectorSetCapacity(memory, roundedCap);
+    __CFBitVectorSetNumBuckets(memory, __CFBitVectorNumBucketsForCapacity(roundedCap));
+    CFIndex numBuckets = __CFBitVectorNumBuckets(memory);
+    __CFAssignWithWriteBarrier((void **)&memory->_buckets, _CFAllocatorAllocateGC(allocator, (CFIndex)((size_t)numBuckets * sizeof(__CFBitVectorBucket)), 0));
+    if (__CFOASafe && NULL != memory->_buckets) __CFSetLastAllocationEventName(memory->_buckets, "CFBitVector (store)");
     if (NULL == memory->_buckets) {
 	CFRelease(memory);
 	return NULL;
     }
-    memset(memory->_buckets, 0, __CFBitVectorNumBuckets(memory) * sizeof(__CFBitVectorBucket));
+    memset(memory->_buckets, 0, (size_t)numBuckets * sizeof(__CFBitVectorBucket));
     __CFBitVectorSetNumBucketsUsed(memory, numBits / __CF_BITS_PER_BUCKET + 1);
     __CFBitVectorSetCount(memory, numBits);
-    if (bytes) {
+    if (bytes && numBits > 0) {
 	/* This move is possible because bits are numbered from 0 on the left */
-	memmove(memory->_buckets, bytes, numBits / __CF_BITS_PER_BYTE + (numBits & __CF_BITS_PER_BYTE_MASK ? 1 : 0));
+	CFIndex nBytes = numBits / __CF_BITS_PER_BYTE + ((numBits & __CF_BITS_PER_BYTE_MASK) ? 1 : 0);
+	memmove(memory->_buckets, bytes, (size_t)nBytes);
+	CFIndex remBits = numBits & __CF_BITS_PER_BYTE_MASK;
+	if (remBits > 0) {
+	    memory->_buckets[nBytes - 1] &= (uint8_t)(0xFFu << (__CF_BITS_PER_BYTE - remBits));
+	}
     }
     __CFBitVectorSetMutableVariety(memory, __CFBitVectorMutableVarietyFromFlags(flags));
     return memory;
@@ -355,59 +372,41 @@ CFBit CFBitVectorGetBitAtIndex(CFBitVectorRef bv, CFIndex idx) {
     return __CFBitVectorBit(bv->_buckets, idx);
 }
 
-struct _getBitsContext {
-    uint8_t *curByte;
-    CFIndex initBits;	/* Bits to extract off the front for the prev. byte */
-    CFIndex totalBits;	/* This is for stopping at the end */
-    bool ignoreFirstInitBits;
-};
-
-static __CFBitVectorBucket __CFBitVectorGetBits(__CFBitVectorBucket bucketValue, __CFBitVectorBucket bucketValueMask, void *ctx) {
-    struct _getBitsContext *context = (struct _getBitsContext *)ctx;
-    __CFBitVectorBucket val;
-    CFIndex nBits;
-    val = bucketValue & bucketValueMask;
-    nBits = __CFMin(__CF_BITS_PER_BUCKET - context->initBits, context->totalBits);
-    /* First initBits bits go in *curByte ... */
-    if (0 < context->initBits) {
-	if (!context->ignoreFirstInitBits) {
-	    *context->curByte |= (uint8_t)(val >> (__CF_BITS_PER_BUCKET - context->initBits));
-	    context->curByte++;
-	    context->totalBits -= context->initBits;
-	    context->ignoreFirstInitBits = false;
-	}
-	val <<= context->initBits;
-    }
-    /* ... then next groups of __CF_BITS_PER_BYTE go in *curByte ... */
-    while (__CF_BITS_PER_BYTE <= nBits) {
-	*context->curByte = (uint8_t)(val >> (__CF_BITS_PER_BUCKET - __CF_BITS_PER_BYTE));
-	context->curByte++;
-	context->totalBits -= context->initBits;
-	nBits -= __CF_BITS_PER_BYTE;
-#if __CFBITVECTORBUCKET_SIZE > __CF_BITS_PER_BYTE
-	val <<= __CF_BITS_PER_BYTE;
-#else
-        val = 0;
-#endif
-    }
-    /* ... then remaining bits go in *curByte */
-    if (0 < nBits) {
-	*context->curByte = (uint8_t)(val >> (__CF_BITS_PER_BUCKET - __CF_BITS_PER_BYTE));
-	context->totalBits -= nBits;
-    }
-    return bucketValue;
-}
-
 void CFBitVectorGetBits(CFBitVectorRef bv, CFRange range, uint8_t *bytes) {
-    struct _getBitsContext context;
     __CFGenericValidateType(bv, CFBitVectorGetTypeID());
     __CFBitVectorValidateRange(bv, range, __PRETTY_FUNCTION__);
-    if (0 == range.length) return;
-    context.curByte = bytes;
-    context.initBits = range.location & (__CF_BITS_PER_BUCKET - 1);
-    context.totalBits = range.length;
-    context.ignoreFirstInitBits = true;
-    __CFBitVectorInternalMap((CFMutableBitVectorRef)bv, range, __CFBitVectorGetBits, &context);
+    if (range.length <= 0 || NULL == bytes) return;
+
+    CFIndex byteIdx = range.location / __CF_BITS_PER_BYTE;
+    CFIndex bitOff = range.location & __CF_BITS_PER_BYTE_MASK;
+    CFIndex fullBytes = range.length / __CF_BITS_PER_BYTE;
+    CFIndex remBits = range.length & __CF_BITS_PER_BYTE_MASK;
+
+    if (0 == bitOff) {
+	if (fullBytes > 0) {
+	    memmove(bytes, bv->_buckets + byteIdx, (size_t)fullBytes);
+	}
+	if (remBits > 0) {
+	    uint8_t mask = (uint8_t)(0xFFu << (__CF_BITS_PER_BYTE - remBits));
+	    bytes[fullBytes] = bv->_buckets[byteIdx + fullBytes] & mask;
+	}
+	return;
+    }
+
+    CFIndex shiftR = __CF_BITS_PER_BYTE - bitOff;
+    for (CFIndex i = 0; i < fullBytes; i++) {
+	uint8_t hi = (uint8_t)(bv->_buckets[byteIdx + i] << bitOff);
+	uint8_t lo = (uint8_t)(bv->_buckets[byteIdx + i + 1] >> shiftR);
+	bytes[i] = hi | lo;
+    }
+    if (remBits > 0) {
+	uint8_t out = (uint8_t)(bv->_buckets[byteIdx + fullBytes] << bitOff);
+	if (remBits > shiftR) {
+	    out |= (uint8_t)(bv->_buckets[byteIdx + fullBytes + 1] >> shiftR);
+	}
+	uint8_t mask = (uint8_t)(0xFFu << (__CF_BITS_PER_BYTE - remBits));
+	bytes[fullBytes] = out & mask;
+    }
 }
 
 CFIndex CFBitVectorGetFirstIndexOfBit(CFBitVectorRef bv, CFRange range, CFBit value) {
@@ -426,6 +425,7 @@ CFIndex CFBitVectorGetLastIndexOfBit(CFBitVectorRef bv, CFRange range, CFBit val
     CFIndex idx;
     __CFGenericValidateType(bv, CFBitVectorGetTypeID());
     __CFBitVectorValidateRange(bv, range, __PRETTY_FUNCTION__);
+    if (range.length <= 0) return kCFNotFound;
     for (idx = range.length; idx--;) {
 	if (value == CFBitVectorGetBitAtIndex(bv, range.location + idx)) {
 	    return range.location + idx;
@@ -436,13 +436,20 @@ CFIndex CFBitVectorGetLastIndexOfBit(CFBitVectorRef bv, CFRange range, CFBit val
 
 static void __CFBitVectorGrow(CFMutableBitVectorRef bv, CFIndex numNewValues) {
     CFIndex oldCount = __CFBitVectorCount(bv);
+    if (numNewValues < 0 || oldCount > (LONG_MAX - 63) - numNewValues) HALT;
+    CFIndex oldNumBuckets = __CFBitVectorNumBuckets(bv);
     CFIndex capacity = __CFBitVectorRoundUpCapacity(oldCount + numNewValues);
+    CFIndex numBuckets = __CFBitVectorNumBucketsForCapacity(capacity);
     CFAllocatorRef allocator = CFGetAllocator(bv);
+    __CFBitVectorBucket *buckets = (__CFBitVectorBucket *)CFAllocatorReallocate(allocator, bv->_buckets, (CFIndex)((size_t)numBuckets * sizeof(__CFBitVectorBucket)), 0);
+    if (NULL == buckets) HALT;
+    if (numBuckets > oldNumBuckets) {
+	memset(buckets + oldNumBuckets, 0, (size_t)(numBuckets - oldNumBuckets) * sizeof(__CFBitVectorBucket));
+    }
+    __CFAssignWithWriteBarrier((void **)&bv->_buckets, buckets);
     __CFBitVectorSetCapacity(bv, capacity);
     __CFBitVectorSetNumBuckets(bv, __CFBitVectorNumBucketsForCapacity(capacity));
-    __CFAssignWithWriteBarrier((void **)&bv->_buckets, CFAllocatorReallocate(allocator, bv->_buckets, __CFBitVectorNumBuckets(bv) * sizeof(__CFBitVectorBucket), 0));
     if (__CFOASafe) __CFSetLastAllocationEventName(bv->_buckets, "CFBitVector (store)");
-    if (NULL == bv->_buckets) HALT;
 }
 
 static __CFBitVectorBucket __CFBitVectorZeroBits(__CFBitVectorBucket bucketValue, __CFBitVectorBucket bucketValueMask, void *context) {
@@ -455,17 +462,19 @@ static __CFBitVectorBucket __CFBitVectorOneBits(__CFBitVectorBucket bucketValue,
 
 void CFBitVectorSetCount(CFMutableBitVectorRef bv, CFIndex count) {
     CFIndex cnt;
+    __CFGenericValidateType(bv, CFBitVectorGetTypeID());
     CFAssert1(__CFBitVectorMutableVariety(bv) == kCFBitVectorMutable, __kCFLogAssertion, "%s(): bit vector is immutable", __PRETTY_FUNCTION__);
+    CFAssert2(0 <= count, __kCFLogAssertion, "%s(): count (%d) cannot be less than zero", __PRETTY_FUNCTION__, count);
+    if (__CFBitVectorMutableVariety(bv) != kCFBitVectorMutable || count < 0) return;
     cnt = __CFBitVectorCount(bv);
-    switch (__CFBitVectorMutableVariety(bv)) {
-    case kCFBitVectorMutable:
-	if (cnt < count) {
-	    __CFBitVectorGrow(bv, count - cnt);
-	}
-	break;
+    if (count > __CFBitVectorCapacity(bv)) {
+	__CFBitVectorGrow(bv, count - cnt);
     }
     if (cnt < count) {
 	CFRange range = CFRangeMake(cnt, count - cnt);
+        __CFBitVectorInternalMap(bv, range, __CFBitVectorZeroBits, NULL);
+    } else if (count < cnt) {
+	CFRange range = CFRangeMake(count, cnt - count);
         __CFBitVectorInternalMap(bv, range, __CFBitVectorZeroBits, NULL);
     }
     __CFBitVectorSetNumBucketsUsed(bv, count / __CF_BITS_PER_BUCKET + 1);
