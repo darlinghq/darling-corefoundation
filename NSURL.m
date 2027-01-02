@@ -1805,6 +1805,7 @@ CFDictionaryRef CFURLCopyResourcePropertiesForKeys(CFURLRef url, CFArrayRef keys
 
         if (property_keys == NULL)
         {
+            CFURLResourceInfoRelease(resourceInfo);
             // populate malloc error here
             return NULL;
         }
@@ -1814,6 +1815,7 @@ CFDictionaryRef CFURLCopyResourcePropertiesForKeys(CFURLRef url, CFArrayRef keys
         if (property_values == NULL)
         {
             free(property_keys);
+            CFURLResourceInfoRelease(resourceInfo);
             // populate malloc error here
             return NULL;
         }
@@ -2048,6 +2050,10 @@ void CFURLStopAccessingSecurityScopedResource(CFURLRef url)
 
 static CFTypeRef CFURLSetPropertyForKey(CFURLRef url, CFStringRef key, CFTypeRef value, CFErrorRef *error) {
     CFTypeRef acceptedValue = NULL;
+    if (key == NULL || value == NULL)
+    {
+        return NULL;
+    }
     // Verify that these only set meta-data and not twiddle real file system items
     if (CFEqual(key, kCFURLNameKey) && CFGetTypeID(value) == CFStringGetTypeID())
     {
@@ -2228,15 +2234,16 @@ Boolean CFURLSetResourcePropertyForKey(CFURLRef url, CFStringRef key, CFTypeRef 
     }
 
     CFTypeRef value = CFURLSetPropertyForKey(url, key, propertyValue, error);
-    
-    CFURLResourceInfoUpdateRelease(resourceInfo, key, value);
 
     if (value != NULL)
     {
+        CFURLResourceInfoUpdateRelease(resourceInfo, key, value);
+        CFRelease(value);
         return true;
     }
     else
     {
+        CFURLResourceInfoRelease(resourceInfo);
         return false;
     }
 }
