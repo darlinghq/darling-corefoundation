@@ -826,7 +826,8 @@ static void __ResetUDateFormat(CFDateFormatterRef df, Boolean goingToHaveCustomF
             CFStringRef formatString = __CFDateFormatterCreateForcedString(df, newFormat);
             CFIndex cnt = CFStringGetLength(formatString);
             CFAssert1(cnt <= 1024, __kCFLogAssertion, "%s(): format string too long", __PRETTY_FUNCTION__);
-            if (df->_format != formatString && cnt <= 1024) {
+            // The new UDateFormat needs the pattern even if it is the string that is already stored.
+            if (cnt <= 1024) {
                 if (__CFDateFormatterApplyPatternString(df->_df, formatString)) {
                     if (df->_format) CFRelease(df->_format);
                     df->_format = (CFStringRef)CFStringCreateCopy(CFGetAllocator(df), formatString);
