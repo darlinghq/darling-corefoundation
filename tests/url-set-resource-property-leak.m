@@ -1,5 +1,5 @@
 // Guest test: CFURLSetResourcePropertyForKey releases the accepted value after caching it,
-// handles NULL key/value without crashing, and does not overwrite a cached value on failure.
+// handles a NULL key or value, and does not overwrite a cached value on failure.
 // CFLAGS: -fno-objc-arc -framework CoreFoundation -framework Foundation
 #import <CoreFoundation/CoreFoundation.h>
 #import <Foundation/Foundation.h>
@@ -64,9 +64,20 @@ int main(void)
     }
     check("repeated CFURLSetResourcePropertyForKey does not leak retains", ok && CFGetRetainCount(label) == before + 1);
 
-    // NULL value or key must return false without crashing and preserve the cached value.
+    // NULL as the value takes the cached one away; an attribute that is written to the file needs a value.
     Boolean nullVal = CFURLSetResourcePropertyForKey(url, kCFURLLocalizedLabelKey, NULL, NULL);
-    check("NULL value returns false without crashing", !nullVal);
+    CFTypeRef none = NULL;
+    Boolean gotNone = CFURLCopyResourcePropertyForKey(url, kCFURLLocalizedLabelKey, &none, NULL);
+    check("NULL value succeeds and removes the cached value", nullVal && CFGetRetainCount(label) == before
+        && gotNone && (none == NULL || !CFEqual(none, label)));
+    if (none != NULL)
+    {
+        CFRelease(none);
+    }
+    check("NULL value for an attribute of the file fails", !CFURLSetResourcePropertyForKey(url, kCFURLIsHiddenKey, NULL, NULL));
+    CFURLSetResourcePropertyForKey(url, kCFURLLocalizedLabelKey, label, NULL);
+
+    // A NULL key must return false without crashing and preserve the cached value.
     Boolean nullKey = CFURLSetResourcePropertyForKey(url, NULL, label, NULL);
     check("NULL key returns false without crashing", !nullKey);
 

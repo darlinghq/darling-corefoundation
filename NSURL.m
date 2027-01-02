@@ -2048,6 +2048,14 @@ void CFURLStopAccessingSecurityScopedResource(CFURLRef url)
 {
 }
 
+// The values that are written to the item, which cannot do without one
+static Boolean CFURLPropertyNeedsValue(CFStringRef key)
+{
+    return CFEqual(key, kCFURLNameKey) || CFEqual(key, kCFURLIsHiddenKey) || CFEqual(key, kCFURLHasHiddenExtensionKey)
+        || CFEqual(key, kCFURLIsSystemImmutableKey) || CFEqual(key, kCFURLIsUserImmutableKey)
+        || CFEqual(key, kCFURLFileSecurityKey);
+}
+
 static CFTypeRef CFURLSetPropertyForKey(CFURLRef url, CFStringRef key, CFTypeRef value, CFErrorRef *error) {
     CFTypeRef acceptedValue = NULL;
     if (key == NULL || value == NULL)
@@ -2231,6 +2239,16 @@ Boolean CFURLSetResourcePropertyForKey(CFURLRef url, CFStringRef key, CFTypeRef 
     if (resourceInfo == NULL)
     {
         return false;
+    }
+
+    // No value takes the one that was set away, and is no error (macOS 10.14.4 and 26.7.3)
+    if (propertyValue == NULL && key != NULL && !CFURLPropertyNeedsValue(key))
+    {
+        pthread_mutex_lock(&resInfoLock);
+        CFDictionaryRemoveValue(resourceInfo, key);
+        CFRelease(resourceInfo);
+        pthread_mutex_unlock(&resInfoLock);
+        return true;
     }
 
     CFTypeRef value = CFURLSetPropertyForKey(url, key, propertyValue, error);
