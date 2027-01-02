@@ -26,6 +26,7 @@ static void check(const char *name, int cond)
 
 int main(void)
 {
+    setvbuf(stdout, NULL, _IONBF, 0);
     char root[] = "/tmp/darling-cfurl-leak-XXXXXX";
     if (!mkdtemp(root))
     {
