@@ -969,5 +969,29 @@ CF_EXPORT CFURLRef _CFBundleCopyInfoPlistURL(CFBundleRef bundle) {
     CFDictionaryRef infoDict = CFBundleGetInfoDictionary(bundle);
     CFURLRef url = (CFURLRef)CFDictionaryGetValue(infoDict, _kCFBundleInfoPlistURLKey);
     if (!url) url = (CFURLRef)CFDictionaryGetValue(infoDict, _kCFBundleRawInfoPlistURLKey);
-    return (url ? (CFURLRef)CFRetain(url) : NULL);
+    if (!url) return NULL;
+
+    // As on macOS, the URL is relative to the bundle URL. Resolving it then also drops "." components that the
+    // bundle URL may have, which callers rely on when they compare the path with other paths inside the bundle.
+    CFURLRef bundleURL = CFBundleCopyBundleURL(bundle);
+    CFURLRef absolute = CFURLCopyAbsoluteURL(url);
+    CFURLRef absoluteBundle = bundleURL ? CFURLCopyAbsoluteURL(bundleURL) : NULL;
+    CFStringRef path = CFURLCopyFileSystemPath(absolute, kCFURLPOSIXPathStyle);
+    CFStringRef bundlePath = absoluteBundle ? CFURLCopyFileSystemPath(absoluteBundle, kCFURLPOSIXPathStyle) : NULL;
+    CFURLRef result = NULL;
+
+    if (path && bundlePath && CFStringGetLength(path) > CFStringGetLength(bundlePath) + 1 &&
+        CFStringHasPrefix(path, bundlePath) && CFStringGetCharacterAtIndex(path, CFStringGetLength(bundlePath)) == '/') {
+        CFStringRef relative = CFStringCreateWithSubstring(kCFAllocatorSystemDefault, path,
+            CFRangeMake(CFStringGetLength(bundlePath) + 1, CFStringGetLength(path) - CFStringGetLength(bundlePath) - 1));
+        result = CFURLCreateWithFileSystemPathRelativeToBase(kCFAllocatorSystemDefault, relative, kCFURLPOSIXPathStyle, false, bundleURL);
+        CFRelease(relative);
+    }
+
+    if (bundlePath) CFRelease(bundlePath);
+    if (path) CFRelease(path);
+    if (absoluteBundle) CFRelease(absoluteBundle);
+    CFRelease(absolute);
+    if (bundleURL) CFRelease(bundleURL);
+    return result ? result : (CFURLRef)CFRetain(url);
 }
