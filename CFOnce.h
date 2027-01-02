@@ -45,10 +45,13 @@ typedef dispatch_once_t __CFOnceToken;
 #else
 #ifdef __OBJC__
 #include <objc/runtime.h>
+// A cleanup function drains the pool, so that a return, break or goto out of the statements drains it too, as it does with
+// @autoreleasepool; what is returned is evaluated before.
+static inline void __CFDrainAutoreleasePool(void **pool) { [(struct objc_object *)*pool drain]; }
 #endif
 // NSAutoreleasePool belongs to Foundation, which is above CoreFoundation: the class is looked up when it is needed
-#define NS_AUTORELEASEPOOL_BEGIN { void *__autoreleasePool = [[(Class)objc_getClass("NSAutoreleasePool") alloc] init];
-#define NS_AUTORELEASEPOOL_END [(struct objc_object *)__autoreleasePool drain]; }
+#define NS_AUTORELEASEPOOL_BEGIN { void *__autoreleasePool __attribute__((cleanup(__CFDrainAutoreleasePool), unused)) = [[(Class)objc_getClass("NSAutoreleasePool") alloc] init];
+#define NS_AUTORELEASEPOOL_END }
 #endif
 
 #endif
